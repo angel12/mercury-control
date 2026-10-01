@@ -10,6 +10,15 @@ public enum Command: Equatable, Sendable {
     case nextTab
     case previousTab
     case reload
+    /// 1-based from the left; negative counts from the right (-1 is the last tab).
+    case selectTab(Int)
+    /// A browser tab chosen by its title, e.g. "switch to the YouTube tab".
+    case switchToTab(String)
+    /// "Go to youtube.com": focus the address bar, type, Return.
+    case openURL(String)
+    /// "Type hello world and press enter".
+    case type(String, pressEnter: Bool)
+    case pressKey(Key)
     /// Bring an app to the front (launching it if needed). The name is as spoken, e.g. "terminal".
     case switchToApp(String)
     /// "Stop listening" and friends.
@@ -26,6 +35,10 @@ public enum ScrollAmount: Equatable, Sendable {
     case little, normal, lot, page
 }
 
+public enum Key: Equatable, Sendable {
+    case enter, escape, tab, space, delete
+}
+
 public enum CommandParser {
     /// Parses a transcript into a command. Only fixed phrasings are recognised here; everything
     /// else becomes `.other` so the element matcher can try it.
@@ -35,6 +48,10 @@ public enum CommandParser {
         let phrase = words.joined(separator: " ")
 
         if let command = exactPhrases[phrase] { return command }
+        if let command = parseTyping(transcript, words: words) { return command }
+        if let command = parseKey(words) { return command }
+        if let command = parseURL(transcript, words: words) { return command }
+        if let command = parseTab(words) { return command }
         if let command = parseScroll(words) { return command }
         if let command = parseSwitch(words) { return command }
         return .other(transcript)
@@ -56,7 +73,7 @@ public enum CommandParser {
         return words.filter { !articles.contains($0) }
     }
 
-    static func normalizedWords(_ text: String) -> [String] {
+    public static func normalizedWords(_ text: String) -> [String] {
         let cleaned = text.lowercased().map { ch -> Character in
             ch.isLetter || ch.isNumber || ch == "'" ? ch : " "
         }
@@ -81,7 +98,7 @@ public enum CommandParser {
         add(.closeTab, "close tab", "close tab page", "kill tab")
         add(.newTab, "new tab", "open new tab", "open tab")
         add(.nextTab, "next tab", "switch to next tab", "go to next tab", "tab right")
-        add(.previousTab, "previous tab", "last tab", "prior tab", "switch to previous tab", "go to previous tab", "tab left")
+        add(.previousTab, "previous tab", "prior tab", "switch to previous tab", "go to previous tab", "tab left")
         add(.reload, "reload", "refresh", "reload page", "refresh page")
         add(.scrollToTop, "scroll to top", "go to top", "back to top", "scroll up to top", "top of page", "go to top of page")
         add(.scrollToBottom, "scroll to bottom", "go to bottom", "scroll down to bottom", "bottom of page", "go to bottom of page")
@@ -91,28 +108,151 @@ public enum CommandParser {
 
     private static func parseScroll(_ words: [String]) -> Command? {
         guard let verb = words.first, ["scroll", "page", "move"].contains(verb), words.count >= 2 else { return nil }
-        let direction: ScrollDirection
-        switch words[1] {
-        case "down": direction = .down
-        case "up": direction = .up
-        case "left": direction = .left
-        case "right": direction = .right
-        default: return nil
+        let directions: [String: ScrollDirection] = ["down": .down, "up": .up, "left": .left, "right": .right]
+        // The direction can come anywhere: "scroll down a bit", "scroll all the way up".
+        guard let index = words.dropFirst().firstIndex(where: { directions[$0] != nil }),
+              let direction = directions[words[index]]
+        else { return nil }
+        var rest = words.dropFirst()
+        rest.remove(at: index)
+        let restSet = Set(rest)
+
+        let allowed: Set<String> = [
+            "all", "way", "to", "very", "little", "bit", "tad", "slightly", "lot", "lots", "much", "more",
+            "again", "some", "further", "page", "one", "1", "top", "bottom",
+        ]
+        guard restSet.isSubset(of: allowed) else { return nil } // "scroll the sidebar down"
+
+        if restSet.isSuperset(of: ["all", "way"]) || restSet.contains("top") || restSet.contains("bottom") {
+            switch direction {
+            case .up: return .scrollToTop
+            case .down: return .scrollToBottom
+            case .left, .right: return .scroll(direction, .lot)
+            }
         }
-        let rest = Set(words.dropFirst(2))
         let amount: ScrollAmount
-        if verb == "page" || rest.contains("page") {
+        if verb == "page" || restSet.contains("page") {
             amount = .page
-        } else if !rest.isDisjoint(with: ["little", "bit", "tad", "slightly"]) {
+        } else if !restSet.isDisjoint(with: ["little", "bit", "tad", "slightly"]) {
             amount = .little
-        } else if !rest.isDisjoint(with: ["lot", "lots", "way", "much"]) {
+        } else if !restSet.isDisjoint(with: ["lot", "lots", "way", "much", "further"]) {
             amount = .lot
-        } else if rest.isSubset(of: ["more", "again", "some"]) {
-            amount = .normal
         } else {
-            return nil
+            amount = .normal
         }
         return .scroll(direction, amount)
+    }
+
+    // MARK: - Tabs
+
+    private static let ordinals: [String: Int] = [
+        "first": 1, "second": 2, "third": 3, "fourth": 4, "fifth": 5, "sixth": 6, "seventh": 7,
+        "eighth": 8, "ninth": 9, "tenth": 10, "1st": 1, "2nd": 2, "3rd": 3, "4th": 4, "5th": 5,
+    ]
+    private static let cardinals: [String: Int] = [
+        "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+    ]
+    private static let tabVerbs: [[String]] = [
+        ["switch", "to"], ["go", "to"], ["jump", "to"], ["change", "to"], ["open"], ["select"], ["show"],
+    ]
+
+    private static func parseTab(_ words: [String]) -> Command? {
+        var rest = words[...]
+        for verb in tabVerbs where rest.starts(with: verb) {
+            rest = rest.dropFirst(verb.count)
+            break
+        }
+        guard let tabIndex = rest.firstIndex(of: "tab") else { return nil }
+        let before = Array(rest[..<tabIndex])
+        let after = Array(rest[rest.index(after: tabIndex)...])
+        let fromRight = after.contains("right")
+
+        // "third tab (from the left)", "last tab", "second to last tab"
+        if before.count == 1, let n = ordinals[before[0]] {
+            return .selectTab(fromRight ? -n : n)
+        }
+        if before == ["last"] { return .selectTab(-1) }
+        // "tab three", "tab number three", "tab 3"
+        if before.isEmpty {
+            let spec = after.filter { $0 != "number" }
+            if spec.count == 1, let n = cardinals[spec[0]] ?? Int(spec[0]) { return .selectTab(n) }
+            return nil
+        }
+        // "the YouTube tab": only when the words before "tab" name it and nothing follows.
+        // Needs a lead verb, so "click on the settings tab" stays an element click.
+        guard rest.startIndex != words.startIndex, after.isEmpty else { return nil }
+        let name = before.joined(separator: " ")
+        if ["next", "previous", "new", "close", "this"].contains(name) { return nil }
+        return .switchToTab(name)
+    }
+
+    // MARK: - Typing, keys and URLs
+
+    private static func parseTyping(_ transcript: String, words: [String]) -> Command? {
+        guard let first = words.first, first == "type" || (first == "write" && words.count > 1) else { return nil }
+        var text = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let range = text.range(of: first, options: [.caseInsensitive]) else { return nil }
+        text = String(text[range.upperBound...]).trimmingCharacters(in: .whitespaces)
+        while let c = text.first, [":", ",", "-", "—"].contains(c) {
+            text = String(text.dropFirst()).trimmingCharacters(in: .whitespaces)
+        }
+        for lead in ["in ", "out "] where text.lowercased().hasPrefix(lead) {
+            text = String(text.dropFirst(lead.count))
+        }
+        var pressEnter = false
+        let lowered = text.lowercased()
+        for suffix in [
+            " and press enter", " and hit enter", " and press return", " and hit return", " then press enter",
+            " and submit", " and send", " and enter",
+        ] {
+            if let r = lowered.range(of: suffix, options: [.backwards]) {
+                let tail = lowered[r.upperBound...].trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
+                if tail.isEmpty {
+                    text = String(text[..<text.index(text.startIndex, offsetBy: lowered.distance(from: lowered.startIndex, to: r.lowerBound))])
+                    pressEnter = true
+                    break
+                }
+            }
+        }
+        // Parakeet ends sentences with a full stop the user didn't dictate.
+        if text.hasSuffix(".") && !text.hasSuffix("..") { text.removeLast() }
+        text = text.trimmingCharacters(in: .whitespaces)
+        guard !text.isEmpty else { return nil }
+        return .type(text, pressEnter: pressEnter)
+    }
+
+    private static func parseKey(_ words: [String]) -> Command? {
+        guard words.count == 2, ["press", "hit", "push"].contains(words[0]) else { return nil }
+        switch words[1] {
+        case "enter", "return", "submit": return .pressKey(.enter)
+        case "escape", "esc": return .pressKey(.escape)
+        case "tab": return .pressKey(.tab)
+        case "space", "spacebar": return .pressKey(.space)
+        case "delete", "backspace": return .pressKey(.delete)
+        default: return nil
+        }
+    }
+
+    private static let topLevelDomains = "com|org|net|io|ai|dev|app|co|gov|edu|tv|me|uk|de|ca|us|gg|so|xyz|info|news|fm|ly|sh"
+
+    private static func parseURL(_ transcript: String, words: [String]) -> Command? {
+        let leads: [[String]] = [["go", "to"], ["open"], ["visit"], ["navigate", "to"], ["load"], ["browse", "to"]]
+        guard let lead = leads.first(where: { words.starts(with: $0) }), words.count > lead.count else { return nil }
+        let rest = Array(words.dropFirst(lead.count))
+
+        // Written form: Parakeet usually transcribes "youtube.com".
+        let pattern = #"(?i)\b((?:[a-z0-9-]+\.)+(?:\#(topLevelDomains)))\b(/[^\s]*)?"#
+        if let match = transcript.range(of: pattern, options: .regularExpression) {
+            var url = String(transcript[match]).lowercased()
+            if url.hasSuffix(".") { url.removeLast() }
+            return .openURL(url)
+        }
+        // Spoken form: "youtube dot com".
+        if let dot = rest.firstIndex(of: "dot"), dot > 0, dot + 1 < rest.count,
+           topLevelDomains.split(separator: "|").contains(Substring(rest[dot + 1])), dot + 2 == rest.count {
+            return .openURL(rest[..<dot].joined() + "." + rest[dot + 1])
+        }
+        return nil
     }
 
     private static func parseSwitch(_ words: [String]) -> Command? {

@@ -101,6 +101,12 @@ import Testing
         #expect(top("Check out Explore", page) == nil)
     }
 
+    @Test mutating func spokenModelNumber() {
+        let target = el("M5 Ultra vs 2 DGX Sparks… The Wait Before the First Word 20 minutes", y: 400)
+        let page = [target, el("More actions", "AXButton", x: 600, y: 400, w: 30)]
+        #expect(top("Click M five Ultra.", page) == target)
+    }
+
     @Test mutating func nothingPlausibleReturnsEmpty() {
         let page = [el("Home"), el("Explore"), el("Notifications")]
         #expect(ElementResolver.resolve("order a pizza", in: page).isEmpty)

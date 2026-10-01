@@ -108,7 +108,17 @@ public enum ElementResolver {
     // MARK: - Helpers
 
     static func words(_ text: String) -> [String] {
-        NumberNormalizer.normalize(CommandParser.normalizedWords(text))
+        let words = NumberNormalizer.normalize(CommandParser.normalizedWords(text))
+        // "m five" → "m 5" → "m5", to match model names like "M5 Ultra".
+        var merged: [String] = []
+        for word in words {
+            if let last = merged.last, last.count == 1, last.first!.isLetter, word.allSatisfy(\.isNumber) {
+                merged[merged.count - 1] = last + word
+            } else {
+                merged.append(word)
+            }
+        }
+        return merged
     }
 
     private static let leadingVerbs: [[String]] = [

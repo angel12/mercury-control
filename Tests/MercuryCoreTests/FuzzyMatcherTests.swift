@@ -35,3 +35,22 @@ import Testing
         #expect(FuzzyMatcher.levenshtein(Array(""), Array("abc")) == 3)
     }
 }
+
+@Suite struct FuzzyMatcherSessionTests {
+    @Test func singleLetterIsNotAPrefixMatch() {
+        // "Click M five Ultra" pressed "More actions" because "m" prefixed "more".
+        #expect(FuzzyMatcher.score("m", "More actions") < 0.5)
+        #expect(FuzzyMatcher.score("term", "Terminal") >= 0.88)
+    }
+
+    @Test func spacingInsensitive() {
+        #expect(FuzzyMatcher.score("vision ia", "VisionIA") > 0.95)
+    }
+
+    @Test func soundAlikes() {
+        #expect(FuzzyMatcher.soundex("Robert") == "R163")
+        #expect(FuzzyMatcher.soundex("Claude") == FuzzyMatcher.soundex("cloud"))
+        #expect(FuzzyMatcher.phoneticScore("cloud", "Claude") == 0.8)
+        #expect(FuzzyMatcher.phoneticScore("safari", "Terminal") == 0)
+    }
+}
