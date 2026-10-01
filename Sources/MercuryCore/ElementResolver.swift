@@ -41,15 +41,98 @@ public struct Resolution: Equatable, Sendable {
     public let anchor: ScreenElement?
 }
 
+/// "On the bottom left", "at the top", "in the right corner": a part of the window.
+public struct Region: Equatable, Sendable {
+    public enum Band: Equatable, Sendable { case low, middle, high }
+    /// nil means "anywhere" on that axis.
+    public let horizontal: Band?
+    public let vertical: Band?
+
+    /// Whether the element's centre falls in this part of the window (halves for top/bottom/left/
+    /// right; the middle third for "middle"/"center").
+    public func contains(_ frame: CGRect, in window: CGRect) -> Bool {
+        guard window.width > 0, window.height > 0 else { return true }
+        let u = (frame.midX - window.minX) / window.width, v = (frame.midY - window.minY) / window.height
+        func fits(_ band: Band?, _ t: Double) -> Bool {
+            switch band {
+            case nil: true
+            case .low: t <= 0.5
+            case .high: t >= 0.5
+            case .middle: t >= 1 / 3 && t <= 2 / 3
+            }
+        }
+        return fits(horizontal, u) && fits(vertical, v)
+    }
+
+    /// 0 at the named corner or edge, up to ~1 across the window ("bottom left" → (0, 1)).
+    public func distanceFromAnchor(_ frame: CGRect, in window: CGRect) -> Double {
+        guard window.width > 0, window.height > 0 else { return 0 }
+        let u = (frame.midX - window.minX) / window.width, v = (frame.midY - window.minY) / window.height
+        func anchor(_ band: Band?) -> Double? {
+            switch band {
+            case nil: nil
+            case .low: 0
+            case .high: 1
+            case .middle: 0.5
+            }
+        }
+        let du = anchor(horizontal).map { abs(u - $0) } ?? 0
+        let dv = anchor(vertical).map { abs(v - $0) } ?? 0
+        return min(hypot(du, dv), 1)
+    }
+
+    /// Removes a trailing spatial phrase ("on the bottom left", "at the top", "in the right corner").
+    static func strip(from words: [String]) -> ([String], Region?) {
+        let spatial: [String: (h: Band?, v: Band?)] = [
+            "left": (.low, nil), "right": (.high, nil), "top": (nil, .low), "upper": (nil, .low),
+            "bottom": (nil, .high), "lower": (nil, .high), "middle": (.middle, .middle), "center": (.middle, .middle),
+            "centre": (.middle, .middle),
+        ]
+        let glue: Set<String> = ["on", "at", "in", "the", "of", "corner", "side", "edge", "hand", "screen", "window", "near", "toward", "towards"]
+        var end = words.count
+        var h: Band?, v: Band?
+        var sawSpatial = false
+        while end > 0 {
+            let word = words[end - 1]
+            if let band = spatial[word] {
+                sawSpatial = true
+                if word == "middle" || word.hasPrefix("cent") {
+                    if h == nil && v == nil { h = .middle; v = .middle }
+                } else {
+                    if let bh = band.h { h = bh }
+                    if let bv = band.v { v = bv }
+                }
+            } else if !glue.contains(word) {
+                break
+            }
+            end -= 1
+        }
+        // Only a phrase that actually named a direction, and left something to look for.
+        guard sawSpatial, end > 0, end < words.count else { return (words, nil) }
+        var kept = Array(words[..<end])
+        while let last = kept.last, glue.contains(last), kept.count > 1 { kept.removeLast() }
+        return (kept, Region(horizontal: h, vertical: v))
+    }
+}
+
 /// Maps an utterance like "click on Paula Wehmeyer" or "follow Vision IA" to on-screen elements.
 public enum ElementResolver {
     /// Below this, nothing on screen is a plausible match.
     public static let minimumScore = 0.7
 
-    public static func resolve(_ utterance: String, in elements: [ScreenElement]) -> [Resolution] {
-        let full = words(utterance)
+    /// `window` (global coordinates) lets spatial phrases like "on the bottom left" count.
+    public static func resolve(_ utterance: String, in elements: [ScreenElement], window: CGRect? = nil) -> [Resolution] {
+        let (spoken, region) = Region.strip(from: words(utterance))
+        let full = spoken.filter { !descriptors.contains($0) } // colours and sizes aren't in labels
         let target = stripLeadingVerb(full)
         guard !target.isEmpty else { return [] }
+        let regionWeight: (ScreenElement) -> Double = { element in
+            guard let region, let window else { return 1 }
+            // Inside the named part of the window, nearer its corner/edge ranks higher, so among
+            // equal matches "the D on the bottom left" is the leftmost, lowest one.
+            guard region.contains(element.frame, in: window) else { return 0.8 }
+            return 1 - 0.05 * region.distanceFromAnchor(element.frame, in: window)
+        }
         let fullText = full.joined(separator: " ")
         let targetText = target.joined(separator: " ")
 
@@ -60,15 +143,24 @@ public enum ElementResolver {
         }
 
         // 1. The target names the element directly: "Profile", "what Manuel Neuer did in 2014".
+        // A lone letter ("the purple D") names an avatar or icon by its initial: only small
+        // elements whose label starts with it qualify.
+        let initial = target.count == 1 && target[0].count == 1 ? target[0] : nil
         for (element, labelWords) in labelled {
             let label = labelWords.joined(separator: " ")
+            if let initial {
+                let small = max(element.frame.width, element.frame.height) <= 64
+                guard small, label.hasPrefix(initial) else { continue }
+                offer(Resolution(element: element, score: 0.8 * element.roleWeight * regionWeight(element), anchor: nil))
+                continue
+            }
             var score = FuzzyMatcher.score(targetText, label)
             if target.count != full.count {
                 // "Follow Vision IA" might also be a single button labelled "Follow @VisionIA".
                 score = max(score, FuzzyMatcher.score(fullText, label) * 0.97)
             }
             score *= lengthFactor(query: target.count, label: labelWords.count)
-            score *= element.roleWeight
+            score *= element.roleWeight * regionWeight(element)
             offer(Resolution(element: element, score: score, anchor: nil))
         }
 
@@ -88,7 +180,7 @@ public enum ElementResolver {
                 for (action, actionScore) in actions {
                     for (anchor, anchorScore) in anchors where anchor.id != action.id {
                         guard let proximity = proximity(of: action.frame, to: anchor.frame) else { continue }
-                        let score = min(actionScore, anchorScore) * proximity
+                        let score = min(actionScore, anchorScore) * proximity * regionWeight(action)
                         offer(Resolution(element: action, score: score, anchor: anchor))
                     }
                 }
@@ -133,6 +225,14 @@ public enum ElementResolver {
 
     private static let genericNouns: Set<String> = [
         "link", "page", "post", "tweet", "video", "button", "article", "story", "result", "thread", "site", "website",
+        "profile", "avatar", "icon", "item", "option", "entry", "account", "card", "tile", "badge", "image",
+        "picture", "photo", "thumbnail", "row", "field", "box", "checkbox", "toggle", "label",
+    ]
+
+    /// Visual adjectives: true of the element, but never part of its accessibility label.
+    static let descriptors: Set<String> = [
+        "purple", "red", "blue", "green", "yellow", "orange", "pink", "gray", "grey", "black", "white", "brown",
+        "little", "small", "big", "large", "tiny", "round", "circle", "square",
     ]
 
     static func stripLeadingVerb(_ words: [String]) -> [String] {

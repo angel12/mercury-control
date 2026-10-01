@@ -295,6 +295,19 @@ final class AppModel {
     /// in agent apps' sidebars. The best match wins; a near-exact window title wins outright.
     private func locateAgent(_ name: String, windowsOnly: Bool) async -> AgentTarget? {
         let windows = await WindowDirectory.all()
+        // "the other Safari window": the app's window that isn't the one in front.
+        let nameWords = CommandParser.normalizedWords(name)
+        if nameWords.first == "other", nameWords.count > 1 {
+            let appName = nameWords.dropFirst().joined(separator: " ")
+            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
+            let candidates = windows.filter { FuzzyMatcher.score(appName, $0.app) >= 0.8 }
+            let focusedID = await WindowDirectory.focusedWindowID()
+            let others = candidates.filter { w in
+                if let focusedID, let id = w.aerospaceID { return id != focusedID }
+                return w.pid != front || candidates.count > 1 && w.frame != candidates.first?.frame
+            }
+            if let pick = others.first ?? candidates.first { return .window(pick, score: 1) }
+        }
         let bestWindow = windows
             .map { w in (w, max(FuzzyMatcher.score(name, w.title), FuzzyMatcher.score(name, w.app) * 0.9)) }
             .max { $0.1 < $1.1 }
@@ -339,6 +352,29 @@ final class AppModel {
         }
     }
 
+    /// The name after "go to" / "open" / "show" / "switch to", if the utterance is navigation.
+    private static func navigationTarget(_ text: String) -> String? {
+        let words = CommandParser.normalizedWords(text).filter { !["the", "a", "an", "my", "please"].contains($0) }
+        for lead in [["go", "to"], ["switch", "to"], ["open", "up"], ["open"], ["show"], ["bring", "up"], ["launch"]] where words.starts(with: lead) {
+            let rest = words.dropFirst(lead.count)
+            if !rest.isEmpty { return rest.joined(separator: " ") }
+        }
+        return nil
+    }
+
+    /// Apps first (what "go to Safari" usually means), then windows and agent sessions.
+    private func openAgentOrApp(_ name: String, heard text: String) async {
+        send(.actionStarted)
+        if let result = try? await executor.execute(.switchToApp(name)) {
+            recordLatency()
+            show(Feedback(heard: text, result: result, succeeded: true))
+            send(.actionFinished)
+            return
+        }
+        send(.actionFinished)
+        await openAgent(name, heard: text)
+    }
+
     /// "Project clone plan, rename session", "More options for …": controls *about* an item.
     private static func isSubAction(_ label: String, spokenName: String) -> Bool {
         let actions: Set<String> = ["rename", "delete", "archive", "pin", "unpin", "more", "options", "menu", "remove", "share", "close", "edit", "duplicate"]
@@ -361,7 +397,10 @@ final class AppModel {
             case .window(let window, _):
                 try await WindowDirectory.focus(window)
             case .session(let pid, _, let element, let handle, _):
-                if let url = NSRunningApplication(processIdentifier: pid)?.bundleURL {
+                // Under AeroSpace the app may sit on another workspace: focus its window there.
+                if WindowDirectory.aerospace != nil, let window = await WindowDirectory.all().first(where: { $0.pid == pid }) {
+                    try await WindowDirectory.focus(window)
+                } else if let url = NSRunningApplication(processIdentifier: pid)?.bundleURL {
                     let configuration = NSWorkspace.OpenConfiguration()
                     configuration.activates = true
                     _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
@@ -505,7 +544,8 @@ final class AppModel {
         }
         let elements = snapshot.elements
         let resolveStarted = Date()
-        let candidates = await Task.detached { ElementResolver.resolve(text, in: elements) }.value
+        let windowFrame = snapshot.windowFrame
+        let candidates = await Task.detached { ElementResolver.resolve(text, in: elements, window: windowFrame) }.value
         log.info("Read \(elements.count) elements from \(snapshot.appName) in \(Int(snapshot.duration * 1000)) ms; matched in \(Int(Date().timeIntervalSince(resolveStarted) * 1000)) ms")
         for candidate in candidates.prefix(3) {
             let anchor = candidate.anchor.map { " near “\($0.label)”" } ?? ""
@@ -581,6 +621,11 @@ final class AppModel {
         switch verdict {
         case .none:
             log.info("No on-screen match for “\(text)”")
+            // "Go to Safari", "open Hermes": not on screen, but maybe an app, window or agent.
+            if let name = Self.navigationTarget(text) {
+                await openAgentOrApp(name, heard: text)
+                return nil
+            }
             show(Feedback(heard: text, result: "Couldn't find that on screen", succeeded: false))
             send(.actionFinished)
             return nil
@@ -699,7 +744,8 @@ final class AppModel {
         }
         let elements = snapshot.elements
         let started = Date()
-        let candidates = await Task.detached { ElementResolver.resolve(text, in: elements) }.value
+        let windowFrame = snapshot.windowFrame
+        let candidates = await Task.detached { ElementResolver.resolve(text, in: elements, window: windowFrame) }.value
         log.info("Dry run “\(text)”: \(elements.count) elements from \(snapshot.appName) in \(Int(snapshot.duration * 1000)) ms, matched in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
         for candidate in candidates.prefix(5) {
             let anchor = candidate.anchor.map { " near “\($0.label)”" } ?? ""

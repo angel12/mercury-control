@@ -135,3 +135,65 @@ import Testing
         #expect(ElementResolver.stripLeadingVerb(["open", "the", "link"]) == ["link"])
     }
 }
+
+/// Hermes' sidebar: a row of profile avatars at the bottom left, exposed as checkboxes.
+@Suite struct HermesAvatarTests {
+    private let window = CGRect(x: 0, y: 40, width: 1600, height: 1000)
+
+    private func avatar(_ id: Int, _ label: String, x: Double) -> ScreenElement {
+        ScreenElement(id: id, role: "AXCheckBox", label: label, frame: CGRect(x: x, y: 1000, width: 22, height: 22))
+    }
+
+    private var page: [ScreenElement] {
+        [
+            avatar(1, "dalinar, 2 unread sessions", x: 60),
+            avatar(2, "hoid", x: 85),
+            avatar(3, "jasnah", x: 110),
+            avatar(4, "shallan", x: 160),
+            avatar(5, "dustbringer", x: 185),
+            ScreenElement(id: 6, role: "AXButton", label: "Check Docker Compose updates", frame: CGRect(x: 40, y: 700, width: 260, height: 40)),
+            ScreenElement(id: 7, role: "AXButton", label: "Deploy", frame: CGRect(x: 1500, y: 60, width: 30, height: 30)),
+        ]
+    }
+
+    @Test func profileNameWithGenericNoun() {
+        #expect(ElementResolver.resolve("Select the Dalinar profile.", in: page, window: window).first?.element.id == 1)
+    }
+
+    @Test func letterColourAndCorner() {
+        let results = ElementResolver.resolve("Click on the purple D on the bottom left.", in: page, window: window)
+        // Both D avatars qualify; the large "Docker" row and the top-right "Deploy" don't win.
+        #expect(Set(results.prefix(2).map(\.element.id)) == [1, 5])
+        #expect(results.first?.element.id == 1) // leftmost first among equals
+        #expect(!results.prefix(2).contains { $0.element.id == 7 })
+    }
+
+    @Test func realHermesRowPicksTheLeftmostD() {
+        // Positions from the live Hermes window: "default" sits 3 pt higher but further right.
+        let window = CGRect(x: 0, y: 40, width: 1728, height: 1185)
+        let row = [
+            ScreenElement(id: 1, role: "AXCheckBox", label: "All profiles on this gateway", frame: CGRect(x: 15, y: 1203, width: 30, height: 30)),
+            ScreenElement(id: 2, role: "AXCheckBox", label: "adolin, 4 unread sessions", frame: CGRect(x: 48, y: 1206, width: 21, height: 25)),
+            ScreenElement(id: 3, role: "AXCheckBox", label: "dalinar, 2 unread sessions", frame: CGRect(x: 74, y: 1206, width: 25, height: 25)),
+            ScreenElement(id: 4, role: "AXCheckBox", label: "dusk, 2 unread sessions", frame: CGRect(x: 224, y: 1206, width: 25, height: 25)),
+            ScreenElement(id: 5, role: "AXCheckBox", label: "default · Hermes-XPS", frame: CGRect(x: 285, y: 1203, width: 30, height: 30)),
+        ]
+        #expect(ElementResolver.resolve("Click on the purple D on the bottom left.", in: row, window: window).first?.element.id == 3)
+    }
+
+    @Test func regionParsing() {
+        let (kept, region) = Region.strip(from: ["purple", "d", "on", "the", "bottom", "left"])
+        #expect(kept == ["purple", "d"])
+        #expect(region == Region(horizontal: .low, vertical: .high))
+        #expect(Region.strip(from: ["click", "the", "left", "arrow"]).1 == nil) // "left" isn't trailing
+        #expect(Region.strip(from: ["top"]).1 == nil) // nothing left to look for
+        let r = Region(horizontal: .low, vertical: .high)
+        #expect(r.contains(CGRect(x: 60, y: 1000, width: 22, height: 22), in: window))
+        #expect(!r.contains(CGRect(x: 1500, y: 60, width: 30, height: 30), in: window))
+    }
+
+    @Test func colourWordsAreIgnored() {
+        let red = ScreenElement(id: 9, role: "AXButton", label: "Record", frame: CGRect(x: 100, y: 100, width: 80, height: 30))
+        #expect(ElementResolver.resolve("click the red record button", in: [red]).first?.element == red)
+    }
+}
