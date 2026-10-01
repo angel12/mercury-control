@@ -54,6 +54,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        model.s1.stop()
+    }
+
     func showOnboarding() {
         if onboardingWindow == nil {
             let view = OnboardingView(permissions: model.permissions) { [weak self] in
@@ -82,6 +86,13 @@ private struct MenuContent: View {
         case .ready: EmptyView()
         case .failed(let message): Text("Speech models failed: \(message)")
         }
+        switch model.s1.state {
+        case .notInstalled: Text("Cua S1: not installed (scripts/install-s1.sh)")
+        case .disabled: Text("Cua S1: off")
+        case .starting: Text("Cua S1: loading…")
+        case .ready: Text("Cua S1: ready (\(model.s1.mode.rawValue))")
+        case .failed(let message): Text("Cua S1: \(message)")
+        }
         if let latency = model.lastLatency {
             Text("Last command: \(Int(latency * 1000)) ms after you stopped talking")
         }
@@ -89,6 +100,13 @@ private struct MenuContent: View {
             .keyboardShortcut("m", modifiers: [.control, .option])
         Divider()
         Button("Permissions…", action: showOnboarding)
+        if model.s1.isInstalled {
+            Picker("Cua S1 tie-breaker", selection: Binding(get: { model.s1.mode }, set: { model.s1.mode = $0 })) {
+                Text("Off").tag(S1Service.Mode.off)
+                Text("Shadow (log only)").tag(S1Service.Mode.shadow)
+                Text("Decide (+~1.3 s)").tag(S1Service.Mode.decide)
+            }
+        }
         Menu("Debug") {
             Button("Simulate a command") { model.simulateCommand() }
             Button("Run “scroll down”") { model.simulateTranscript("scroll down") }

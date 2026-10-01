@@ -32,6 +32,7 @@ final class AppModel {
     /// End of speech → action done, for the most recent command.
     private(set) var lastLatency: TimeInterval?
     let permissions = PermissionsModel()
+    let s1 = S1Service()
 
     private let speech = SpeechEngine()
     private let microphone = MicrophoneCapture()
@@ -66,6 +67,7 @@ final class AppModel {
     // MARK: - Startup
 
     func start() {
+        s1.start()
         let speech = speech
         let chunks = microphone.chunks
         // Pump microphone audio into the engine off the main actor.
@@ -245,17 +247,13 @@ final class AppModel {
             log.info(String(format: "  %.2f %@ “%@”%@", candidate.score, candidate.element.role, candidate.element.label, anchor))
         }
 
-        guard let best = candidates.first else {
-            show(Feedback(heard: text, result: "Couldn't find that on screen", succeeded: false))
-            send(.actionFinished)
-            return
-        }
+        guard let target = await chooseTarget(text, candidates: candidates, snapshot: snapshot) else { return }
         send(.actionStarted)
-        flashHighlight(best.element.frame)
+        flashHighlight(target.frame)
         try? await Task.sleep(for: .milliseconds(150)) // let the outline register before the page changes
         let actionStarted = Date()
         do {
-            let result = try await executor.press(best.element, handle: snapshot.handles[best.element.id])
+            let result = try await executor.press(target, handle: snapshot.handles[target.id])
             log.info("Action took \(Int(Date().timeIntervalSince(actionStarted) * 1000)) ms: \(result)")
             recordLatency()
             show(Feedback(heard: text, result: result, succeeded: true))
@@ -265,6 +263,79 @@ final class AppModel {
             show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
             send(.failed(error.localizedDescription))
         }
+    }
+
+    /// The matcher's pick when it's clear; otherwise Cua S1 breaks the tie (if installed and
+    /// ready), falling back to the matcher if S1 is slow or fails. Nil means "don't act".
+    private func chooseTarget(_ text: String, candidates: [Resolution], snapshot: ScreenSnapshot) async -> ScreenElement? {
+        switch Arbiter.judge(candidates) {
+        case .none:
+            log.info("No on-screen match for “\(text)”")
+            show(Feedback(heard: text, result: "Couldn't find that on screen", succeeded: false))
+            send(.actionFinished)
+            return nil
+        case .confident(let best):
+            return best.element
+        case .ambiguous(let contenders):
+            let matcherPick = contenders[0].element
+            guard s1.state == .ready, s1.mode != .off else {
+                log.info("Ambiguous; S1 \(s1.state)/\(s1.mode), using matcher's pick “\(matcherPick.label)”")
+                return matcherPick
+            }
+            let request = Arbiter.request(goal: text, app: snapshot.appName, contenders: contenders, screen: snapshot.elements)
+            if s1.mode == .shadow {
+                shadowCheck(request, contenders: contenders, matcherPick: matcherPick)
+                return matcherPick
+            }
+            let started = Date()
+            do {
+                let (probabilities, modelMs) = try await s1.choose(request)
+                let total = Int(Date().timeIntervalSince(started) * 1000)
+                switch Arbiter.choice(from: probabilities) {
+                case .element(let id, let p):
+                    guard let pick = contenders.first(where: { $0.element.id == id })?.element else { return matcherPick }
+                    let agreement = pick.id == matcherPick.id ? "agrees with matcher" : "matcher had “\(matcherPick.label)”"
+                    log.info(String(format: "S1 picked “%@” (p %.2f, %d ms model / %d ms total); %@", pick.label, p, modelMs, total, agreement))
+                    return pick
+                case .unsure:
+                    log.info("S1 unsure (\(Self.summarize(probabilities)); \(total) ms); using matcher's pick “\(matcherPick.label)”")
+                    return matcherPick
+                case .abstain:
+                    let summary = probabilities.sorted { $0.value > $1.value }.prefix(3)
+                        .map { String(format: "%@ %.2f", $0.key, $0.value) }.joined(separator: ", ")
+                    log.info("S1 abstained (\(summary); \(total) ms); matcher had “\(matcherPick.label)”")
+                    show(Feedback(heard: text, result: "Not sure which one you mean", succeeded: false))
+                    send(.actionFinished)
+                    return nil
+                }
+            } catch {
+                log.error("S1 failed (\(error.localizedDescription)); using matcher's pick")
+                return matcherPick
+            }
+        }
+    }
+
+    /// Shadow mode: act now, ask S1 afterwards, and log whether it would have chosen differently.
+    private func shadowCheck(_ request: Arbiter.Request, contenders: [Resolution], matcherPick: ScreenElement) {
+        Task { [s1, log] in
+            guard let (probabilities, ms) = try? await s1.choose(request, timeout: 10) else { return }
+            let verdict: String
+            switch Arbiter.choice(from: probabilities) {
+            case .element(let id, let p):
+                let label = contenders.first { $0.element.id == id }?.element.label ?? "?"
+                verdict = id == matcherPick.id
+                    ? String(format: "agrees (p %.2f)", p)
+                    : String(format: "DISAGREES: would pick “%@” (p %.2f)", label, p)
+            case .abstain: verdict = "DISAGREES: would not act"
+            case .unsure: verdict = "unsure (\(Self.summarize(probabilities)))"
+            }
+            log.info("S1 shadow for “\(request.goal)”: matcher “\(matcherPick.label)”; S1 \(verdict); \(ms) ms")
+        }
+    }
+
+    private static func summarize(_ probabilities: [String: Double]) -> String {
+        probabilities.sorted { $0.value > $1.value }.prefix(3)
+            .map { String(format: "%@ %.2f", $0.key, $0.value) }.joined(separator: ", ")
     }
 
     private func flashHighlight(_ frame: CGRect) {
@@ -325,7 +396,12 @@ final class AppModel {
             log.info(String(format: "  %.2f %@ “%@” at %@%@", candidate.score, candidate.element.role, candidate.element.label,
                             NSStringFromRect(candidate.element.frame), anchor))
         }
-        if let best = candidates.first { flashHighlight(best.element.frame) }
+        // Same decision path as a real command (including S1), minus the click.
+        for _ in 0..<180 where s1.state == .starting { try? await Task.sleep(for: .seconds(1)) }
+        if let target = await chooseTarget(text, candidates: candidates, snapshot: snapshot) {
+            log.info("Dry run would click \(target.role) “\(target.label)”")
+            flashHighlight(target.frame)
+        }
         if CommandLine.arguments.contains("--dump") {
             for element in elements {
                 log.info("  · \(element.role) “\(element.label)” \(NSStringFromRect(element.frame))")

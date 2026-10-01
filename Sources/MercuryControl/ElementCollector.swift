@@ -72,23 +72,24 @@ enum ElementCollector {
         init(visible: CGRect) { self.visible = visible }
 
         /// Returns the subtree's text, so a link with no label of its own can be named by the
-        /// text inside it ("What Manuel Neuer did in 2014…").
+        /// text inside it ("What Manuel Neuer did in 2014…"), and the frame that text occupies.
         @discardableResult
-        mutating func visit(_ element: AXUIElement, depth: Int) -> String {
-            guard visited < ElementCollector.maxElements, depth < ElementCollector.maxDepth else { return "" }
+        mutating func visit(_ element: AXUIElement, depth: Int) -> (text: String, textFrame: CGRect?) {
+            guard visited < ElementCollector.maxElements, depth < ElementCollector.maxDepth else { return ("", nil) }
             visited += 1
 
             let attrs = ElementCollector.attributes(element)
             let role = attrs.role
-            let frame = attrs.frame
             // Prune subtrees that are scrolled out of view. Zero-size groups are often just
             // wrappers, so only prune on a real frame.
-            if let frame, frame.width > 0, frame.height > 0, !frame.intersects(visible) { return "" }
+            if let frame = attrs.frame, frame.width > 0, frame.height > 0, !frame.intersects(visible) { return ("", nil) }
 
             var childText: [String] = []
+            var textFrame: CGRect?
             for child in attrs.children {
-                let text = visit(child, depth: depth + 1)
-                if !text.isEmpty { childText.append(text) }
+                let result = visit(child, depth: depth + 1)
+                if !result.text.isEmpty { childText.append(result.text) }
+                if let f = result.textFrame { textFrame = textFrame.map { $0.union(f) } ?? f }
             }
             let descendantText = childText.joined(separator: " ")
 
@@ -96,7 +97,17 @@ enum ElementCollector {
             let isActionable = ScreenElement(id: 0, role: role, label: "", frame: .zero).isActionable
             let label = ElementCollector.clip(own.isEmpty && isActionable ? descendantText : own)
 
-            if let frame, frame.width > 1, frame.height > 1, !label.isEmpty, role != "AXWindow",
+            var frame = attrs.frame
+            if role == "AXStaticText", let f = frame { textFrame = textFrame.map { $0.union(f) } ?? f }
+            // Some sites (X) report link frames hundreds of points taller than what's drawn;
+            // the text inside is the honest extent for highlighting, clicking and proximity.
+            if isActionable, let f = frame, let t = textFrame, f.height > max(80, t.height * 3) {
+                frame = t
+            }
+
+            // A link 79 pt wide and 1000 pt tall isn't what's drawn; it would only mislead.
+            let implausible = frame.map { isActionable && $0.height > 300 && $0.height > $0.width * 6 } ?? false
+            if let frame, frame.width > 1, frame.height > 1, !label.isEmpty, role != "AXWindow", !implausible,
                isActionable || role == "AXStaticText" || role == "AXHeading",
                seen.insert("\(role)|\(label)|\(frame)").inserted {
                 let id = elements.count + 1
@@ -105,8 +116,8 @@ enum ElementCollector {
             }
 
             // Text bubbles up to the nearest labelled ancestor; actionable nodes consume it.
-            if isActionable { return label }
-            return own.isEmpty ? descendantText : ElementCollector.clip(own + " " + descendantText)
+            if isActionable { return (label, frame) }
+            return (own.isEmpty ? descendantText : ElementCollector.clip(own + " " + descendantText), textFrame)
         }
     }
 

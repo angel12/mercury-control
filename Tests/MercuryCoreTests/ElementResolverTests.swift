@@ -118,5 +118,7 @@ import Testing
         #expect(ElementResolver.stripLeadingVerb(["go", "to", "the", "profile"]) == ["profile"])
         #expect(ElementResolver.stripLeadingVerb(["follow", "vision", "ia"]) == ["follow", "vision", "ia"])
         #expect(ElementResolver.stripLeadingVerb(["click"]) == ["click"])
+        #expect(ElementResolver.stripLeadingVerb(["click", "the", "sudo", "su", "post"]) == ["sudo", "su"])
+        #expect(ElementResolver.stripLeadingVerb(["open", "the", "link"]) == ["link"])
     }
 }

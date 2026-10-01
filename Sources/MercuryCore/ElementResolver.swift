@@ -128,6 +128,10 @@ public enum ElementResolver {
     ]
     private static let fillers: Set<String> = ["please", "uh", "um", "okay", "ok", "hey", "mercury", "now", "and", "so", "just", "the", "a", "an"]
 
+    private static let genericNouns: Set<String> = [
+        "link", "page", "post", "tweet", "video", "button", "article", "story", "result", "thread", "site", "website",
+    ]
+
     static func stripLeadingVerb(_ words: [String]) -> [String] {
         var words = Array(words.drop(while: { fillers.contains($0) }))
         for verb in leadingVerbs where words.starts(with: verb) && words.count > verb.count {
@@ -136,6 +140,8 @@ public enum ElementResolver {
         }
         while let first = words.first, ["the", "a", "an", "on"].contains(first), words.count > 1 { words.removeFirst() }
         while let last = words.last, ["please", "now"].contains(last), words.count > 1 { words.removeLast() }
+        // "the Sudo su post", "the Hugging Face link": the noun names the kind of thing, not its label.
+        if words.count > 1, let last = words.last, genericNouns.contains(last) { words.removeLast() }
         return words
     }
 
