@@ -91,7 +91,10 @@ struct ActionExecutor {
         }
         // Spread over a few frames so it reads as a scroll, not a jump.
         let steps = 12
-        let perStep = Int32(distance / Double(steps))
+        // Posted wheel deltas get the "natural scrolling" inversion like a real device does,
+        // so flip them back when it's on (the default when the key is absent).
+        let natural = UserDefaults.standard.object(forKey: "com.apple.swipescrolldirection") as? Bool ?? true
+        let perStep = Int32(distance / Double(steps)) * (natural ? -1 : 1)
         let (dy, dx): (Int32, Int32) = switch direction {
         case .down: (-perStep, 0)
         case .up: (perStep, 0)
