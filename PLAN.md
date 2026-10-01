@@ -1,0 +1,77 @@
+# Mercury Control — Plan
+
+A local-first macOS app that lets you control your Mac with your voice (and later, your eyes).
+Clone of the project shown in [@AxelMtbr's demo](https://x.com/AxelMtbr/status/2104936368119943469)
+(Parakeet speech-to-text + Cua S1 action selection, 100% on-device). The original is not
+open-source; everything here is inferred from the 59-second demo video.
+
+## Decisions
+
+- **Native Swift** menu-bar app, macOS 15+, Apple Silicon. Distributed outside the App Store
+  (the App Store sandbox blocks driving other apps through Accessibility).
+- **Always listening** (voice detection gated), with a global hotkey and menu item to mute.
+- **Eyes later** — gaze tracking is Phase 5; voice must be fully usable on its own.
+- Cua S1 is the only non-Swift piece (a local Python helper process), and it's optional —
+  fuzzy matching ships first.
+
+## What the demo shows
+
+| Spoken | Result |
+|---|---|
+| "Click what Manuel Neuer did in 2014" | Opens the YouTube video with that title |
+| "Close this tab" | Closes the current tab |
+| "Go to General Intuition raises $220 million" | Opens that headline on X Explore |
+| "Scroll down" | Scrolls |
+| "Click on Paula Wehmeyer" (transcribed "Vmeyer") | Opens that person's post — fuzzy match |
+| "Go to Profile" / "Follow Vision IA" / "Check out Explore" | Clicks the labelled element |
+
+On-screen interface: an animated mascot bottom-right (status), a glowing gradient border around
+the screen edge (listening), a red gaze dot, and a menu-bar icon.
+
+## Architecture
+
+```
+Mic → voice detector → Parakeet ──► Command router ─┬─ Fixed commands (scroll/back/close tab/switch app) ─► Do it
+Webcam → face landmarks → gaze model ─┐             └─ Open-ended commands ─► Build options ─► Choose one ─► Do it
+                                      └──────────────────────► gaze helps pick the target   (Phase 5)
+Accessibility tree of the front window ──► list of clickable items + labels + positions
+Overlay (screen border, gaze dot, mascot) ◄── status
+```
+
+| Layer | Technology |
+|---|---|
+| App shell | SwiftUI `MenuBarExtra` + AppKit, SwiftPM package bundled into a `.app` by `scripts/build-app.sh` |
+| Speech-to-text | [FluidAudio](https://github.com/FluidInference/FluidAudio): Parakeet TDT 0.6B v3 on the Neural Engine + Silero voice detection |
+| Screen reading | Accessibility API (`AXUIElement`) on the front window: visible, clickable items with labels and positions |
+| Target choice | Fuzzy-match the utterance against visible labels → top ≤25 → optionally [Cua S1](https://github.com/trycua/cua/tree/main/libs/cua-s1) (`cua-ai/cua-s1-4b-0.2`) in a local Python helper |
+| Actions | `AXPress` first → `CGEvent` click at the element's centre → scroll-wheel events → keyboard shortcuts (⌘W etc.) → `NSWorkspace` / AX for apps and windows |
+| Overlay | Transparent, click-through, full-screen `NSPanel` per display: glow border, mascot, (later) gaze dot |
+| Eyes (later) | AVFoundation webcam + Vision face landmarks → 9-point calibration → regression → smoothing filter. Ref: [MacGaze](https://github.com/AACTools/MacGaze) |
+
+## Phases
+
+1. **Skeleton** — menu-bar app, permission onboarding (mic, accessibility), overlay with border
+   and mascot states, global mute hotkey, `.app` bundling script.
+2. **Voice → fixed commands** — always-on listening with Parakeet, plus scroll up/down, go back,
+   close/new tab, "switch to <app>". Goal: under 500 ms from end of speech to action.
+3. **Voice → any visible element** — accessibility tree → option list, fuzzy matching, press/click.
+   Feed on-screen labels into matching so mis-transcribed names resolve. Done = every demo command
+   works on YouTube and X in Safari.
+4. **Cua S1** — Python helper with a small local web API, lettered-option choice, pass/confidence
+   handling, side-by-side scoring against matching-only. Backup: a small local model via MLX.
+5. **Eyes** — calibration screen, gaze dot, "this/that/here" resolution, window choice and
+   tie-breaking by gaze.
+6. **Agent and window switching** — "talk to the frontend agent", jump between terminals and
+   agent windows; optional dictation into the focused window.
+7. **Safety and polish** — confirm risky clicks (send, delete, buy, post), "stop" word, recent
+   actions log, settings window.
+
+## Risks
+
+- **S1 maturity** — research checkpoint, PyTorch-only, maybe 300 ms+ per command on GPU. Optional.
+- **Webcam gaze accuracy** — ~2–4 cm error; use for regions, not pixels.
+- **Accessibility coverage** — good in Safari/Chrome, thin in some Electron/canvas apps. Later
+  fallback: screenshots (S1 image mode or OCR).
+- **Always-on false triggers** — voice detection + short command grammar + confidence threshold.
+- **Permission resets** — ad-hoc-signed rebuilds lose the Accessibility grant; sign with a stable
+  identity when one is available.
