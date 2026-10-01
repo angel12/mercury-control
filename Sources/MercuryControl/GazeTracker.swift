@@ -195,6 +195,17 @@ final class GazeTracker {
         }
     }
 
+    /// Forgets the calibration: gaze stops being used until the user calibrates again. The raw
+    /// calibration recordings (gaze-samples-*.json) are kept.
+    func clearCalibration() {
+        model = nil
+        latest = nil
+        filter.reset()
+        try? FileManager.default.removeItem(at: Self.modelURL)
+        if state == .tracking { state = .needsCalibration }
+        log.info("Calibration cleared")
+    }
+
     func cancelCalibration() {
         collecting = nil
         state = enabled ? (model == nil ? .needsCalibration : .tracking) : .off

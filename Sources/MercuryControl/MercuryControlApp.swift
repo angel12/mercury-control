@@ -118,6 +118,9 @@ private struct MenuContent: View {
         if model.gaze.enabled {
             Text(gazeStatus)
             Button(model.gaze.model == nil ? "Calibrate Eyes…" : "Recalibrate Eyes…", action: calibrate)
+            if model.gaze.model != nil {
+                Button("Clear Eye Calibration") { model.gaze.clearCalibration() }
+            }
             Toggle("Show Gaze Dot", isOn: Binding(get: { gazeDot.visible }, set: { gazeDot.visible = $0 }))
         }
         Divider()
