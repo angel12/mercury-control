@@ -107,6 +107,12 @@ import Testing
         #expect(top("Click M five Ultra.", page) == target)
     }
 
+    @Test mutating func verbWithNoTargetMatchesNothing() {
+        let page = [el("Turn on notifications"), el("Go to top"), el("On this day")]
+        #expect(ElementResolver.resolve("Click on.", in: page).isEmpty)
+        #expect(ElementResolver.resolve("Go to", in: page).isEmpty)
+    }
+
     @Test mutating func nothingPlausibleReturnsEmpty() {
         let page = [el("Home"), el("Explore"), el("Notifications")]
         #expect(ElementResolver.resolve("order a pizza", in: page).isEmpty)
@@ -117,7 +123,7 @@ import Testing
         #expect(ElementResolver.stripLeadingVerb(["check", "out", "explore"]) == ["explore"])
         #expect(ElementResolver.stripLeadingVerb(["go", "to", "the", "profile"]) == ["profile"])
         #expect(ElementResolver.stripLeadingVerb(["follow", "vision", "ia"]) == ["follow", "vision", "ia"])
-        #expect(ElementResolver.stripLeadingVerb(["click"]) == ["click"])
+        #expect(ElementResolver.stripLeadingVerb(["click"]) == [])
         #expect(ElementResolver.stripLeadingVerb(["click", "the", "sudo", "su", "post"]) == ["sudo", "su"])
         #expect(ElementResolver.stripLeadingVerb(["open", "the", "link"]) == ["link"])
     }

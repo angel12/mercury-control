@@ -57,13 +57,13 @@ Overlay (screen border, gaze dot, mascot) ◄── status
 3. ✅ **Voice → any visible element** — accessibility tree → option list, fuzzy matching, press/click.
    Feed on-screen labels into matching so mis-transcribed names resolve. Done = every demo command
    works on YouTube and X in Safari.
-4. ✅ **Cua S1** — `scripts/install-s1.sh` (~10 GB) + `helpers/s1/server.py` on localhost, started
-   by the app. `Arbiter` asks it only when the matcher is unsure (top < 0.9 or a close rival with a
-   different label). Measured on an M4 Max: ~1.3 s per decision (Qwen3.5's attention kernels fall
-   back to reference PyTorch on MPS). On real X pages it agreed with the matcher or was unsure — no
-   outcome changed yet — so it runs in **shadow mode** by default (act on the matcher, log what S1
-   would have done); **Decide** mode is a menu switch. Revisit once shadow logs show disagreements
-   where S1 was right, or if an MLX port gets it under ~300 ms.
+4. ✅ **Cua S1** — `scripts/install-s1.sh` + `helpers/s1/server.py` on localhost, started by the
+   app. `Arbiter` asks it only when the matcher is unsure (top < 0.9 or a close rival with a
+   different label). Runs on **MLX**: the text LoRA is merged into Qwen3.5-4B (`merge_lora.py`) and
+   converted with mlx-vlm to 8-bit, vision tower kept for a future screenshot mode. M4 Max:
+   160–320 ms per decision vs 600–1070 ms on PyTorch/MPS, same picks on all checks (probabilities
+   within 0.03). Shadow mode by default (act on the matcher, log S1's view); **Decide** is a menu
+   switch — worth turning on once shadow logs show S1 right where the matcher was wrong.
 5. **Eyes** — calibration screen, gaze dot, "this/that/here" resolution, window choice and
    tie-breaking by gaze.
 6. **Agent and window switching** — "talk to the frontend agent", jump between terminals and

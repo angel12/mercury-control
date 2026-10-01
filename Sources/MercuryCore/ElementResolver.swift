@@ -128,12 +128,16 @@ public enum ElementResolver {
     ]
     private static let fillers: Set<String> = ["please", "uh", "um", "okay", "ok", "hey", "mercury", "now", "and", "so", "just", "the", "a", "an"]
 
+    private static let functionWords: Set<String> = ["on", "to", "the", "a", "an", "it", "that", "this", "out", "up"]
+
     private static let genericNouns: Set<String> = [
         "link", "page", "post", "tweet", "video", "button", "article", "story", "result", "thread", "site", "website",
     ]
 
     static func stripLeadingVerb(_ words: [String]) -> [String] {
         var words = Array(words.drop(while: { fillers.contains($0) }))
+        // Just "go to" / "click on": the verb and nothing to apply it to.
+        if leadingVerbs.contains(words) { return [] }
         for verb in leadingVerbs where words.starts(with: verb) && words.count > verb.count {
             words.removeFirst(verb.count)
             break
@@ -142,6 +146,8 @@ public enum ElementResolver {
         while let last = words.last, ["please", "now"].contains(last), words.count > 1 { words.removeLast() }
         // "the Sudo su post", "the Hugging Face link": the noun names the kind of thing, not its label.
         if words.count > 1, let last = words.last, genericNouns.contains(last) { words.removeLast() }
+        // "Click on." with nothing after it: there's no target to look for.
+        if words.allSatisfy(functionWords.contains) { return [] }
         return words
     }
 

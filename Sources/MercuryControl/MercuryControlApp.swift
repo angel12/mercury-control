@@ -104,7 +104,7 @@ private struct MenuContent: View {
             Picker("Cua S1 tie-breaker", selection: Binding(get: { model.s1.mode }, set: { model.s1.mode = $0 })) {
                 Text("Off").tag(S1Service.Mode.off)
                 Text("Shadow (log only)").tag(S1Service.Mode.shadow)
-                Text("Decide (+~1.3 s)").tag(S1Service.Mode.decide)
+                Text("Decide (+~0.3 s)").tag(S1Service.Mode.decide)
             }
         }
         Menu("Debug") {

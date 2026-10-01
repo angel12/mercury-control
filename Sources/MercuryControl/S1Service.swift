@@ -23,7 +23,8 @@ final class S1Service {
         /// Asked in the background after acting on the matcher's pick; disagreements are logged.
         /// Costs nothing per command, and builds the evidence for whether S1 is worth its latency.
         case shadow
-        /// Asked before acting on ambiguous commands (+~1.3 s on an M4 Max).
+        /// Asked before acting on ambiguous commands (+~0.3 s on an M4 Max with MLX, ~1.3 s on
+        /// the PyTorch fallback).
         case decide
     }
 
