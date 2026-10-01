@@ -58,7 +58,8 @@ final class CalibrationController {
             validation.append((target, frames))
         }
         progress.target = nil
-        if let error = tracker.finishCalibration(samples: samples, validation: validation) {
+        progress.phase = "Fitting…"
+        if let error = await tracker.finishCalibration(samples: samples, validation: validation) {
             let percent = 100 * error / hypot(screen.width, screen.height)
             progress.result = String(format: "Done — about %.0f pt off on average (%.1f%% of the screen).", error, percent)
         } else {

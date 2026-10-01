@@ -128,13 +128,15 @@ final class GazeTracker {
     }
 
     /// Fits and validates a model. Returns the mean validation error in points, or nil on failure.
-    func finishCalibration(samples: [(CGPoint, [[Double]])], validation: [(CGPoint, [[Double]])]) -> Double? {
+    func finishCalibration(samples: [(CGPoint, [[Double]])], validation: [(CGPoint, [[Double]])]) async -> Double? {
         let screen = Self.calibrationScreen()
         let features = samples.flatMap { $0.1 }
         let targets = samples.flatMap { target, frames in frames.map { _ in target } }
         log.info("Calibration: \(features.count) frames over \(samples.count) targets")
         Self.saveSamples(samples: samples, validation: validation)
-        guard var fitted = GazeModel.fit(features: features, targets: targets, screen: screen) else {
+        // Cross-validation is a few seconds of maths: keep it off the main thread.
+        let fit = await Task.detached { GazeModel.fit(features: features, targets: targets, screen: screen) }.value
+        guard var fitted = fit else {
             state = model == nil ? .needsCalibration : .tracking
             log.error("Calibration failed: not enough face frames (is the camera seeing you?)")
             return nil
