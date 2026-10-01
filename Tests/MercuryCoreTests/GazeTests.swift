@@ -1,0 +1,143 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import MercuryCore
+
+@Suite struct GazeModelTests {
+    private let screen = CGRect(x: 0, y: 0, width: 1800, height: 1100)
+
+    /// Synthetic "eyes": features are a smooth nonlinear function of the screen point plus noise,
+    /// like pupil offset and head pose are.
+    private func features(for p: CGPoint, noise: Double = 0) -> [Double] {
+        let u = Double(p.x / screen.width) - 0.5, v = Double(p.y / screen.height) - 0.5
+        func n() -> Double { noise == 0 ? 0 : Double.random(in: -noise...noise) }
+        return [0.2 * u + 0.05 * u * u + n(), 0.15 * v + n(), 0.3 * u + n(), -0.1 * v + 0.02 * v * v + n(), 1 + n()]
+    }
+
+    @Test func recoversTheMappingFromNineTargets() throws {
+        var samples: [[Double]] = [], targets: [CGPoint] = []
+        for target in CalibrationLayout.calibrationPoints(in: screen) {
+            for _ in 0..<20 {
+                samples.append(features(for: target, noise: 0.002))
+                targets.append(target)
+            }
+        }
+        let model = try #require(GazeModel.fit(features: samples, targets: targets, screen: screen, lambda: 0.01))
+        // Generalises to points between the calibration targets.
+        for check in CalibrationLayout.validationPoints(in: screen) {
+            let predicted = model.predict(features(for: check))
+            #expect(hypot(predicted.x - check.x, predicted.y - check.y) < 40, "at \(check) got \(predicted)")
+        }
+    }
+
+    @Test func refusesTooFewSamples() {
+        let samples = [[0.1, 0.2], [0.3, 0.4]]
+        #expect(GazeModel.fit(features: samples, targets: [.zero, .zero], screen: screen) == nil)
+    }
+
+    @Test func roundTripsThroughJSON() throws {
+        var samples: [[Double]] = [], targets: [CGPoint] = []
+        for target in CalibrationLayout.calibrationPoints(in: screen) {
+            for _ in 0..<5 { samples.append(features(for: target, noise: 0.001)); targets.append(target) }
+        }
+        let model = try #require(GazeModel.fit(features: samples, targets: targets, screen: screen))
+        let decoded = try JSONDecoder().decode(GazeModel.self, from: JSONEncoder().encode(model))
+        #expect(decoded == model)
+    }
+
+    @Test func calibrationGridCoversTheScreen() {
+        let points = CalibrationLayout.calibrationPoints(in: screen)
+        #expect(points.count == 9)
+        #expect(points.first == CGPoint(x: 180, y: 110))
+        #expect(points.last == CGPoint(x: 1620, y: 990))
+    }
+}
+
+@Suite struct OneEuroFilterTests {
+    @Test func smoothsJitterWhileResting() {
+        var filter = OneEuroFilter()
+        var maxDeviation = 0.0
+        for i in 0..<120 {
+            let jitter = CGPoint(x: 500 + (i.isMultiple(of: 2) ? 30 : -30), y: 400)
+            let out = filter.filter(jitter, at: Double(i) / 30)
+            if i > 30 { maxDeviation = max(maxDeviation, abs(out.x - 500)) }
+        }
+        #expect(maxDeviation < 15) // ±30 pt jitter in, a fraction of it out
+    }
+
+    @Test func followsAJumpQuickly() {
+        var filter = OneEuroFilter()
+        for i in 0..<30 { _ = filter.filter(CGPoint(x: 100, y: 100), at: Double(i) / 30) }
+        var out = CGPoint.zero
+        for i in 30..<40 { out = filter.filter(CGPoint(x: 1500, y: 100), at: Double(i) / 30) }
+        #expect(out.x > 1300) // within a third of a second of a saccade
+    }
+}
+
+@Suite struct GazeArbitrationTests {
+    private func element(_ id: Int, _ label: String, role: String = "AXButton", x: Double, y: Double, w: Double = 70, h: Double = 30) -> ScreenElement {
+        ScreenElement(id: id, role: role, label: label, frame: CGRect(x: x, y: y, width: w, height: h))
+    }
+
+    @Test func gazePicksAmongIdenticalButtons() {
+        // Three "Follow" buttons 40 pt apart; gaze error ~25 pt, looking at the middle row.
+        let follows = (0..<3).map { Resolution(element: element($0, "Follow", x: 1700, y: Double(430 + 40 * $0)), score: 0.85, anchor: nil) }
+        let gaze = GazePoint(point: CGPoint(x: 1730, y: 482), radius: 25, time: 0)
+        #expect(Arbiter.judge(follows, gaze: gaze) == .confident(follows[1]))
+    }
+
+    @Test func gazeTooVagueFallsBackToReadingOrder() {
+        // Same buttons, but the gaze error (120 pt) is bigger than their spacing.
+        let follows = (0..<3).map { Resolution(element: element($0, "Follow", x: 1700, y: Double(430 + 40 * $0)), score: 0.85, anchor: nil) }
+        let gaze = GazePoint(point: CGPoint(x: 1730, y: 482), radius: 120, time: 0)
+        #expect(Arbiter.lookedAt(follows, gaze: gaze) == nil)
+        #expect(Arbiter.judge(follows, gaze: gaze) == .confident(follows[0]))
+    }
+
+    @Test func gazeFarFromEverythingIsIgnored() {
+        let a = Resolution(element: element(1, "M5 Ultra vs 2 DGX Sparks", role: "AXLink", x: 100, y: 400, w: 300), score: 0.81, anchor: nil)
+        let b = Resolution(element: element(2, "M5 Max review", role: "AXLink", x: 100, y: 700, w: 300), score: 0.78, anchor: nil)
+        let gaze = GazePoint(point: CGPoint(x: 1600, y: 100), radius: 80, time: 0)
+        #expect(Arbiter.judge([a, b], gaze: gaze) == .ambiguous([a, b]))
+    }
+
+    @Test func gazeSettlesDistantDifferentCandidates() {
+        let a = Resolution(element: element(1, "M5 Ultra vs 2 DGX Sparks", role: "AXLink", x: 100, y: 400, w: 300), score: 0.81, anchor: nil)
+        let b = Resolution(element: element(2, "M5 Max review", role: "AXLink", x: 100, y: 700, w: 300), score: 0.78, anchor: nil)
+        let gaze = GazePoint(point: CGPoint(x: 260, y: 690), radius: 80, time: 0)
+        #expect(Arbiter.judge([a, b], gaze: gaze) == .confident(b))
+    }
+
+    @Test func clickThisPicksTheButtonUnderTheGaze() {
+        let row = element(1, "Paula Wehmeyer post", role: "AXRow", x: 600, y: 400, w: 600, h: 120)
+        let like = element(2, "Like", x: 850, y: 480)
+        let reply = element(3, "Reply", x: 620, y: 480)
+        let text = element(4, "Some text", role: "AXStaticText", x: 860, y: 482)
+        let gaze = GazePoint(point: CGPoint(x: 880, y: 492), radius: 40, time: 0)
+        #expect(Arbiter.elementAtGaze([row, like, reply, text], gaze: gaze) == like)
+        let away = GazePoint(point: CGPoint(x: 100, y: 1000), radius: 40, time: 0)
+        #expect(Arbiter.elementAtGaze([row, like, reply], gaze: away) == nil)
+    }
+}
+
+@Suite struct DeicticCommandTests {
+    @Test(arguments: [
+        ("Click this.", Command.clickGaze),
+        ("click on that", .clickGaze),
+        ("Click here.", .clickGaze),
+        ("press this one", .clickGaze),
+        ("open it", .clickGaze),
+        ("Focus this window.", .focusGazeWindow),
+        ("switch to that window", .focusGazeWindow),
+        ("Focus here.", .focusGazeWindow),
+    ])
+    func deictic(_ input: String, _ expected: Command) {
+        #expect(CommandParser.parse(input) == expected)
+    }
+
+    @Test func existingThisPhrasesKeepTheirMeaning() {
+        #expect(CommandParser.parse("Close this tab.") == .closeTab)
+        #expect(CommandParser.parse("click this video") == .other("click this video"))
+        #expect(CommandParser.parse("Switch to Safari") == .switchToApp("safari"))
+    }
+}

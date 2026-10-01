@@ -30,6 +30,13 @@ struct OnboardingView: View {
                 action: permissions.requestAccessibility
             )
 
+            PermissionRow(
+                title: "Camera (optional)",
+                detail: "Eye tracking: \"click this\", \"focus this window\". Video never leaves your Mac.",
+                granted: permissions.camera == .authorized,
+                action: permissions.requestCamera
+            )
+
             HStack {
                 Text("Mute anytime with ⌃⌥M.").font(.callout).foregroundStyle(.secondary)
                 Spacer()

@@ -10,6 +10,8 @@ import Observation
 final class PermissionsModel {
     private(set) var microphone: AVAuthorizationStatus = .notDetermined
     private(set) var accessibilityTrusted = false
+    /// Optional: only needed for eye tracking.
+    private(set) var camera: AVAuthorizationStatus = .notDetermined
 
     var allGranted: Bool { microphone == .authorized && accessibilityTrusted }
 
@@ -17,6 +19,7 @@ final class PermissionsModel {
 
     func refresh() {
         microphone = AVCaptureDevice.authorizationStatus(for: .audio)
+        camera = AVCaptureDevice.authorizationStatus(for: .video)
         accessibilityTrusted = AXIsProcessTrusted()
     }
 
@@ -27,6 +30,16 @@ final class PermissionsModel {
             }
         } else {
             open("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+        }
+    }
+
+    func requestCamera() {
+        if camera == .notDetermined {
+            AVCaptureDevice.requestAccess(for: .video) { _ in
+                Task { @MainActor in self.refresh() }
+            }
+        } else {
+            open("x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
         }
     }
 

@@ -33,6 +33,9 @@ final class AppModel {
     private(set) var lastLatency: TimeInterval?
     let permissions = PermissionsModel()
     let s1 = S1Service()
+    let gaze = GazeTracker()
+    /// Where the user was looking when they stopped talking — what "this" refers to.
+    private var gazeAtSpeechEnd: GazePoint?
 
     private let speech = SpeechEngine()
     private let microphone = MicrophoneCapture()
@@ -68,6 +71,7 @@ final class AppModel {
 
     func start() {
         s1.start()
+        gaze.start()
         let speech = speech
         let chunks = microphone.chunks
         // Pump microphone audio into the engine off the main actor.
@@ -142,6 +146,7 @@ final class AppModel {
             send(.speechStarted)
             prefetchSnapshot()
         case .speechEnded:
+            gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
             send(.speechEnded)
         case .failed(let message):
             log.error(message)
@@ -167,11 +172,29 @@ final class AppModel {
             send(.toggleMute)
         case .other:
             await performOnScreen(text)
+        case .clickGaze:
+            await performGazeClick(text)
+        case .focusGazeWindow:
+            guard let point = gazeAtSpeechEnd?.point else {
+                show(Feedback(heard: text, result: gazeUnavailableReason, succeeded: false))
+                send(.actionFinished)
+                return
+            }
+            send(.actionStarted)
+            do {
+                let result = try await executor.focusWindow(at: point)
+                recordLatency()
+                show(Feedback(heard: text, result: result, succeeded: true))
+                send(.actionFinished)
+            } catch {
+                show(Feedback(heard: text, result: "No window there", succeeded: false))
+                send(.actionFinished)
+            }
         default:
             send(.actionStarted)
             let actionStarted = Date()
             do {
-                let result = try await executor.execute(command)
+                let result = try await executor.execute(command, gaze: gazeAtSpeechEnd)
                 log.info("Action took \(Int(Date().timeIntervalSince(actionStarted) * 1000)) ms: \(result)")
                 recordLatency()
                 show(Feedback(heard: text, result: result, succeeded: true))
@@ -267,8 +290,53 @@ final class AppModel {
 
     /// The matcher's pick when it's clear; otherwise Cua S1 breaks the tie (if installed and
     /// ready), falling back to the matcher if S1 is slow or fails. Nil means "don't act".
+    private var gazeUnavailableReason: String {
+        switch gaze.state {
+        case .off: "Eye tracking is off"
+        case .needsCalibration: "Calibrate eye tracking first"
+        case .failed(let message): message
+        default: "Couldn't see where you're looking"
+        }
+    }
+
+    /// "Click this": the clickable element nearest where the user was looking.
+    private func performGazeClick(_ text: String) async {
+        guard let gazePoint = gazeAtSpeechEnd else {
+            show(Feedback(heard: text, result: gazeUnavailableReason, succeeded: false))
+            send(.actionFinished)
+            return
+        }
+        var snapshot = await snapshotTask?.value
+        snapshotTask = nil
+        if snapshot == nil { snapshot = await ElementCollector.snapshot() }
+        guard let snapshot, let target = Arbiter.elementAtGaze(snapshot.elements, gaze: gazePoint) else {
+            log.info("Gaze click: nothing clickable near \(gazePoint.point) (radius \(Int(gazePoint.radius)))")
+            show(Feedback(heard: text, result: "Nothing clickable where you're looking", succeeded: false))
+            send(.actionFinished)
+            return
+        }
+        log.info("Gaze click: \(target.role) “\(target.label)” near \(gazePoint.point)")
+        send(.actionStarted)
+        flashHighlight(target.frame)
+        try? await Task.sleep(for: .milliseconds(150))
+        do {
+            let result = try await executor.press(target, handle: snapshot.handles[target.id])
+            recordLatency()
+            show(Feedback(heard: text, result: result, succeeded: true))
+            send(.actionFinished)
+        } catch {
+            show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
+            send(.failed(error.localizedDescription))
+        }
+    }
+
     private func chooseTarget(_ text: String, candidates: [Resolution], snapshot: ScreenSnapshot) async -> ScreenElement? {
-        switch Arbiter.judge(candidates) {
+        let gazePoint = gazeAtSpeechEnd
+        let verdict = Arbiter.judge(candidates, gaze: gazePoint)
+        if gazePoint != nil, case .confident(let pick) = verdict, Arbiter.judge(candidates) != verdict {
+            log.info("Gaze settled it: “\(pick.element.label)”")
+        }
+        switch verdict {
         case .none:
             log.info("No on-screen match for “\(text)”")
             show(Feedback(heard: text, result: "Couldn't find that on screen", succeeded: false))
@@ -434,6 +502,7 @@ final class AppModel {
         Task {
             send(.speechStarted)
             prefetchSnapshot()
+            gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
             send(.speechEnded)
             speechEndedAt = Date()
             await perform(text)

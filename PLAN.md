@@ -64,8 +64,13 @@ Overlay (screen border, gaze dot, mascot) ◄── status
    160–320 ms per decision vs 600–1070 ms on PyTorch/MPS, same picks on all checks (probabilities
    within 0.03). Shadow mode by default (act on the matcher, log S1's view); **Decide** is a menu
    switch — worth turning on once shadow logs show S1 right where the matcher was wrong.
-5. **Eyes** — calibration screen, gaze dot, "this/that/here" resolution, window choice and
-   tie-breaking by gaze.
+5. 🧪 **Eyes** — Apple Vision (face rectangles for head pose + landmarks for eyes) at 30 fps;
+   13 features per frame (Vision pupils, darkest-pixel pupil centroids, head pose, face position);
+   9-point calibration fit with ridge regression, 4-point validation, One Euro smoothing.
+   Gaze is sampled when speech ends and used for: tie-breaks (incl. identical "Follow" rows),
+   "click this/that/here", "focus this window", and scrolling the window being looked at.
+   Off by default (menu → Eye Tracking). Needs a real calibration to measure accuracy; if it's
+   worse than ~5% of the screen, swap in BlazeGaze (MIT, 725 KB CoreML, see MacGaze).
 6. **Agent and window switching** — "talk to the frontend agent", jump between terminals and
    agent windows; optional dictation into the focused window.
 7. **Safety and polish** — confirm risky clicks (send, delete, buy, post), "stop" word, recent

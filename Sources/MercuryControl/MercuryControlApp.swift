@@ -8,7 +8,8 @@ struct MercuryControlApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContent(model: appDelegate.model, showOnboarding: appDelegate.showOnboarding)
+            MenuContent(model: appDelegate.model, gazeDot: appDelegate.gazeDot,
+                        showOnboarding: appDelegate.showOnboarding, calibrate: appDelegate.calibrate)
         } label: {
             Image(systemName: appDelegate.model.status.symbolName)
         }
@@ -18,6 +19,8 @@ struct MercuryControlApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
+    lazy var gazeDot = GazeDot(tracker: model.gaze)
+    private lazy var calibration = CalibrationController(tracker: model.gaze)
     private var overlay: OverlayController?
     private var hotkey: GlobalHotkey?
     private var onboardingWindow: NSWindow?
@@ -26,8 +29,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay = OverlayController(model: model)
         hotkey = GlobalHotkey { [model] in model.send(.toggleMute) }
         model.start()
+        _ = gazeDot
         let args = CommandLine.arguments
-        if let i = args.firstIndex(of: "--resolve"), i + 1 < args.count {
+        if args.contains("--gaze-probe") {
+            Task { [model] in await model.gaze.probe() }
+        } else if let i = args.firstIndex(of: "--resolve"), i + 1 < args.count {
             // Dev aid: show what a phrase would click in the front window, without clicking.
             let phrase = args[i + 1]
             Task { [model] in
@@ -54,6 +60,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func calibrate() {
+        calibration.run()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         model.s1.stop()
     }
@@ -77,7 +87,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 private struct MenuContent: View {
     let model: AppModel
+    let gazeDot: GazeDot
     let showOnboarding: () -> Void
+    let calibrate: () -> Void
 
     var body: some View {
         Text(model.status.title)
@@ -99,6 +111,13 @@ private struct MenuContent: View {
         Button(model.status.isMuted ? "Unmute" : "Mute") { model.send(.toggleMute) }
             .keyboardShortcut("m", modifiers: [.control, .option])
         Divider()
+        Toggle("Eye Tracking", isOn: Binding(get: { model.gaze.enabled }, set: { model.gaze.enabled = $0 }))
+        if model.gaze.enabled {
+            Text(gazeStatus)
+            Button(model.gaze.model == nil ? "Calibrate Eyes…" : "Recalibrate Eyes…", action: calibrate)
+            Toggle("Show Gaze Dot", isOn: Binding(get: { gazeDot.visible }, set: { gazeDot.visible = $0 }))
+        }
+        Divider()
         Button("Permissions…", action: showOnboarding)
         if model.s1.isInstalled {
             Picker("Cua S1 tie-breaker", selection: Binding(get: { model.s1.mode }, set: { model.s1.mode = $0 })) {
@@ -116,5 +135,17 @@ private struct MenuContent: View {
         Divider()
         Button("Quit Mercury Control") { NSApp.terminate(nil) }
             .keyboardShortcut("q")
+    }
+
+    private var gazeStatus: String {
+        switch model.gaze.state {
+        case .off: return "Eye tracking: off"
+        case .needsCalibration: return "Eye tracking: needs calibration"
+        case .calibrating: return "Eye tracking: calibrating…"
+        case .failed(let message): return "Eye tracking: \(message)"
+        case .tracking:
+            guard let error = model.gaze.model?.validationError else { return "Eye tracking: on" }
+            return "Eye tracking: on (±\(Int(error)) pt)"
+        }
     }
 }

@@ -17,18 +17,52 @@ public enum Arbiter {
     /// More than this and the prompt (and latency) grows without helping.
     public static let maxOptions = 8
 
-    public static func judge(_ candidates: [Resolution]) -> Verdict {
+    public static func judge(_ candidates: [Resolution], gaze: GazePoint? = nil) -> Verdict {
         let merged = mergeOverlapping(candidates)
         guard let top = merged.first else { return .none }
         let rivals = merged.dropFirst().filter { top.score - $0.score < minimumGap }
         if top.score >= confidentScore && rivals.isEmpty { return .confident(top) }
 
         let contenders = Array(merged.prefix(maxOptions))
+        // Where the user is looking settles it when exactly one contender is near the gaze —
+        // including rows of identical "Follow" buttons that no text model can tell apart.
+        if let gaze, let looked = lookedAt(contenders, gaze: gaze) { return .confident(looked) }
         // Identical labels (a row of "Follow" buttons): nothing in the words can separate them,
         // so a text model can't either. That's a job for gaze; keep the reading-order pick.
         let labels = Set(contenders.map { $0.element.label.lowercased() })
         if contenders.count == 1 || labels.count == 1 { return .confident(top) }
         return .ambiguous(contenders)
+    }
+
+    /// The contender the gaze singles out: the nearest within 2× the gaze error, and clearly
+    /// nearer (by half a radius) than the next one. Nil when gaze can't separate them.
+    public static func lookedAt(_ contenders: [Resolution], gaze: GazePoint) -> Resolution? {
+        let ranked = contenders
+            .map { ($0, distance(from: gaze.point, to: $0.element.frame)) }
+            .sorted { $0.1 < $1.1 }
+        guard let nearest = ranked.first, nearest.1 <= gaze.radius * 2 else { return nil }
+        if ranked.count > 1, ranked[1].1 - nearest.1 < gaze.radius * 0.5 { return nil }
+        return nearest.0
+    }
+
+    /// Distance from a point to a rectangle (0 inside it).
+    public static func distance(from point: CGPoint, to rect: CGRect) -> Double {
+        let dx = max(rect.minX - point.x, 0, point.x - rect.maxX)
+        let dy = max(rect.minY - point.y, 0, point.y - rect.maxY)
+        return hypot(dx, dy)
+    }
+
+    /// "Click this": the clickable element nearest the gaze, within 2× its error radius.
+    public static func elementAtGaze(_ elements: [ScreenElement], gaze: GazePoint) -> ScreenElement? {
+        elements.filter(\.isActionable)
+            .map { ($0, distance(from: gaze.point, to: $0.frame)) }
+            .filter { $0.1 <= gaze.radius * 2 }
+            // Prefer the element containing the point, then the nearest; among equals the smallest
+            // (a button inside a row beats the row).
+            .min { a, b in
+                if a.1 != b.1 { return a.1 < b.1 }
+                return a.0.frame.width * a.0.frame.height < b.0.frame.width * b.0.frame.height
+            }?.0
     }
 
     /// A link and the text inside it are one target: keep the better-scoring of any pair whose

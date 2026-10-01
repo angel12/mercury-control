@@ -21,6 +21,10 @@ public enum Command: Equatable, Sendable {
     case pressKey(Key)
     /// Bring an app to the front (launching it if needed). The name is as spoken, e.g. "terminal".
     case switchToApp(String)
+    /// "Click this / that / here": the element under the user's gaze.
+    case clickGaze
+    /// "Focus this window", "switch here": bring forward the window under the gaze.
+    case focusGazeWindow
     /// "Stop listening" and friends.
     case mute
     /// Anything else — handled by on-screen element matching in Phase 3. Carries the transcript.
@@ -48,6 +52,7 @@ public enum CommandParser {
         let phrase = words.joined(separator: " ")
 
         if let command = exactPhrases[phrase] { return command }
+        if let command = parseDeictic(normalizedWords(transcript)) { return command }
         if let command = parseTyping(transcript, words: words) { return command }
         if let command = parseKey(words) { return command }
         if let command = parseURL(transcript, words: words) { return command }
@@ -141,6 +146,30 @@ public enum CommandParser {
             amount = .normal
         }
         return .scroll(direction, amount)
+    }
+
+    // MARK: - Gaze ("this", "that", "here")
+
+    /// Runs on words *with* articles: here "this" and "that" are the whole point.
+    private static func parseDeictic(_ raw: [String]) -> Command? {
+        var words = raw.drop { leadingFillers.contains($0) }
+        while let last = words.last, trailingFillers.contains(last) { words = words.dropLast() }
+        let deictic: Set<String> = ["this", "that", "here", "there", "it"]
+        let phrase = Array(words)
+        guard let last = phrase.last else { return nil }
+
+        let clickVerbs: [[String]] = [["click"], ["click", "on"], ["tap"], ["tap", "on"], ["press"], ["open"], ["select"], ["hit"]]
+        if deictic.contains(last) || (last == "one" && phrase.count >= 2 && deictic.contains(phrase[phrase.count - 2])) {
+            let verb = Array(phrase.dropLast(last == "one" ? 2 : 1))
+            if clickVerbs.contains(verb) { return .clickGaze }
+        }
+        let focusPhrases: Set<[String]> = [
+            ["focus", "this", "window"], ["focus", "that", "window"], ["focus", "this"], ["focus", "here"],
+            ["switch", "to", "this", "window"], ["switch", "to", "that", "window"], ["switch", "here"],
+            ["this", "window"], ["that", "window"], ["go", "here"], ["focus", "there"],
+        ]
+        if focusPhrases.contains(phrase) { return .focusGazeWindow }
+        return nil
     }
 
     // MARK: - Tabs

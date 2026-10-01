@@ -25,7 +25,7 @@ struct ActionExecutor {
     }
 
     /// Performs the command and returns a short description of what was done.
-    func execute(_ command: Command) async throws -> String {
+    func execute(_ command: Command, gaze: GazePoint? = nil) async throws -> String {
         if case .switchToApp(let name) = command {
             return try await switchToApp(named: name)
         }
@@ -33,8 +33,8 @@ struct ActionExecutor {
 
         switch command {
         case .scroll(let direction, let amount):
-            await scroll(direction, amount)
-            return "Scrolled \(direction)"
+            await scroll(direction, amount, at: gaze?.point)
+            return gaze == nil ? "Scrolled \(direction)" : "Scrolled \(direction) where you're looking"
         case .scrollToTop:
             key(kVK_UpArrow, .maskCommand)
             return "Scrolled to top"
@@ -86,7 +86,7 @@ struct ActionExecutor {
             }
             key(code, [])
             return "Pressed \(name)"
-        case .switchToApp, .mute, .other:
+        case .switchToApp, .mute, .other, .clickGaze, .focusGazeWindow:
             throw Failure.notHandled
         }
     }
@@ -164,10 +164,13 @@ struct ActionExecutor {
 
     // MARK: - Scrolling
 
-    private func scroll(_ direction: ScrollDirection, _ amount: ScrollAmount) async {
-        // Scroll events go to the window under the pointer, so park it over the focused window.
+    private func scroll(_ direction: ScrollDirection, _ amount: ScrollAmount, at gazePoint: CGPoint?) async {
+        // Scroll events go to the window under the pointer, so park it where the user is looking
+        // (macOS scrolls background windows too), or else over the focused window.
         let window = Accessibility.focusedWindowFrame()
-        if let window, let pointer = CGEvent(source: nil)?.location, !window.contains(pointer) {
+        if let gazePoint, Self.windowOwner(at: gazePoint) != nil {
+            CGWarpMouseCursorPosition(gazePoint)
+        } else if let window, let pointer = CGEvent(source: nil)?.location, !window.contains(pointer) {
             CGWarpMouseCursorPosition(CGPoint(x: window.midX, y: window.midY))
         }
 
@@ -243,6 +246,53 @@ struct ActionExecutor {
                 done.resume()
             }
         }
+    }
+
+    // MARK: - Windows under the gaze
+
+    /// The frontmost normal window containing a point (global top-left coordinates), skipping
+    /// our own overlay panels and system chrome.
+    static func windowOwner(at point: CGPoint) -> (pid: pid_t, frame: CGRect, owner: String)? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        else { return nil }
+        let me = ProcessInfo.processInfo.processIdentifier
+        for info in list { // front to back
+            guard (info[kCGWindowLayer as String] as? Int) == 0,
+                  let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+                  let bounds = info[kCGWindowBounds as String] as? [String: CGFloat],
+                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  frame.contains(point), frame.width > 50, frame.height > 50
+            else { continue }
+            return (pid, frame, info[kCGWindowOwnerName as String] as? String ?? "app")
+        }
+        return nil
+    }
+
+    /// Brings forward the window being looked at: activates its app, then raises that window.
+    func focusWindow(at point: CGPoint) async throws -> String {
+        guard let target = Self.windowOwner(at: point),
+              let app = NSRunningApplication(processIdentifier: target.pid), let url = app.bundleURL
+        else { throw Failure.notHandled }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+        // Raise the specific window: an app's other window may have been in front.
+        let appElement = AXUIElementCreateApplication(target.pid)
+        if let windows: [AXUIElement] = Accessibility.attribute(appElement, kAXWindowsAttribute) {
+            for window in windows {
+                guard let p: AXValue = Accessibility.attribute(window, kAXPositionAttribute),
+                      let s: AXValue = Accessibility.attribute(window, kAXSizeAttribute) else { continue }
+                var origin = CGPoint.zero, size = CGSize.zero
+                AXValueGetValue(p, .cgPoint, &origin)
+                AXValueGetValue(s, .cgSize, &size)
+                if abs(origin.x - target.frame.minX) < 2, abs(origin.y - target.frame.minY) < 2, abs(size.width - target.frame.width) < 2 {
+                    AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+                    AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+                    break
+                }
+            }
+        }
+        return "Focused \(target.owner)"
     }
 
     // MARK: - Apps
