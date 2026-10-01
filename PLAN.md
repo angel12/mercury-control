@@ -71,6 +71,30 @@ Overlay (screen border, gaze dot, mascot) ◄── status
 7. **Safety and polish** — confirm risky clicks (send, delete, buy, post), "stop" word, recent
    actions log, settings window.
 
+## Deferred: Cua Driver for input delivery
+
+Reviewed 2026-10-01; paused. [Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver)
+(MIT, Rust, stable C ABI `cua_driver_*_v1`, in-process embedding inherits the host app's
+permissions) delivers clicks, keys and scrolls to a specific process via SkyLight
+`SLEventPostToPid` — no cursor movement, no focus change — with Chromium/Catalyst handling
+(auth envelopes on macOS 14+) and a tested Electron/WKWebView/AppKit matrix. It would not improve
+resolution (our collector/matcher/S1), so adopting it wholesale isn't worth it.
+
+**Revisit if any of these show up:**
+- Scrolling (or the click fallback) jumping the user's pointer becomes an annoyance — today
+  `ActionExecutor` warps the cursor onto the focused window before scrolling.
+- AXPress fails and the pixel-click fallback misfires, especially in Chrome/Electron/Catalyst apps.
+- We need to act on a window that isn't frontmost (e.g. talking to a background agent window).
+- Synthetic keys/typing are ignored by a Chromium-based app.
+- Voice commands for menus ("File, Export…") — its `invoke_menu` tool.
+- Icon-only buttons with no AX label ("click the X") — its perception extension (OmniParser;
+  **AGPL-3.0**, needs a licence decision).
+
+**Plan when revisited:** embed via the C ABI for input only (scroll, pixel click, key-to-pid),
+keeping our snapshot and matcher; first spike the prebuilt release, confirm in-process permission
+inheritance, and time background scroll/click against the current path (~1 day). Lighter
+alternative for WebKit/AppKit only: port the minimal SkyLight post-to-pid path to Swift (~150 lines).
+
 ## Risks
 
 - **S1 maturity** — research checkpoint, PyTorch-only, maybe 300 ms+ per command on GPU. Optional.
