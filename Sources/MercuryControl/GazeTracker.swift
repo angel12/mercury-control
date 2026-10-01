@@ -5,7 +5,7 @@ import Observation
 import Vision
 
 /// Webcam gaze tracking with Apple Vision: face landmarks → eye/head features → a calibrated
-/// regression → One Euro smoothing. Coarse by nature (a few percent of the screen at best), so
+/// regression → fixation filter. Coarse by nature (a few percent of the screen at best), so
 /// it's used to pick regions and break ties, never to aim at pixels.
 @MainActor
 @Observable
@@ -36,7 +36,7 @@ final class GazeTracker {
     }
 
     private let camera = GazeCamera()
-    private var filter = OneEuroFilter()
+    private var filter = FixationFilter()
     private var collecting: [[Double]]?
     private let log = Log("gaze")
 
@@ -96,7 +96,7 @@ final class GazeTracker {
         if collecting != nil { collecting?.append(features) }
         guard state == .tracking, let model else { return }
         let raw = model.predict(features)
-        let smoothed = filter.filter(raw, at: time)
+        let smoothed = filter.filter(raw)
         // Clamp to the calibrated display; the regression extrapolates badly past its edges.
         let s = model.screen
         let point = CGPoint(x: min(max(smoothed.x, s.minX), s.maxX), y: min(max(smoothed.y, s.minY), s.maxY))

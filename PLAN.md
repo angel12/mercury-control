@@ -66,7 +66,7 @@ Overlay (screen border, gaze dot, mascot) ◄── status
    switch — worth turning on once shadow logs show S1 right where the matcher was wrong.
 5. 🧪 **Eyes** — Apple Vision (face rectangles for head pose + landmarks for eyes) at 30 fps;
    13 features per frame (Vision pupils, darkest-pixel pupil centroids, head pose, face position);
-   9-point calibration fit with ridge regression, 4-point validation, One Euro smoothing.
+   9-point calibration fit with ridge regression, 4-point validation, fixation filter (~30 pt jitter while still, ~230 ms to follow a jump).
    Gaze is sampled when speech ends and used for: tie-breaks (incl. identical "Follow" rows),
    "click this/that/here", "focus this window", and scrolling the window being looked at.
    Off by default (menu → Eye Tracking). Fit uses **eye features only, linear**: on two real

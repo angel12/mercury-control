@@ -93,24 +93,38 @@ import Testing
     }
 }
 
-@Suite struct OneEuroFilterTests {
-    @Test func smoothsJitterWhileResting() {
-        var filter = OneEuroFilter()
-        var maxDeviation = 0.0
-        for i in 0..<120 {
-            let jitter = CGPoint(x: 500 + (i.isMultiple(of: 2) ? 30 : -30), y: 400)
-            let out = filter.filter(jitter, at: Double(i) / 30)
-            if i > 30 { maxDeviation = max(maxDeviation, abs(out.x - 500)) }
+@Suite struct FixationFilterTests {
+    @Test func holdsStillDuringAFixation() {
+        var filter = FixationFilter()
+        var outputs: [CGPoint] = []
+        // ±120 pt noise around (800, 500), like the real per-frame estimates.
+        for i in 0..<90 {
+            let noise = CGPoint(x: Double((i * 37) % 241) - 120, y: Double((i * 53) % 241) - 120)
+            outputs.append(filter.filter(CGPoint(x: 800 + noise.x, y: 500 + noise.y)))
         }
-        #expect(maxDeviation < 15) // ±30 pt jitter in, a fraction of it out
+        let settled = outputs.suffix(60)
+        let spread = settled.map { hypot($0.x - 800, $0.y - 500) }.max() ?? .infinity
+        #expect(spread < 60)
     }
 
-    @Test func followsAJumpQuickly() {
-        var filter = OneEuroFilter()
-        for i in 0..<30 { _ = filter.filter(CGPoint(x: 100, y: 100), at: Double(i) / 30) }
+    @Test func jumpsToANewFixationQuickly() {
+        var filter = FixationFilter()
+        for _ in 0..<30 { _ = filter.filter(CGPoint(x: 200, y: 200)) }
+        var frames = 0
         var out = CGPoint.zero
-        for i in 30..<40 { out = filter.filter(CGPoint(x: 1500, y: 100), at: Double(i) / 30) }
-        #expect(out.x > 1300) // within a third of a second of a saccade
+        while frames < 30 {
+            out = filter.filter(CGPoint(x: 1400, y: 900))
+            frames += 1
+            if hypot(out.x - 1400, out.y - 900) < 50 { break }
+        }
+        #expect(frames <= 8) // ≲ 270 ms at 30 fps
+    }
+
+    @Test func ignoresASingleStrayFrame() {
+        var filter = FixationFilter()
+        for _ in 0..<30 { _ = filter.filter(CGPoint(x: 500, y: 500)) }
+        let afterStray = filter.filter(CGPoint(x: 1800, y: 100))
+        #expect(hypot(afterStray.x - 500, afterStray.y - 500) < 1)
     }
 }
 

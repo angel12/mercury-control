@@ -126,44 +126,62 @@ enum Ridge {
     }
 }
 
-/// One Euro filter (Casiez et al. 2012): heavy smoothing while the gaze rests, little lag when it
-/// jumps — exactly the fixation/saccade pattern of eyes.
-public struct OneEuroFilter: Sendable {
-    public var minCutoff: Double
-    public var beta: Double
-    public var derivativeCutoff: Double
-    private var last: (value: CGPoint, derivative: CGPoint, time: TimeInterval)?
+/// Holds the gaze still while the eyes fixate and jumps when they move — eyes do one or the
+/// other, so this beats a generic smoother. A short moving average feeds a fixation centre that
+/// averages everything within `radius`; `confirm` consecutive samples outside it start a new
+/// fixation there. On real calibration data (raw jitter ~160 pt RMS at 30 fps) the defaults gave
+/// ~30 pt jitter and ~230 ms to follow a jump; a One Euro filter only reached ~105 pt.
+public struct FixationFilter: Sendable {
+    public var window: Int
+    public var radius: Double
+    public var confirm: Int
+    /// Samples a fixation centre averages at most (~1.5 s), so slow drift still shows.
+    public var memory: Int
 
-    public init(minCutoff: Double = 0.8, beta: Double = 0.004, derivativeCutoff: Double = 1.0) {
-        self.minCutoff = minCutoff
-        self.beta = beta
-        self.derivativeCutoff = derivativeCutoff
+    private var recent: [CGPoint] = []
+    private var fixation: [CGPoint] = []
+    private var outside: [CGPoint] = []
+    public private(set) var center: CGPoint?
+
+    public init(window: Int = 5, radius: Double = 140, confirm: Int = 4, memory: Int = 45) {
+        self.window = window
+        self.radius = radius
+        self.confirm = confirm
+        self.memory = memory
     }
 
-    public mutating func filter(_ point: CGPoint, at time: TimeInterval) -> CGPoint {
-        guard let last, time > last.time else {
-            self.last = (point, .zero, time)
-            return point
+    public mutating func filter(_ point: CGPoint) -> CGPoint {
+        recent = Array((recent + [point]).suffix(window))
+        let averaged = Self.mean(recent)
+        guard let current = center else {
+            fixation = [averaged]
+            center = averaged
+            return averaged
         }
-        let dt = time - last.time
-        func alpha(_ cutoff: Double) -> Double {
-            let tau = 1 / (2 * .pi * cutoff)
-            return 1 / (1 + tau / dt)
+        if hypot(averaged.x - current.x, averaged.y - current.y) <= radius {
+            fixation = Array((fixation + [averaged]).suffix(memory))
+            outside = []
+        } else {
+            outside.append(averaged)
+            guard outside.count >= confirm else { return current }
+            // A saccade: start fresh where the eyes went.
+            fixation = outside
+            outside = []
+            recent = Array(recent.suffix(1))
         }
-        let rawDerivative = CGPoint(x: (point.x - last.value.x) / dt, y: (point.y - last.value.y) / dt)
-        let ad = alpha(derivativeCutoff)
-        let derivative = CGPoint(
-            x: ad * rawDerivative.x + (1 - ad) * last.derivative.x,
-            y: ad * rawDerivative.y + (1 - ad) * last.derivative.y
-        )
-        let speed = hypot(derivative.x, derivative.y)
-        let a = alpha(minCutoff + beta * speed)
-        let value = CGPoint(x: a * point.x + (1 - a) * last.value.x, y: a * point.y + (1 - a) * last.value.y)
-        self.last = (value, derivative, time)
-        return value
+        let next = Self.mean(fixation)
+        center = next
+        return next
     }
 
-    public mutating func reset() { last = nil }
+    public mutating func reset() {
+        recent = []; fixation = []; outside = []; center = nil
+    }
+
+    private static func mean(_ points: [CGPoint]) -> CGPoint {
+        let n = Double(points.count)
+        return CGPoint(x: points.map(\.x).reduce(0, +) / n, y: points.map(\.y).reduce(0, +) / n)
+    }
 }
 
 /// Where the user is looking, in global top-left coordinates.
