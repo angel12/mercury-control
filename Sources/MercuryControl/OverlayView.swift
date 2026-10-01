@@ -17,16 +17,22 @@ struct OverlayView: View {
             }
 
             if showsMascot && status.showsMascot {
-                VStack(spacing: 4) {
-                    MascotView(status: status)
-                        .frame(width: 88, height: 88)
-                    if status != .listening {
-                        Text(status.title)
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .transition(.opacity)
+                VStack(alignment: .trailing, spacing: 6) {
+                    if let feedback = model.feedback {
+                        FeedbackBubble(feedback: feedback)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                    VStack(spacing: 4) {
+                        MascotView(status: status)
+                            .frame(width: 88, height: 88)
+                        if let caption {
+                            Text(caption)
+                                .font(.caption.weight(.medium))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(.ultraThinMaterial, in: Capsule())
+                                .transition(.opacity)
+                        }
                     }
                 }
                 .padding(.trailing, 36)
@@ -35,34 +41,38 @@ struct OverlayView: View {
             }
         }
         .animation(.spring(duration: 0.35), value: status)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .animation(.spring(duration: 0.35), value: model.feedback)
+        // Pin to the corner: without the border, the stack is only as big as the mascot.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
         .ignoresSafeArea()
     }
 }
 
-/// Animated multi-colour glow around the screen edge, like a "listening" aura.
-struct GlowBorder: View {
-    let status: AssistantStatus
-
-    private var colors: [Color] {
-        switch status {
-        case .thinking: [.purple, .indigo, .blue, .purple]
-        case .acting: [.green, .mint, .teal, .green]
-        default: [.blue, .purple, .pink, .orange, .cyan, .blue]
-        }
-    }
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { context in
-            let angle = Angle.degrees(context.date.timeIntervalSinceReferenceDate * 60)
-            let gradient = AngularGradient(colors: colors, center: .center, angle: angle)
-            let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
-            ZStack {
-                shape.strokeBorder(gradient, lineWidth: 18).blur(radius: 22).opacity(0.8)
-                shape.strokeBorder(gradient, lineWidth: 6).blur(radius: 6)
-                shape.strokeBorder(gradient, lineWidth: 2)
-            }
-        }
-        .allowsHitTesting(false)
+extension OverlayView {
+    private var caption: String? {
+        if case .loading = model.engineState, !model.status.isMuted { return "Loading speech models…" }
+        return model.status == .listening ? nil : model.status.title
     }
 }
+
+/// "What I heard → what I did", shown above the mascot for a couple of seconds.
+private struct FeedbackBubble: View {
+    let feedback: AppModel.Feedback
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("“\(feedback.heard)”")
+                .font(.callout.weight(.medium))
+                .lineLimit(2)
+            Label(feedback.result, systemImage: feedback.succeeded ? "checkmark.circle.fill" : "questionmark.circle")
+                .font(.caption)
+                .foregroundStyle(feedback.succeeded ? .green : .secondary)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: 320, alignment: .leading)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
+    }
+}
+

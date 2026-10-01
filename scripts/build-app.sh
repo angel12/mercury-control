@@ -8,11 +8,15 @@ CONFIG="${1:-debug}"
 APP="build/MercuryControl.app"
 
 swift build -c "$CONFIG"
-BIN="$(swift build -c "$CONFIG" --show-bin-path)/MercuryControl"
+BIN_DIR="$(swift build -c "$CONFIG" --show-bin-path)"
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/MercuryControl"
+cp "$BIN_DIR/MercuryControl" "$APP/Contents/MacOS/MercuryControl"
+# SwiftPM resource bundles (e.g. FluidAudio's) are looked up in Contents/Resources.
+for bundle in "$BIN_DIR"/*.bundle; do
+  [[ -e "$bundle" ]] && cp -R "$bundle" "$APP/Contents/Resources/"
+done
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 
 # Sign with a stable identity when available so Accessibility/Microphone grants survive

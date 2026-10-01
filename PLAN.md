@@ -50,9 +50,9 @@ Overlay (screen border, gaze dot, mascot) ◄── status
 
 ## Phases
 
-1. **Skeleton** — menu-bar app, permission onboarding (mic, accessibility), overlay with border
+1. ✅ **Skeleton** — menu-bar app, permission onboarding (mic, accessibility), overlay with border
    and mascot states, global mute hotkey, `.app` bundling script.
-2. **Voice → fixed commands** — always-on listening with Parakeet, plus scroll up/down, go back,
+2. ✅ **Voice → fixed commands** — always-on listening with Parakeet, plus scroll up/down, go back,
    close/new tab, "switch to <app>". Goal: under 500 ms from end of speech to action.
 3. **Voice → any visible element** — accessibility tree → option list, fuzzy matching, press/click.
    Feed on-screen labels into matching so mis-transcribed names resolve. Done = every demo command
@@ -73,5 +73,9 @@ Overlay (screen border, gaze dot, mascot) ◄── status
 - **Accessibility coverage** — good in Safari/Chrome, thin in some Electron/canvas apps. Later
   fallback: screenshots (S1 image mode or OCR).
 - **Always-on false triggers** — voice detection + short command grammar + confidence threshold.
+- **Bluetooth mics** — AirPods switch profile (48 → 24 kHz) when the mic opens, which stops
+  `AVAudioEngine`; `MicrophoneCapture` rebuilds the engine once the device settles.
+- **Main-thread pacing** — a background menu-bar app is App Napped, and full-screen SwiftUI
+  redraws starve the main thread; the border is Core Animation and input pacing runs off-main.
 - **Permission resets** — ad-hoc-signed rebuilds lose the Accessibility grant; sign with a stable
   identity when one is available.

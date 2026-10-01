@@ -25,7 +25,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         overlay = OverlayController(model: model)
         hotkey = GlobalHotkey { [model] in model.send(.toggleMute) }
-        if CommandLine.arguments.contains("--simulate") {
+        model.start()
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--say"), i + 1 < args.count {
+            // Dev aid: run a phrase through the command path as if it were spoken.
+            let phrase = args[i + 1]
+            Task { [model] in
+                try? await Task.sleep(for: .seconds(1))
+                model.simulateTranscript(phrase)
+            }
+        } else if args.contains("--simulate") {
             // Dev aid: preview every overlay state without opening the menu.
             Task { [model] in
                 for _ in 0..<5 {
@@ -61,12 +70,22 @@ private struct MenuContent: View {
 
     var body: some View {
         Text(model.status.title)
+        switch model.engineState {
+        case .loading: Text("Loading speech models…")
+        case .ready: EmptyView()
+        case .failed(let message): Text("Speech models failed: \(message)")
+        }
+        if let latency = model.lastLatency {
+            Text("Last command: \(Int(latency * 1000)) ms after you stopped talking")
+        }
         Button(model.status.isMuted ? "Unmute" : "Mute") { model.send(.toggleMute) }
             .keyboardShortcut("m", modifiers: [.control, .option])
         Divider()
         Button("Permissions…", action: showOnboarding)
         Menu("Debug") {
             Button("Simulate a command") { model.simulateCommand() }
+            Button("Run “scroll down”") { model.simulateTranscript("scroll down") }
+            Button("Run “switch to Safari”") { model.simulateTranscript("switch to Safari") }
             Button("Simulate an error") { model.send(.failed("Test error")) }
         }
         Divider()

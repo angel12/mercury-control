@@ -46,7 +46,7 @@ final class OverlayController {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
         let host = NSHostingView(rootView: OverlayView(model: model, showsMascot: showsMascot))
-        // Otherwise the hosting view shrinks the panel to the mascot's size.
+        // Keep the panel at screen size whatever the SwiftUI content measures.
         host.sizingOptions = []
         host.frame = CGRect(origin: .zero, size: screen.frame.size)
         host.autoresizingMask = [.width, .height]
