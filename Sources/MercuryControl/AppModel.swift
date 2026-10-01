@@ -1,5 +1,7 @@
+import AppKit
 import ApplicationServices
 import AVFoundation
+import FluidAudio
 import Foundation
 import MercuryCore
 import Observation
@@ -78,6 +80,13 @@ final class AppModel {
                 try await speech.load()
                 self?.log.info("Engine ready; microphone on unless muted")
                 self?.engineState = .ready
+                let args = CommandLine.arguments
+                if let i = args.firstIndex(of: "--transcribe"), i + 1 < args.count {
+                    let vocab = args.firstIndex(of: "--vocab").flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil }
+                    let terms = vocab?.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) } ?? []
+                    await self?.transcribeFileForTesting(args[i + 1], vocabulary: terms)
+                    return
+                }
                 self?.updateMicrophone()
             } catch {
                 self?.log.error("Model load failed: \(error)")
@@ -176,8 +185,39 @@ final class AppModel {
     // MARK: - On-screen elements
 
     private func prefetchSnapshot() {
-        guard AXIsProcessTrusted() else { return }
-        snapshotTask = Task.detached { await ElementCollector.snapshot() }
+        let appNames = NSWorkspace.shared.runningApplications
+            .filter { $0.activationPolicy == .regular }
+            .compactMap(\.localizedName)
+        let speech = speech
+        guard AXIsProcessTrusted() else {
+            Task { await speech.prepareVocabulary(Self.vocabulary(appNames: appNames, labels: [])) }
+            return
+        }
+        let task = Task.detached { await ElementCollector.snapshot() }
+        snapshotTask = task
+        // Once the window is read, bias the transcript toward what's on screen.
+        Task.detached {
+            let labels = await task.value?.elements.map(\.label) ?? []
+            await speech.prepareVocabulary(Self.vocabulary(appNames: appNames, labels: labels))
+        }
+    }
+
+    /// Terms worth boosting: app names plus short on-screen labels (names, buttons, tab
+    /// titles). Long sentences add noise and cost without helping recognition.
+    nonisolated private static func vocabulary(appNames: [String], labels: [String]) -> [String] {
+        var seen: Set<String> = []
+        var terms: [String] = []
+        for candidate in ["Claude", "Mercury"] + appNames + labels {
+            let term = candidate.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+            let words = term.split(separator: " ")
+            guard (1...4).contains(words.count), (3...40).contains(term.count),
+                  term.contains(where: \.isLetter),
+                  seen.insert(term.lowercased()).inserted
+            else { continue }
+            terms.append(term)
+            if terms.count == 300 { break }
+        }
+        return terms
     }
 
     private func performOnScreen(_ text: String) async {
@@ -290,6 +330,26 @@ final class AppModel {
             for element in elements {
                 log.info("  · \(element.role) “\(element.label)” \(NSStringFromRect(element.frame))")
             }
+        }
+    }
+
+    /// `--transcribe <file> [--vocab "a,b"]`: transcribes an audio file with and without the
+    /// given boosting vocabulary, logging both — for measuring recognition changes.
+    func transcribeFileForTesting(_ path: String, vocabulary: [String]) async {
+        do {
+            let samples = try AudioConverter().resampleAudioFile(URL(fileURLWithPath: path))
+            var started = Date()
+            let plain = try await speech.transcribe(samples)
+            log.info("Test plain: “\(plain)” (\(Int(Date().timeIntervalSince(started) * 1000)) ms)")
+            for _ in 0..<3 { // first run includes CTC warm-up
+                await speech.prepareVocabulary(vocabulary)
+                try? await Task.sleep(for: .milliseconds(300)) // let the session build, as it would mid-speech
+                started = Date()
+                let boosted = try await speech.transcribe(samples)
+                log.info("Test boosted: “\(boosted)” (\(Int(Date().timeIntervalSince(started) * 1000)) ms, \(vocabulary.count) terms)")
+            }
+        } catch {
+            log.error("Test transcription failed: \(error)")
         }
     }
 

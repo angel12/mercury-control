@@ -41,7 +41,7 @@ Overlay (screen border, gaze dot, mascot) ◄── status
 | Layer | Technology |
 |---|---|
 | App shell | SwiftUI `MenuBarExtra` + AppKit, SwiftPM package bundled into a `.app` by `scripts/build-app.sh` |
-| Speech-to-text | [FluidAudio](https://github.com/FluidInference/FluidAudio): Parakeet TDT 0.6B v3 on the Neural Engine + Silero voice detection |
+| Speech-to-text | [FluidAudio](https://github.com/FluidInference/FluidAudio): Parakeet Ultra (moondream's post-trained TDT 0.6B v3) on the Neural Engine + Silero voice detection. CTC vocabulary boosting is available behind `--boost` but off: on the demo clips it hurt more than it helped and added 250–400 ms |
 | Screen reading | Accessibility API (`AXUIElement`) on the front window: visible, clickable items with labels and positions |
 | Target choice | Fuzzy-match the utterance against visible labels → top ≤25 → optionally [Cua S1](https://github.com/trycua/cua/tree/main/libs/cua-s1) (`cua-ai/cua-s1-4b-0.2`) in a local Python helper |
 | Actions | `AXPress` first → `CGEvent` click at the element's centre → scroll-wheel events → keyboard shortcuts (⌘W etc.) → `NSWorkspace` / AX for apps and windows |
@@ -54,7 +54,7 @@ Overlay (screen border, gaze dot, mascot) ◄── status
    and mascot states, global mute hotkey, `.app` bundling script.
 2. ✅ **Voice → fixed commands** — always-on listening with Parakeet, plus scroll up/down, go back,
    close/new tab, "switch to <app>". Goal: under 500 ms from end of speech to action.
-3. **Voice → any visible element** — accessibility tree → option list, fuzzy matching, press/click.
+3. ✅ **Voice → any visible element** — accessibility tree → option list, fuzzy matching, press/click.
    Feed on-screen labels into matching so mis-transcribed names resolve. Done = every demo command
    works on YouTube and X in Safari.
 4. **Cua S1** — Python helper with a small local web API, lettered-option choice, pass/confidence

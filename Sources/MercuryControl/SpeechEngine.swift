@@ -41,19 +41,91 @@ actor SpeechEngine {
 
     var isLoaded: Bool { vad != nil && asr != nil }
 
-    /// Downloads (first run only, ~600 MB) and loads both models.
+    /// Parakeet Ultra: moondream's post-training of v3 — same size and speed, lower WER.
+    private let asrVersion: AsrModelVersion = .ultra
+
+    /// Downloads (first run only, ~600 MB) and loads the models. Vocabulary boosting, when
+    /// enabled, is optional: if its model fails to load, transcription carries on without it.
     func load() async throws {
         guard !isLoaded else { return }
         let started = Date()
         log.info("Loading speech models…")
         let vad = try await VadManager()
-        let models = try await AsrModels.downloadAndLoad(version: .v3)
+        let models = try await AsrModels.downloadAndLoad(version: asrVersion)
         let asr = AsrManager(config: .default)
         try await asr.loadModels(models)
         self.vad = vad
         self.asr = asr
         vadState = await vad.makeStreamState()
-        log.info("Speech models ready in \(String(format: "%.1f", Date().timeIntervalSince(started)))s")
+        log.info("Speech models ready in \(String(format: "%.1f", Date().timeIntervalSince(started)))s (\(asrVersion))")
+
+        if boostingEnabled {
+            let boostStarted = Date()
+            do {
+                let ctc = try await CtcModels.downloadAndLoad(variant: .ctc110m)
+                ctcTokenizer = try await CtcTokenizer.load(from: CtcModels.defaultCacheDirectory(for: .ctc110m))
+                ctcModels = ctc
+                log.info("Vocabulary boosting ready in \(String(format: "%.1f", Date().timeIntervalSince(boostStarted)))s")
+            } catch {
+                log.error("Vocabulary boosting unavailable: \(error)")
+            }
+        }
+    }
+
+    // MARK: - Vocabulary boosting
+
+    /// Off by default (`--boost` turns it on). Measured on the demo clips with Parakeet Ultra:
+    /// it fixed 1 of 5 ("Manuel New" → "Neuer", which element matching already tolerates),
+    /// damaged 3 by swallowing neighbouring words ("Follow Vision IA" → "Vision IA"), and added
+    /// 250–400 ms to every command.
+    private let boostingEnabled = CommandLine.arguments.contains("--boost")
+    private var ctcModels: CtcModels?
+    private var ctcTokenizer: CtcTokenizer?
+    private var tokenCache: [String: [Int]] = [:]
+    /// Built while the user is still talking; awaited when the utterance ends.
+    private var boostingSession: Task<VocabularyBoostingSession?, Never>?
+
+    /// Sets the terms the next transcript is checked against: app names and the short labels on
+    /// screen, so "cloud" can become "Claude" and "Vmeyer" can become "Wehmeyer".
+    func prepareVocabulary(_ terms: [String]) {
+        guard let ctcModels, let ctcTokenizer else { return }
+        var vocabularyTerms: [CustomVocabularyTerm] = []
+        for term in terms {
+            let tokens = tokenCache[term] ?? ctcTokenizer.encode(term)
+            tokenCache[term] = tokens
+            guard !tokens.isEmpty else { continue }
+            vocabularyTerms.append(CustomVocabularyTerm(text: term, ctcTokenIds: tokens))
+        }
+        if tokenCache.count > 5000 { tokenCache.removeAll() }
+        let vocabulary = CustomVocabularyContext(terms: vocabularyTerms)
+        let log = log
+        boostingSession = Task {
+            let started = Date()
+            do {
+                let session = try await VocabularyBoostingSession(vocabulary: vocabulary, ctcModels: ctcModels)
+                log.info("Vocabulary of \(vocabularyTerms.count) terms ready in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+                return session
+            } catch {
+                log.error("Vocabulary session failed: \(error)")
+                return nil
+            }
+        }
+    }
+
+    /// Returns the rescored text, or the original when nothing applies.
+    private func boost(_ text: String, timings: [TokenTiming]?, samples: [Float]) async -> String {
+        guard let task = boostingSession else { return text }
+        boostingSession = nil
+        guard let session = await task.value, let timings, !timings.isEmpty else { return text }
+        let started = Date()
+        guard let output = await session.rescore(text: text, tokenTimings: timings, audioSamples: samples) else {
+            log.info("Boost: no change (\(Int(Date().timeIntervalSince(started) * 1000)) ms)")
+            return text
+        }
+        let changes = output.replacements.filter(\.shouldReplace)
+            .map { "“\($0.originalWord)” → “\($0.replacementWord ?? "")”" }
+        log.info("Boost: \(changes.isEmpty ? "no change" : changes.joined(separator: ", ")); spotted \(output.detectedTerms) (\(Int(Date().timeIntervalSince(started) * 1000)) ms)")
+        return output.wasModified ? output.text : text
     }
 
     /// Drops any half-heard utterance, e.g. when muting.
@@ -97,6 +169,22 @@ actor SpeechEngine {
         if preRoll.count > preRollChunks { preRoll.removeFirst() }
     }
 
+    /// Parakeet, then vocabulary boosting if a session was prepared for this utterance.
+    func transcribe(_ input: [Float]) async throws -> String {
+        guard let asr else { return "" }
+        var samples = input
+        // Parakeet wants at least ~1 s of audio; pad very short commands with silence.
+        if samples.count < VadManager.sampleRate {
+            samples.append(contentsOf: [Float](repeating: 0, count: VadManager.sampleRate - samples.count))
+        }
+        var decoderState = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
+        let result = try await asr.transcribe(samples, decoderState: &decoderState)
+        let raw = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = await boost(raw, timings: result.tokenTimings, samples: samples)
+        if text != raw { log.info("Heard “\(raw)” before boosting") }
+        return text
+    }
+
     private func traceLevels(_ chunk: [Float], probability: Float) {
         debugChunks += 1
         debugPeak = max(debugPeak, chunk.map(abs).max() ?? 0)
@@ -111,19 +199,13 @@ actor SpeechEngine {
         speaking = false
         let endedAt = Date()
         continuation.yield(.speechEnded)
-        var samples = utterance
+        let samples = utterance
         utterance = []
-        guard let asr else { return }
+        guard asr != nil else { return }
 
-        // Parakeet wants at least ~1 s of audio; pad very short commands with silence.
-        if samples.count < VadManager.sampleRate {
-            samples.append(contentsOf: [Float](repeating: 0, count: VadManager.sampleRate - samples.count))
-        }
         let started = Date()
         do {
-            var decoderState = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
-            let result = try await asr.transcribe(samples, decoderState: &decoderState)
-            let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = try await transcribe(samples)
             continuation.yield(.transcript(text, seconds: Date().timeIntervalSince(started), speechEndedAt: endedAt))
         } catch {
             continuation.yield(.failed("Transcription: \(error.localizedDescription)"))
