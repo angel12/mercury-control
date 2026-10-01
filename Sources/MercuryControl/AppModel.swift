@@ -27,6 +27,11 @@ final class AppModel {
     private(set) var status: AssistantStatus = .listening
     private(set) var engineState: EngineState = .loading
     private(set) var feedback: Feedback?
+    /// Dictation mode: everything heard is typed into the focused field until "stop dictation".
+    private(set) var dictating = false
+    private var dictatedSinceStart = false
+    /// A message typed into a non-agent app (Messages, Teams…) awaiting "send it".
+    private var pendingSend: (to: String, until: Date)?
     /// The element about to be acted on, outlined by the overlay (global top-left coordinates).
     private(set) var highlight: CGRect?
     /// End of speech → action done, for the most recent command.
@@ -164,12 +169,58 @@ final class AppModel {
             return
         }
         let command = CommandParser.parse(text)
+        if let pending = pendingSend {
+            pendingSend = nil
+            let spoken = CommandParser.normalizedWords(text).joined(separator: " ")
+            if Date() < pending.until, ["send it", "send", "send that", "yes send it", "send the message"].contains(spoken) {
+                _ = try? await executor.execute(.pressKey(.enter))
+                log.info("Sent draft to \(pending.to)")
+                show(Feedback(heard: text, result: "Sent to \(pending.to)", succeeded: true))
+                send(.actionFinished)
+                return
+            }
+            log.info("Draft to \(pending.to) left unsent")
+        }
+        if dictating {
+            await dictate(text, command: command)
+            return
+        }
         log.info("Command: \(command)")
         switch command {
         case .mute:
             show(Feedback(heard: text, result: "Muted", succeeded: true))
             send(.actionFinished)
             send(.toggleMute)
+        case .startDictation:
+            dictating = true
+            dictatedSinceStart = false
+            log.info("Dictation on")
+            show(Feedback(heard: text, result: "Dictating — say “stop dictation” to finish", succeeded: true))
+            send(.actionFinished)
+        case .stopDictation:
+            show(Feedback(heard: text, result: "Not dictating", succeeded: false))
+            send(.actionFinished)
+        case .focusWindow(let name):
+            await openAgent(name, heard: text, windowsOnly: true)
+        case .talkTo(let name):
+            await openAgent(name, heard: text, focusInput: true)
+        case .tell(let name, let message):
+            await openAgent(name, heard: text, focusInput: true, message: message)
+        case .switchToApp(let name):
+            send(.actionStarted)
+            do {
+                let result = try await executor.execute(command)
+                recordLatency()
+                show(Feedback(heard: text, result: result, succeeded: true))
+                send(.actionFinished)
+            } catch ActionExecutor.Failure.noSuchApp {
+                // Not an app: maybe a window title or an agent session ("switch to mercury chat").
+                send(.actionFinished)
+                await openAgent(name, heard: text)
+            } catch {
+                show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
+                send(.failed(error.localizedDescription))
+            }
         case .other:
             await performOnScreen(text)
         case .clickGaze:
@@ -205,6 +256,197 @@ final class AppModel {
                 send(.failed(error.localizedDescription))
             }
         }
+    }
+
+    // MARK: - Agents, windows and dictation
+
+    private enum AgentTarget {
+        case window(WindowDirectory.Window, score: Double)
+        case session(pid: pid_t, app: String, element: ScreenElement, handle: AXHandle?, score: Double)
+
+        var score: Double {
+            switch self {
+            case .window(_, let score), .session(_, _, _, _, let score): score
+            }
+        }
+
+        var name: String {
+            switch self {
+            case .window(let window, _): window.title.isEmpty ? window.app : "\(window.app): \(window.title)"
+            case .session(_, let app, let element, _, _): "\(app): \(element.label)"
+            }
+        }
+
+        var pid: pid_t {
+            switch self {
+            case .window(let window, _): window.pid
+            case .session(let pid, _, _, _, _): pid
+            }
+        }
+    }
+
+    /// Apps whose sidebars list agent sessions or conversations worth searching by name.
+    private static let agentApps: Set<String> = [
+        "Claude", "Hermes", "Codex", "ChatGPT", "Cursor", "Windsurf", "Zed", "Code", "Visual Studio Code",
+        "Terminal", "iTerm2", "Ghostty", "Warp", "Supacode", "Conductor",
+    ]
+
+    /// Finds an agent or window by spoken name: window titles across every app, then sessions
+    /// in agent apps' sidebars. The best match wins; a near-exact window title wins outright.
+    private func locateAgent(_ name: String, windowsOnly: Bool) async -> AgentTarget? {
+        let windows = await WindowDirectory.all()
+        let bestWindow = windows
+            .map { w in (w, max(FuzzyMatcher.score(name, w.title), FuzzyMatcher.score(name, w.app) * 0.9)) }
+            .max { $0.1 < $1.1 }
+        var best: AgentTarget? = bestWindow.flatMap { $0.1 >= 0.75 ? .window($0.0, score: $0.1) : nil }
+        if windowsOnly || (best?.score ?? 0) >= 0.95 { return best }
+
+        let sessionRoles: Set<String> = ["AXButton", "AXLink", "AXRow", "AXCell", "AXRadioButton", "AXMenuItem", "AXStaticText"]
+        let apps = NSWorkspace.shared.runningApplications.filter { Self.agentApps.contains($0.localizedName ?? "") }
+        for app in apps {
+            guard let snapshot = await ElementCollector.snapshot(pid: app.processIdentifier) else { continue }
+            // Session names are short; long text is message content, not something to open.
+            let elements = snapshot.elements.filter { sessionRoles.contains($0.role) && $0.label.split(separator: " ").count <= 10 }
+            if CommandLine.arguments.contains("--locate") {
+                for c in ElementResolver.resolve(name, in: elements).prefix(4) {
+                    log.info(String(format: "    %@ %.2f %@ “%@”%@", snapshot.appName, c.score, c.element.role, c.element.label,
+                                    c.anchor.map { " near “\($0.label)”" } ?? ""))
+                }
+            }
+            // A session's own row beats the "rename"/"delete"/"more" buttons labelled with its name.
+            let ranked = Arbiter.mergeOverlapping(ElementResolver.resolve(name, in: elements))
+                .map { ($0, $0.score * (Self.isSubAction($0.element.label, spokenName: name) ? 0.8 : 1)) }
+                .sorted { $0.1 > $1.1 }
+            guard let (top, score) = ranked.first, score >= 0.8, score > (best?.score ?? 0) else { continue }
+            best = .session(pid: app.processIdentifier, app: snapshot.appName, element: top.element,
+                            handle: snapshot.handles[top.element.id], score: score)
+        }
+        return best
+    }
+
+    /// `--locate <name>`: log what a spoken agent/window name would open, without opening it.
+    func dryRunLocate(_ names: [String]) async {
+        for name in names {
+            let started = Date()
+            let target = await locateAgent(name, windowsOnly: false)
+            let ms = Int(Date().timeIntervalSince(started) * 1000)
+            log.info(target.map { String(format: "Locate “%@” → %@ (%.2f, %d ms)", name, $0.name, $0.score, ms) } ?? "Locate “\(name)” → nothing (\(ms) ms)")
+            if let target, let input = await ElementCollector.textInput(pid: target.pid) {
+                log.info("    text box at \(NSStringFromRect(input.frame))\(input.focused ? " (focused)" : "")")
+            } else if target != nil {
+                log.info("    no text box found")
+            }
+        }
+    }
+
+    /// "Project clone plan, rename session", "More options for …": controls *about* an item.
+    private static func isSubAction(_ label: String, spokenName: String) -> Bool {
+        let actions: Set<String> = ["rename", "delete", "archive", "pin", "unpin", "more", "options", "menu", "remove", "share", "close", "edit", "duplicate"]
+        let spoken = Set(CommandParser.normalizedWords(spokenName))
+        return CommandParser.normalizedWords(label).contains { actions.contains($0) && !spoken.contains($0) }
+    }
+
+    /// Opens an agent/window, optionally focuses its text input and sends a message.
+    private func openAgent(_ name: String, heard text: String, windowsOnly: Bool = false, focusInput: Bool = false, message: String? = nil) async {
+        guard let target = await locateAgent(name, windowsOnly: windowsOnly) else {
+            log.info("No window or agent matching “\(name)”")
+            show(Feedback(heard: text, result: "Couldn't find “\(name)”", succeeded: false))
+            send(.actionFinished)
+            return
+        }
+        log.info(String(format: "Agent “%@” → %@ (%.2f)", name, target.name, target.score))
+        send(.actionStarted)
+        do {
+            switch target {
+            case .window(let window, _):
+                try await WindowDirectory.focus(window)
+            case .session(let pid, _, let element, let handle, _):
+                if let url = NSRunningApplication(processIdentifier: pid)?.bundleURL {
+                    let configuration = NSWorkspace.OpenConfiguration()
+                    configuration.activates = true
+                    _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+                }
+                try? await Task.sleep(for: .milliseconds(150))
+                _ = try await executor.press(element, handle: handle)
+                try? await Task.sleep(for: .milliseconds(400)) // let the session's view load
+            }
+            var result = "Opened \(target.name)"
+            if focusInput || message != nil {
+                guard await focusTextInput(pid: target.pid) else {
+                    show(Feedback(heard: text, result: "Opened \(target.name), but found no text box", succeeded: false))
+                    send(.actionFinished)
+                    return
+                }
+                result = "Talking to \(target.name)"
+            }
+            if let message {
+                try? await Task.sleep(for: .milliseconds(150))
+                // Agents get the message sent. People (Messages, Teams, Slack…) get a draft:
+                // a misheard word shouldn't go out to someone without a second look.
+                let appName = NSRunningApplication(processIdentifier: target.pid)?.localizedName ?? ""
+                let autoSend = Self.agentApps.contains(appName)
+                _ = try await executor.execute(.type(message, pressEnter: autoSend))
+                if autoSend {
+                    log.info("Sent to \(target.name): “\(message)”")
+                    result = "Sent to \(target.name)"
+                } else {
+                    pendingSend = (target.name, Date().addingTimeInterval(30))
+                    log.info("Drafted to \(target.name): “\(message)” (awaiting “send it”)")
+                    result = "Drafted — say “send it” to send"
+                }
+            }
+            recordLatency()
+            show(Feedback(heard: text, result: result, succeeded: true))
+            send(.actionFinished)
+        } catch {
+            log.error("Opening \(target.name) failed: \(error.localizedDescription)")
+            show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
+            send(.failed(error.localizedDescription))
+        }
+    }
+
+    /// Focuses the app's text box: AXFocused first, a click on it if the app ignores that.
+    private func focusTextInput(pid: pid_t) async -> Bool {
+        guard let input = await ElementCollector.textInput(pid: pid) else { return false }
+        if input.focused { return true }
+        let status = AXUIElementSetAttributeValue(input.handle.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        try? await Task.sleep(for: .milliseconds(80))
+        let nowFocused: Bool = Accessibility.attribute(input.handle.element, kAXFocusedAttribute) ?? false
+        if status == .success && nowFocused { return true }
+        let element = ScreenElement(id: 0, role: "AXTextArea", label: "text box", frame: input.frame)
+        _ = try? await executor.press(element, handle: nil) // clicks its centre
+        return true
+    }
+
+    /// In dictation, speech is text: typed as heard, except a few spoken controls.
+    private func dictate(_ text: String, command: Command) async {
+        let spoken = CommandParser.normalizedWords(text).joined(separator: " ")
+        switch (command, spoken) {
+        case (.stopDictation, _), (.mute, _):
+            dictating = false
+            log.info("Dictation off")
+            show(Feedback(heard: text, result: "Dictation off", succeeded: true))
+            send(.actionFinished)
+            if command == .mute { send(.toggleMute) }
+            return
+        case (_, "send it"), (_, "send"), (_, "press enter"), (_, "submit"):
+            _ = try? await executor.execute(.pressKey(.enter))
+            dictatedSinceStart = false
+            show(Feedback(heard: text, result: "Sent", succeeded: true))
+        case (_, "new line"), (_, "next line"), (_, "new paragraph"):
+            _ = try? await executor.execute(.type("\n", pressEnter: false))
+            dictatedSinceStart = false
+        case (_, "scratch that"), (_, "undo that"), (_, "delete that"):
+            _ = try? await executor.execute(.undo)
+            show(Feedback(heard: text, result: "Undone", succeeded: true))
+        default:
+            // Parakeet punctuates and capitalises; just keep utterances apart.
+            _ = try? await executor.execute(.type((dictatedSinceStart ? " " : "") + text, pressEnter: false))
+            dictatedSinceStart = true
+            show(Feedback(heard: text, result: "Typed", succeeded: true))
+        }
+        recordLatency()
+        send(.actionFinished)
     }
 
     // MARK: - On-screen elements

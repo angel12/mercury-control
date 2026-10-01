@@ -113,6 +113,13 @@ import Testing
         #expect(ElementResolver.resolve("Go to", in: page).isEmpty)
     }
 
+    @Test mutating func appNameInsideATargetIsKept() {
+        // "mercury" used to be dropped as a wake-word filler, turning "mercury chat" into "chat".
+        let target = el("mercurychat", "AXButton")
+        let page = [el("Branch in new chat", "AXButton"), target]
+        #expect(top("mercury chat", page) == target)
+    }
+
     @Test mutating func nothingPlausibleReturnsEmpty() {
         let page = [el("Home"), el("Explore"), el("Notifications")]
         #expect(ElementResolver.resolve("order a pizza", in: page).isEmpty)

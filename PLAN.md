@@ -75,8 +75,13 @@ Overlay (screen border, gaze dot, mascot) ◄── status
    glasses made little difference. Assumes the head stays roughly put; if drift after head
    movement is a problem, add head-pose compensation or swap in BlazeGaze (MIT, see MacGaze).
    Raw calibration frames are saved (`gaze-samples-*.json`) and `--refit-gaze` rebuilds from them.
-6. **Agent and window switching** — "talk to the frontend agent", jump between terminals and
-   agent windows; optional dictation into the focused window.
+6. 🧪 **Agent and window switching** — "switch to the <title> window", "talk to <agent>", "tell
+   <agent> to <message>", "start/stop dictation" (with "send it", "new line", "scratch that").
+   Agents are found by window title across all apps (AX), then by session entries in agent apps'
+   sidebars (Claude, Hermes, Codex, terminals, editors); sub-action buttons ("…, rename session")
+   are penalised. "tell" auto-sends only to agent apps; elsewhere (Messages, Teams…) it drafts and
+   waits for "send it". "switch to X" falls back from apps to windows/agents. Limits: sessions
+   must be visible (sidebar open); window listing covers the current Space.
 7. **Safety and polish** — confirm risky clicks (send, delete, buy, post), "stop" word, recent
    actions log, settings window.
 

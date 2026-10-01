@@ -126,7 +126,8 @@ public enum ElementResolver {
         ["open", "up"], ["click"], ["tap"], ["press"], ["hit"], ["select"], ["open"], ["show"], ["view"],
         ["play"], ["watch"], ["choose"], ["pick"], ["visit"],
     ]
-    private static let fillers: Set<String> = ["please", "uh", "um", "okay", "ok", "hey", "mercury", "now", "and", "so", "just", "the", "a", "an"]
+    /// Not "mercury": it's the app's name, but also part of names like "mercury chat".
+    private static let fillers: Set<String> = ["please", "uh", "um", "okay", "ok", "hey", "now", "and", "so", "just", "the", "a", "an"]
 
     private static let functionWords: Set<String> = ["on", "to", "the", "a", "an", "it", "that", "this", "out", "up"]
 

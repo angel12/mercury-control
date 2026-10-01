@@ -31,7 +31,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.start()
         _ = gazeDot
         let args = CommandLine.arguments
-        if let i = args.firstIndex(of: "--refit-gaze"), i + 1 < args.count {
+        if let i = args.firstIndex(of: "--locate"), i + 1 < args.count {
+            let names = args[i + 1].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+            Task { [model] in await model.dryRunLocate(names) }
+        } else if args.contains("--list-windows") {
+            Task {
+                let log = Log("windows")
+                let windows = await WindowDirectory.all()
+                log.info("\(windows.count) windows")
+                for w in windows {
+                    log.info("  \(w.app) | “\(w.title)”\(w.minimized ? " (minimised)" : "") \(NSStringFromRect(w.frame))")
+                }
+            }
+        } else if let i = args.firstIndex(of: "--refit-gaze"), i + 1 < args.count {
             let url = URL(fileURLWithPath: args[i + 1])
             Task { [model] in await model.gaze.refit(from: url) }
         } else if args.contains("--gaze-probe") {

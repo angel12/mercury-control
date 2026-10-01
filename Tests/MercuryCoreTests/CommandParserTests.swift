@@ -126,3 +126,36 @@ import Testing
         #expect(CommandParser.parse("Go to general intuition raises 220 million") == .other("Go to general intuition raises 220 million"))
     }
 }
+
+@Suite struct AgentCommandTests {
+    @Test(arguments: [
+        ("Talk to the frontend agent.", Command.talkTo("frontend")),
+        ("talk to Hermes", .talkTo("hermes")),
+        ("Chat with mercury chat", .talkTo("mercury")),
+        ("Switch to the mercury control window.", .focusWindow("mercury control")),
+        ("go to the Coding window", .focusWindow("coding")),
+        ("Start dictation.", .startDictation),
+        ("stop dictating", .stopDictation),
+    ])
+    func agentCommands(_ input: String, _ expected: Command) {
+        #expect(CommandParser.parse(input) == expected)
+    }
+
+    @Test func tellKeepsTheMessageAsSpoken() {
+        #expect(CommandParser.parse("Tell the frontend agent to run the tests and fix any failures.")
+            == .tell("frontend", message: "Run the tests and fix any failures"))
+        #expect(CommandParser.parse("Ask Hermes to summarize today's PRs.") == .tell("hermes", message: "Summarize today's PRs"))
+        #expect(CommandParser.parse("Tell Claude that the build is green.") == .tell("claude", message: "The build is green"))
+        #expect(CommandParser.parse("Ask Hermes, what's on my calendar?") == .tell("hermes", message: "What's on my calendar?"))
+    }
+
+    @Test func multiWordTargetsSplitAtTheFirstTo() {
+        #expect(CommandParser.parse("Tell the mercury control session to commit the changes")
+            == .tell("mercury control", message: "Commit the changes"))
+    }
+
+    @Test func plainSwitchStillMeansApps() {
+        #expect(CommandParser.parse("Switch to Safari.") == .switchToApp("safari"))
+        #expect(CommandParser.parse("switch to this window") == .focusGazeWindow)
+    }
+}

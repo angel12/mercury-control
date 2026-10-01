@@ -1,3 +1,5 @@
+import Foundation
+
 /// A spoken instruction, parsed from a transcript.
 public enum Command: Equatable, Sendable {
     case scroll(ScrollDirection, ScrollAmount)
@@ -19,12 +21,22 @@ public enum Command: Equatable, Sendable {
     /// "Type hello world and press enter".
     case type(String, pressEnter: Bool)
     case pressKey(Key)
+    /// ⌘Z.
+    case undo
     /// Bring an app to the front (launching it if needed). The name is as spoken, e.g. "terminal".
     case switchToApp(String)
     /// "Click this / that / here": the element under the user's gaze.
     case clickGaze
     /// "Focus this window", "switch here": bring forward the window under the gaze.
     case focusGazeWindow
+    /// "Switch to the mercury-control window": a window chosen by its title.
+    case focusWindow(String)
+    /// "Talk to the frontend agent": open that agent (window or session) and focus its input.
+    case talkTo(String)
+    /// "Tell the frontend agent to run the tests": talk to it, type the message, send.
+    case tell(String, message: String)
+    case startDictation
+    case stopDictation
     /// "Stop listening" and friends.
     case mute
     /// Anything else — handled by on-screen element matching in Phase 3. Carries the transcript.
@@ -53,6 +65,7 @@ public enum CommandParser {
 
         if let command = exactPhrases[phrase] { return command }
         if let command = parseDeictic(normalizedWords(transcript)) { return command }
+        if let command = parseAgent(transcript, words: words) { return command }
         if let command = parseTyping(transcript, words: words) { return command }
         if let command = parseKey(words) { return command }
         if let command = parseURL(transcript, words: words) { return command }
@@ -105,9 +118,12 @@ public enum CommandParser {
         add(.nextTab, "next tab", "switch to next tab", "go to next tab", "tab right")
         add(.previousTab, "previous tab", "prior tab", "switch to previous tab", "go to previous tab", "tab left")
         add(.reload, "reload", "refresh", "reload page", "refresh page")
+        add(.undo, "undo", "undo that")
         add(.scrollToTop, "scroll to top", "go to top", "back to top", "scroll up to top", "top of page", "go to top of page")
         add(.scrollToBottom, "scroll to bottom", "go to bottom", "scroll down to bottom", "bottom of page", "go to bottom of page")
         add(.mute, "mute", "stop listening", "go to sleep", "be quiet", "pause listening")
+        add(.startDictation, "start dictation", "start dictating", "dictate", "dictation mode", "take dictation", "begin dictation")
+        add(.stopDictation, "stop dictation", "stop dictating", "end dictation", "dictation off", "done dictating")
         return table
     }()
 
@@ -170,6 +186,81 @@ public enum CommandParser {
         ]
         if focusPhrases.contains(phrase) { return .focusGazeWindow }
         return nil
+    }
+
+    // MARK: - Agents and windows
+
+    private static func parseAgent(_ transcript: String, words: [String]) -> Command? {
+        guard let first = words.first else { return nil }
+
+        if ["tell", "ask", "message"].contains(first), let command = parseTell(transcript) { return command }
+        // "talk to <agent>" / "chat with <agent>"
+        for lead in [["talk", "to"], ["speak", "to"], ["chat", "with"], ["open", "chat", "with"]] where words.starts(with: lead) {
+            let target = cleanTarget(Array(words.dropFirst(lead.count)))
+            if !target.isEmpty { return .talkTo(target) }
+        }
+        // "switch to the <name> window"
+        if words.last == "window", words.count >= 3 {
+            for lead in [["switch", "to"], ["go", "to"], ["show"], ["open"], ["focus"], ["bring", "up"]] where words.starts(with: lead) {
+                let target = Array(words.dropFirst(lead.count).dropLast())
+                if !target.isEmpty { return .focusWindow(target.joined(separator: " ")) }
+            }
+        }
+        return nil
+    }
+
+    /// "tell <agent> to <message>", "ask <agent> to …", "tell <agent> that …", "ask <agent>, …".
+    /// Split on the first "to"/"that" after the agent's name, working on the original text so
+    /// the message keeps the speaker's casing and punctuation (it's going to be typed).
+    private static func parseTell(_ transcript: String) -> Command? {
+        var tokens = wordRanges(transcript)
+        while let firstToken = tokens.first, leadingFillers.contains(firstToken.word) { tokens.removeFirst() }
+        guard tokens.count >= 3 else { return nil }
+
+        var split: (targetEnd: Int, messageStart: String.Index)?
+        for i in 2..<tokens.count where ["to", "that"].contains(tokens[i].word) {
+            split = (i, tokens[i].range.upperBound)
+            break
+        }
+        if split == nil, tokens[0].word == "ask", let comma = transcript.firstIndex(of: ","),
+           let end = tokens.firstIndex(where: { $0.range.lowerBound > comma }), end >= 2 {
+            split = (end, transcript.index(after: comma))
+        }
+        guard let split else { return nil }
+        let target = cleanTarget(tokens[1..<split.targetEnd].map(\.word))
+        var message = transcript[split.messageStart...]
+            .trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ":,")))
+        if message.hasSuffix(".") && !message.hasSuffix("..") { message.removeLast() }
+        guard !target.isEmpty, !message.isEmpty else { return nil }
+        return .tell(target, message: message.prefix(1).uppercased() + message.dropFirst())
+    }
+
+    /// Lowercased words with their ranges in the original string (same word rule as `normalizedWords`).
+    static func wordRanges(_ text: String) -> [(word: String, range: Range<String.Index>)] {
+        var result: [(String, Range<String.Index>)] = []
+        var start: String.Index?
+        var index = text.startIndex
+        while index < text.endIndex {
+            let ch = text[index]
+            if ch.isLetter || ch.isNumber || ch == "'" {
+                if start == nil { start = index }
+            } else if let s = start {
+                result.append((text[s..<index].lowercased(), s..<index))
+                start = nil
+            }
+            index = text.index(after: index)
+        }
+        if let s = start { result.append((text[s...].lowercased(), s..<text.endIndex)) }
+        return result
+    }
+
+    /// "the frontend agent" → "frontend": the kind-of-thing words aren't in window titles.
+    private static func cleanTarget(_ words: [String]) -> String {
+        var target = words.filter { !articles.contains($0) }
+        while let last = target.last, ["agent", "session", "chat", "conversation", "thread", "bot"].contains(last), target.count > 1 {
+            target.removeLast()
+        }
+        return target.joined(separator: " ")
     }
 
     // MARK: - Tabs

@@ -16,8 +16,14 @@ struct ScreenSnapshot: Sendable {
 /// Walks the frontmost window's accessibility tree. AX calls are synchronous IPC into the
 /// target app, so this runs off the main thread with a per-call timeout and an element cap.
 enum ElementCollector {
-    static func snapshot() async -> ScreenSnapshot? {
-        guard let app = await MainActor.run(body: { NSWorkspace.shared.frontmostApplication }) else { return nil }
+    /// The frontmost app's focused window, or — with `pid` — that app's focused (else main)
+    /// window, which works for apps in the background too.
+    static func snapshot(pid requested: pid_t? = nil) async -> ScreenSnapshot? {
+        let app = await MainActor.run { () -> NSRunningApplication? in
+            if let requested { return NSRunningApplication(processIdentifier: requested) }
+            return NSWorkspace.shared.frontmostApplication
+        }
+        guard let app else { return nil }
         let pid = app.processIdentifier
         let name = app.localizedName ?? "app"
         return await withCheckedContinuation { done in
@@ -34,6 +40,38 @@ enum ElementCollector {
         }
     }
 
+    /// The text box to type into in an app's window — a chat composer, a terminal, a search
+    /// field: the one already focused if any, else the lowest wide one (composers sit at the
+    /// bottom). Labels don't matter here, so this is its own walk.
+    static func textInput(pid: pid_t) async -> (handle: AXHandle, frame: CGRect, focused: Bool)? {
+        await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInteractive).async {
+                let appElement = AXUIElementCreateApplication(pid)
+                AXUIElementSetMessagingTimeout(appElement, 0.25)
+                guard let window: AXUIElement = Accessibility.attribute(appElement, kAXFocusedWindowAttribute)
+                        ?? Accessibility.attribute(appElement, kAXMainWindowAttribute)
+                else { return done.resume(returning: nil) }
+                var found: [(AXUIElement, CGRect, Bool)] = []
+                var visited = 0
+                func walk(_ element: AXUIElement, _ depth: Int) {
+                    guard visited < maxElements, depth < maxDepth else { return }
+                    visited += 1
+                    let role: String = Accessibility.attribute(element, kAXRoleAttribute) ?? ""
+                    if ["AXTextArea", "AXTextField", "AXComboBox"].contains(role), let f = frame(of: element), f.width > 120 {
+                        let focused: Bool = Accessibility.attribute(element, kAXFocusedAttribute) ?? false
+                        found.append((element, f, focused))
+                    }
+                    for child in (Accessibility.attribute(element, kAXChildrenAttribute) as [AXUIElement]?) ?? [] {
+                        walk(child, depth + 1)
+                    }
+                }
+                walk(window, 0)
+                let pick = found.first { $0.2 } ?? found.max { $0.1.maxY < $1.1.maxY }
+                done.resume(returning: pick.map { (AXHandle(element: $0.0), $0.1, $0.2) })
+            }
+        }
+    }
+
     private static let maxElements = 4000
     private static let maxDepth = 80
     private static let maxLabelLength = 160
@@ -45,7 +83,8 @@ enum ElementCollector {
         // Chromium and Electron only build their web accessibility tree when asked to.
         AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
 
-        guard let window: AXUIElement = Accessibility.attribute(appElement, kAXFocusedWindowAttribute),
+        guard let window: AXUIElement = Accessibility.attribute(appElement, kAXFocusedWindowAttribute)
+                ?? Accessibility.attribute(appElement, kAXMainWindowAttribute),
               let windowFrame = frame(of: window)
         else { return nil }
 

@@ -62,6 +62,9 @@ struct ActionExecutor {
         case .reload:
             key(kVK_ANSI_R, .maskCommand)
             return "Reloaded"
+        case .undo:
+            key(kVK_ANSI_Z, .maskCommand)
+            return "Undone"
         case .selectTab(let position):
             return try await selectTab(at: position)
         case .switchToTab(let name):
@@ -86,7 +89,7 @@ struct ActionExecutor {
             }
             key(code, [])
             return "Pressed \(name)"
-        case .switchToApp, .mute, .other, .clickGaze, .focusGazeWindow:
+        case .switchToApp, .mute, .other, .clickGaze, .focusGazeWindow, .focusWindow, .talkTo, .tell, .startDictation, .stopDictation:
             throw Failure.notHandled
         }
     }
