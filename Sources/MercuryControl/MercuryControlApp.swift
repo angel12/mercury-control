@@ -31,7 +31,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.start()
         _ = gazeDot
         let args = CommandLine.arguments
-        if args.contains("--gaze-probe") {
+        if let i = args.firstIndex(of: "--refit-gaze"), i + 1 < args.count {
+            let url = URL(fileURLWithPath: args[i + 1])
+            Task { [model] in await model.gaze.refit(from: url) }
+        } else if args.contains("--gaze-probe") {
             Task { [model] in await model.gaze.probe() }
         } else if let i = args.firstIndex(of: "--resolve"), i + 1 < args.count {
             // Dev aid: show what a phrase would click in the front window, without clicking.

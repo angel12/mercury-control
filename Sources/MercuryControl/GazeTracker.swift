@@ -128,14 +128,14 @@ final class GazeTracker {
     }
 
     /// Fits and validates a model. Returns the mean validation error in points, or nil on failure.
-    func finishCalibration(samples: [(CGPoint, [[Double]])], validation: [(CGPoint, [[Double]])]) async -> Double? {
+    func finishCalibration(samples: [(CGPoint, [[Double]])], validation: [(CGPoint, [[Double]])], saveSamples: Bool = true) async -> Double? {
         let screen = Self.calibrationScreen()
         let features = samples.flatMap { $0.1 }
         let targets = samples.flatMap { target, frames in frames.map { _ in target } }
         log.info("Calibration: \(features.count) frames over \(samples.count) targets")
-        Self.saveSamples(samples: samples, validation: validation)
+        if saveSamples { Self.saveSamples(samples: samples, validation: validation) }
         // Cross-validation is a few seconds of maths: keep it off the main thread.
-        let fit = await Task.detached { GazeModel.fit(features: features, targets: targets, screen: screen) }.value
+        let fit = await Task.detached { Self.fitModel(features: features, targets: targets, screen: screen) }.value
         guard var fitted = fit else {
             state = model == nil ? .needsCalibration : .tracking
             log.error("Calibration failed: not enough face frames (is the camera seeing you?)")
@@ -199,6 +199,33 @@ final class GazeTracker {
         collecting = nil
         state = enabled ? (model == nil ? .needsCalibration : .tracking) : .off
         if !enabled { camera.stop() }
+    }
+
+    /// Eye features only (Vision pupils and dark centroids, both eyes), linear. Measured on two
+    /// real calibrations: head pose and face position let the fit learn from head movement
+    /// during calibration, which then failed when the head sat differently (553 pt vs 67 pt on
+    /// held-out dots); squared terms overfit too. Assumes the head stays roughly put.
+    nonisolated static let eyeInputs = Array(0..<8)
+
+    nonisolated static func fitModel(features: [[Double]], targets: [CGPoint], screen: CGRect) -> GazeModel? {
+        GazeModel.fit(features: features, targets: targets, screen: screen, inputs: eyeInputs, quadratic: false)
+    }
+
+    /// `--refit-gaze <samples.json>`: rebuild the model from saved calibration frames (e.g. after
+    /// changing the fit) without asking the user to calibrate again.
+    func refit(from url: URL) async {
+        guard let data = try? Data(contentsOf: url),
+              let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let calibration = body["calibration"] as? [[String: Any]], let validation = body["validation"] as? [[String: Any]]
+        else { log.error("Refit: can't read \(url.path)"); return }
+        func decode(_ set: [[String: Any]]) -> [(CGPoint, [[Double]])] {
+            set.compactMap { item in
+                guard let x = item["x"] as? Double, let y = item["y"] as? Double, let frames = item["frames"] as? [[Double]] else { return nil }
+                return (CGPoint(x: x, y: y), frames)
+            }
+        }
+        log.info("Refitting from \(url.lastPathComponent)")
+        _ = await finishCalibration(samples: decode(calibration), validation: decode(validation), saveSamples: false)
     }
 
     /// Raw calibration frames, kept so the fit can be tuned offline against real data.

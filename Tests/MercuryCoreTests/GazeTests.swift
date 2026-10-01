@@ -52,6 +52,24 @@ import Testing
         #expect(model.lambda != nil)
     }
 
+    @Test func selectedInputsIgnoreTheRest() throws {
+        // The last feature tracks the target during calibration but not afterwards (like head
+        // pose moving with the dots); a model told to ignore it is unaffected when it changes.
+        var samples: [[Double]] = [], targets: [CGPoint] = []
+        for target in CalibrationLayout.calibrationPoints(in: screen) {
+            for _ in 0..<20 {
+                samples.append(features(for: target, noise: 0.002) + [Double(target.y) / 1000])
+                targets.append(target)
+            }
+        }
+        let model = try #require(GazeModel.fit(features: samples, targets: targets, screen: screen, inputs: [0, 1, 2, 3], quadratic: false))
+        let check = CalibrationLayout.validationPoints(in: screen)[0]
+        let a = model.predict(features(for: check) + [0]), b = model.predict(features(for: check) + [5])
+        #expect(a == b)
+        #expect(model.inputs == [0, 1, 2, 3])
+        #expect(!model.quadratic)
+    }
+
     @Test func refusesTooFewSamples() {
         let samples = [[0.1, 0.2], [0.3, 0.4]]
         #expect(GazeModel.fit(features: samples, targets: [.zero, .zero], screen: screen) == nil)

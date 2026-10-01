@@ -17,14 +17,25 @@ public struct GazeModel: Codable, Equatable, Sendable {
     /// Leave-one-dot-out error during fitting, and the ridge strength it chose (diagnostics).
     public var crossValidationError: Double?
     public var lambda: Double?
+    /// Which raw features the model reads (nil: all), and whether it adds squared terms.
+    public var inputs: [Int]?
+    public var quadratic: Bool = true
 
     /// Fits with the ridge strength chosen by leave-one-target-out cross-validation: each
     /// calibration dot is predicted by a model that never saw it, so the choice reflects how well
     /// the fit generalises between dots rather than how well it memorises frame noise.
-    public static func fit(features: [[Double]], targets: [CGPoint], screen: CGRect) -> GazeModel? {
+    public static func fit(
+        features allFeatures: [[Double]], targets: [CGPoint], screen: CGRect, inputs: [Int]? = nil, quadratic: Bool = true
+    ) -> GazeModel? {
+        let features = inputs.map { cols in allFeatures.map { f in cols.map { f[$0] } } } ?? allFeatures
         guard let first = features.first, features.count == targets.count, features.count > first.count * 2 else { return nil }
         let groups = Dictionary(grouping: features.indices, by: { "\(targets[$0].x),\(targets[$0].y)" }).values.map(Array.init)
-        guard groups.count >= 4 else { return fit(features: features, targets: targets, screen: screen, lambda: 1) }
+        func finish(_ model: GazeModel?) -> GazeModel? {
+            guard var model else { return nil }
+            model.inputs = inputs
+            return model
+        }
+        guard groups.count >= 4 else { return finish(fit(features: features, targets: targets, screen: screen, lambda: 1, quadratic: quadratic)) }
 
         let n = Double(features.count)
         var best: (lambda: Double, error: Double)?
@@ -34,7 +45,7 @@ public struct GazeModel: Codable, Equatable, Sendable {
             for held in groups {
                 let heldSet = Set(held)
                 let train = features.indices.filter { !heldSet.contains($0) }
-                guard let model = fit(features: train.map { features[$0] }, targets: train.map { targets[$0] }, screen: screen, lambda: lambda)
+                guard let model = fit(features: train.map { features[$0] }, targets: train.map { targets[$0] }, screen: screen, lambda: lambda, quadratic: quadratic)
                 else { continue }
                 let predictions = held.map { model.predict(features[$0]) }
                 let mx = predictions.map(\.x).sorted()[predictions.count / 2], my = predictions.map(\.y).sorted()[predictions.count / 2]
@@ -44,13 +55,14 @@ public struct GazeModel: Codable, Equatable, Sendable {
             let mean = errors.reduce(0, +) / Double(errors.count)
             if mean < (best?.error ?? .infinity) { best = (lambda, mean) }
         }
-        guard let best, var model = fit(features: features, targets: targets, screen: screen, lambda: best.lambda) else { return nil }
+        guard let best, var model = fit(features: features, targets: targets, screen: screen, lambda: best.lambda, quadratic: quadratic)
+        else { return nil }
         model.crossValidationError = best.error
         model.lambda = best.lambda
-        return model
+        return finish(model)
     }
 
-    public static func fit(features: [[Double]], targets: [CGPoint], screen: CGRect, lambda: Double) -> GazeModel? {
+    public static func fit(features: [[Double]], targets: [CGPoint], screen: CGRect, lambda: Double, quadratic: Bool = true) -> GazeModel? {
         guard let width = features.first?.count, features.count == targets.count, features.count > width * 2 else { return nil }
         var mean = [Double](repeating: 0, count: width)
         var scale = [Double](repeating: 0, count: width)
@@ -59,15 +71,18 @@ public struct GazeModel: Codable, Equatable, Sendable {
         for f in features { for i in 0..<width { scale[i] += pow(f[i] - mean[i], 2) } }
         scale = scale.map { max(sqrt($0 / Double(features.count)), 1e-6) }
 
-        let rows = features.map { expand(normalize($0, mean: mean, scale: scale)) }
+        let rows = features.map { expand(normalize($0, mean: mean, scale: scale), quadratic: quadratic) }
         guard let wx = Ridge.solve(rows, targets.map { Double($0.x) }, lambda: lambda),
               let wy = Ridge.solve(rows, targets.map { Double($0.y) }, lambda: lambda)
         else { return nil }
-        return GazeModel(mean: mean, scale: scale, weightsX: wx, weightsY: wy, validationError: nil, screen: screen)
+        var model = GazeModel(mean: mean, scale: scale, weightsX: wx, weightsY: wy, validationError: nil, screen: screen)
+        model.quadratic = quadratic
+        return model
     }
 
-    public func predict(_ features: [Double]) -> CGPoint {
-        let row = Self.expand(Self.normalize(features, mean: mean, scale: scale))
+    public func predict(_ allFeatures: [Double]) -> CGPoint {
+        let features = inputs.map { cols in cols.map { allFeatures[$0] } } ?? allFeatures
+        let row = Self.expand(Self.normalize(features, mean: mean, scale: scale), quadratic: quadratic)
         let x = zip(row, weightsX).reduce(0) { $0 + $1.0 * $1.1 }
         let y = zip(row, weightsY).reduce(0) { $0 + $1.0 * $1.1 }
         return CGPoint(x: x, y: y)
@@ -79,10 +94,10 @@ public struct GazeModel: Codable, Equatable, Sendable {
         zip(f, zip(mean, scale)).map { min(max(($0 - $1.0) / $1.1, -4), 4) }
     }
 
-    /// Bias, linear terms, and squares — enough curvature for eye rotation without the cross
-    /// terms' overfitting on ~9 calibration targets.
-    static func expand(_ f: [Double]) -> [Double] {
-        [1] + f + f.map { $0 * $0 }
+    /// Bias and linear terms, plus squares when `quadratic` (more curvature, more overfitting
+    /// risk on ~9 calibration targets).
+    static func expand(_ f: [Double], quadratic: Bool) -> [Double] {
+        quadratic ? [1] + f + f.map { $0 * $0 } : [1] + f
     }
 }
 

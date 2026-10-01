@@ -69,8 +69,12 @@ Overlay (screen border, gaze dot, mascot) ◄── status
    9-point calibration fit with ridge regression, 4-point validation, One Euro smoothing.
    Gaze is sampled when speech ends and used for: tie-breaks (incl. identical "Follow" rows),
    "click this/that/here", "focus this window", and scrolling the window being looked at.
-   Off by default (menu → Eye Tracking). Needs a real calibration to measure accuracy; if it's
-   worse than ~5% of the screen, swap in BlazeGaze (MIT, 725 KB CoreML, see MacGaze).
+   Off by default (menu → Eye Tracking). Fit uses **eye features only, linear**: on two real
+   calibrations, head pose/face position let the fit learn from head movement during calibration
+   (553 pt on held-out dots without glasses) vs 67–84 pt (2.7–3.4% of the diagonal) eyes-only —
+   glasses made little difference. Assumes the head stays roughly put; if drift after head
+   movement is a problem, add head-pose compensation or swap in BlazeGaze (MIT, see MacGaze).
+   Raw calibration frames are saved (`gaze-samples-*.json`) and `--refit-gaze` rebuilds from them.
 6. **Agent and window switching** — "talk to the frontend agent", jump between terminals and
    agent windows; optional dictation into the focused window.
 7. **Safety and polish** — confirm risky clicks (send, delete, buy, post), "stop" word, recent
