@@ -22,12 +22,34 @@ import Testing
                 targets.append(target)
             }
         }
-        let model = try #require(GazeModel.fit(features: samples, targets: targets, screen: screen, lambda: 0.01))
+        let model = try #require(GazeModel.fit(features: samples, targets: targets, screen: screen))
         // Generalises to points between the calibration targets.
         for check in CalibrationLayout.validationPoints(in: screen) {
             let predicted = model.predict(features(for: check))
             #expect(hypot(predicted.x - check.x, predicted.y - check.y) < 40, "at \(check) got \(predicted)")
         }
+    }
+
+    /// Like the failed real calibration: mostly noise, one feature nearly constant during
+    /// calibration and then shifted at prediction time. Predictions must stay sane.
+    @Test func noisyFeaturesDoNotExplode() throws {
+        var samples: [[Double]] = [], targets: [CGPoint] = []
+        for target in CalibrationLayout.calibrationPoints(in: screen) {
+            for _ in 0..<37 {
+                var f = features(for: target, noise: 0.05)
+                f.append(0.3 + Double.random(in: -0.0005...0.0005)) // near-constant during calibration
+                samples.append(f)
+                targets.append(target)
+            }
+        }
+        let model = try #require(GazeModel.fit(features: samples, targets: targets, screen: screen))
+        for check in CalibrationLayout.validationPoints(in: screen) {
+            var f = features(for: check, noise: 0.05)
+            f.append(0.36) // 120σ away
+            let p = model.predict(f)
+            #expect(p.x > -screen.width && p.x < 2 * screen.width && p.y > -screen.height && p.y < 2 * screen.height, "\(p)")
+        }
+        #expect(model.lambda != nil)
     }
 
     @Test func refusesTooFewSamples() {

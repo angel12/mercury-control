@@ -133,7 +133,8 @@ final class GazeTracker {
         let features = samples.flatMap { $0.1 }
         let targets = samples.flatMap { target, frames in frames.map { _ in target } }
         log.info("Calibration: \(features.count) frames over \(samples.count) targets")
-        guard var fitted = GazeModel.fit(features: features, targets: targets, screen: screen, lambda: 1.0) else {
+        Self.saveSamples(samples: samples, validation: validation)
+        guard var fitted = GazeModel.fit(features: features, targets: targets, screen: screen) else {
             state = model == nil ? .needsCalibration : .tracking
             log.error("Calibration failed: not enough face frames (is the camera seeing you?)")
             return nil
@@ -153,6 +154,9 @@ final class GazeTracker {
         Self.save(fitted)
         state = enabled ? .tracking : .off
         if !enabled { camera.stop() }
+        if let cv = fitted.crossValidationError, let lambda = fitted.lambda {
+            log.info(String(format: "Fit: λ %.1f, leave-one-dot-out error %.0f pt", lambda, cv))
+        }
         if let meanError {
             let diagonal = hypot(screen.width, screen.height)
             log.info(String(format: "Validation error %.0f pt (%.1f%% of the screen diagonal)", meanError, 100 * meanError / diagonal))
@@ -193,6 +197,20 @@ final class GazeTracker {
         collecting = nil
         state = enabled ? (model == nil ? .needsCalibration : .tracking) : .off
         if !enabled { camera.stop() }
+    }
+
+    /// Raw calibration frames, kept so the fit can be tuned offline against real data.
+    private static func saveSamples(samples: [(CGPoint, [[Double]])], validation: [(CGPoint, [[Double]])]) {
+        func encode(_ set: [(CGPoint, [[Double]])]) -> [[String: Any]] {
+            set.map { ["x": $0.0.x, "y": $0.0.y, "frames": $0.1] }
+        }
+        let body: [String: Any] = [
+            "screen": [GazeTracker.calibrationScreen().width, GazeTracker.calibrationScreen().height],
+            "calibration": encode(samples), "validation": encode(validation),
+        ]
+        let stamp = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash).time(includingFractionalSeconds: false).timeSeparator(.omitted))
+        let url = modelURL.deletingLastPathComponent().appendingPathComponent("gaze-samples-\(stamp).json")
+        try? JSONSerialization.data(withJSONObject: body).write(to: url)
     }
 
     private static func loadModel() -> GazeModel? {

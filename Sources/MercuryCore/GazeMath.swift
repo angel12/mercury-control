@@ -14,15 +14,50 @@ public struct GazeModel: Codable, Equatable, Sendable {
     public var validationError: Double?
     /// The display it was calibrated on (global top-left coordinates); gaze is only meaningful there.
     public let screen: CGRect
+    /// Leave-one-dot-out error during fitting, and the ridge strength it chose (diagnostics).
+    public var crossValidationError: Double?
+    public var lambda: Double?
 
-    public static func fit(features: [[Double]], targets: [CGPoint], screen: CGRect, lambda: Double = 1.0) -> GazeModel? {
+    /// Fits with the ridge strength chosen by leave-one-target-out cross-validation: each
+    /// calibration dot is predicted by a model that never saw it, so the choice reflects how well
+    /// the fit generalises between dots rather than how well it memorises frame noise.
+    public static func fit(features: [[Double]], targets: [CGPoint], screen: CGRect) -> GazeModel? {
+        guard let first = features.first, features.count == targets.count, features.count > first.count * 2 else { return nil }
+        let groups = Dictionary(grouping: features.indices, by: { "\(targets[$0].x),\(targets[$0].y)" }).values.map(Array.init)
+        guard groups.count >= 4 else { return fit(features: features, targets: targets, screen: screen, lambda: 1) }
+
+        let n = Double(features.count)
+        var best: (lambda: Double, error: Double)?
+        for factor in [0.001, 0.01, 0.1, 0.3, 1, 3, 10] {
+            let lambda = factor * n // relative to sample count: XᵀX grows with n, so must λ
+            var errors: [Double] = []
+            for held in groups {
+                let heldSet = Set(held)
+                let train = features.indices.filter { !heldSet.contains($0) }
+                guard let model = fit(features: train.map { features[$0] }, targets: train.map { targets[$0] }, screen: screen, lambda: lambda)
+                else { continue }
+                let predictions = held.map { model.predict(features[$0]) }
+                let mx = predictions.map(\.x).sorted()[predictions.count / 2], my = predictions.map(\.y).sorted()[predictions.count / 2]
+                errors.append(hypot(mx - targets[held[0]].x, my - targets[held[0]].y))
+            }
+            guard !errors.isEmpty else { continue }
+            let mean = errors.reduce(0, +) / Double(errors.count)
+            if mean < (best?.error ?? .infinity) { best = (lambda, mean) }
+        }
+        guard let best, var model = fit(features: features, targets: targets, screen: screen, lambda: best.lambda) else { return nil }
+        model.crossValidationError = best.error
+        model.lambda = best.lambda
+        return model
+    }
+
+    public static func fit(features: [[Double]], targets: [CGPoint], screen: CGRect, lambda: Double) -> GazeModel? {
         guard let width = features.first?.count, features.count == targets.count, features.count > width * 2 else { return nil }
         var mean = [Double](repeating: 0, count: width)
         var scale = [Double](repeating: 0, count: width)
         for f in features { for i in 0..<width { mean[i] += f[i] } }
         mean = mean.map { $0 / Double(features.count) }
         for f in features { for i in 0..<width { scale[i] += pow(f[i] - mean[i], 2) } }
-        scale = scale.map { max(sqrt($0 / Double(features.count)), 1e-9) }
+        scale = scale.map { max(sqrt($0 / Double(features.count)), 1e-6) }
 
         let rows = features.map { expand(normalize($0, mean: mean, scale: scale)) }
         guard let wx = Ridge.solve(rows, targets.map { Double($0.x) }, lambda: lambda),
@@ -38,8 +73,10 @@ public struct GazeModel: Codable, Equatable, Sendable {
         return CGPoint(x: x, y: y)
     }
 
+    /// Standardised and clamped to ±4σ: one bad frame (a blink half-detected, a glare on glasses)
+    /// must not swing a squared term across the screen.
     static func normalize(_ f: [Double], mean: [Double], scale: [Double]) -> [Double] {
-        zip(f, zip(mean, scale)).map { ($0 - $1.0) / $1.1 }
+        zip(f, zip(mean, scale)).map { min(max(($0 - $1.0) / $1.1, -4), 4) }
     }
 
     /// Bias, linear terms, and squares — enough curvature for eye rotation without the cross
