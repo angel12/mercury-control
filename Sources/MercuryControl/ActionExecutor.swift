@@ -120,6 +120,43 @@ struct ActionExecutor {
         }
     }
 
+    // MARK: - Elements
+
+    /// Activates an on-screen element: `AXPress` for buttons and links (no pointer movement),
+    /// otherwise — or if the press is refused — a real click at its centre.
+    func press(_ element: ScreenElement, handle: AXHandle?) async throws -> String {
+        guard AXIsProcessTrusted() else { throw Failure.needsAccessibility }
+        let pressable: Set<String> = ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXTab", "AXRadioButton", "AXCheckBox", "AXPopUpButton"]
+        if let handle, pressable.contains(element.role), await Self.performPress(handle) {
+            return "Pressed “\(element.label)”"
+        }
+        await Self.click(at: CGPoint(x: element.frame.midX, y: element.frame.midY))
+        return "Clicked “\(element.label)”"
+    }
+
+    nonisolated private static func performPress(_ handle: AXHandle) async -> Bool {
+        await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInteractive).async {
+                done.resume(returning: AXUIElementPerformAction(handle.element, kAXPressAction as CFString) == .success)
+            }
+        }
+    }
+
+    nonisolated private static func click(at point: CGPoint) async {
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInteractive).async {
+                let source = CGEventSource(stateID: .hidSystemState)
+                CGWarpMouseCursorPosition(point)
+                for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+                    CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
+                        .post(tap: .cghidEventTap)
+                    usleep(20_000)
+                }
+                done.resume()
+            }
+        }
+    }
+
     // MARK: - Apps
 
     private func switchToApp(named name: String) async throws -> String {

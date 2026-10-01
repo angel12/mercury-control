@@ -25,3 +25,9 @@ enum Accessibility {
         return value as? T
     }
 }
+
+/// AX element references are plain CF objects that the AX API lets any thread use; this box
+/// lets them cross concurrency domains.
+struct AXHandle: @unchecked Sendable {
+    let element: AXUIElement
+}

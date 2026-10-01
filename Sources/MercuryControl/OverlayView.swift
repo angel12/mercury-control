@@ -6,6 +6,10 @@ struct OverlayView: View {
     let model: AppModel
     /// Only the main display gets the mascot; every display gets the border.
     let showsMascot: Bool
+    /// This display's frame in Cocoa (bottom-left origin) coordinates.
+    let screenFrame: CGRect
+    /// Height of the primary display, which anchors global top-left coordinates.
+    let primaryScreenHeight: CGFloat
 
     var body: some View {
         let status = model.status
@@ -13,6 +17,16 @@ struct OverlayView: View {
             // Only in the tree while visible, so the animation isn't running while idle.
             if status.showsBorder {
                 GlowBorder(status: status)
+                    .transition(.opacity)
+            }
+
+            if let rect = model.highlight.flatMap(localRect) {
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .stroke(Color.accentColor, lineWidth: 3)
+                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .frame(width: rect.width + 8, height: rect.height + 8)
+                    .position(x: rect.midX, y: rect.midY)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.opacity)
             }
 
@@ -42,6 +56,7 @@ struct OverlayView: View {
         }
         .animation(.spring(duration: 0.35), value: status)
         .animation(.spring(duration: 0.35), value: model.feedback)
+        .animation(.easeOut(duration: 0.15), value: model.highlight)
         // Pin to the corner: without the border, the stack is only as big as the mascot.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
         .ignoresSafeArea()
@@ -49,6 +64,14 @@ struct OverlayView: View {
 }
 
 extension OverlayView {
+    /// Converts a global top-left-origin rect into this display's SwiftUI coordinates, or nil
+    /// if it's on another display.
+    private func localRect(_ global: CGRect) -> CGRect? {
+        let top = global.minY - (primaryScreenHeight - screenFrame.maxY)
+        let local = CGRect(x: global.minX - screenFrame.minX, y: top, width: global.width, height: global.height)
+        return local.intersects(CGRect(origin: .zero, size: screenFrame.size)) ? local : nil
+    }
+
     private var caption: String? {
         if case .loading = model.engineState, !model.status.isMuted { return "Loading speech models…" }
         return model.status == .listening ? nil : model.status.title

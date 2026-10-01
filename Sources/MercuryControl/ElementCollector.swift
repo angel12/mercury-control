@@ -1,0 +1,159 @@
+import AppKit
+import ApplicationServices
+import MercuryCore
+
+/// A snapshot of the frontmost window's visible, labelled elements, with the live AX handles
+/// needed to act on them.
+struct ScreenSnapshot: Sendable {
+    let elements: [ScreenElement]
+    let handles: [Int: AXHandle]
+    let appName: String
+    let windowFrame: CGRect
+    let takenAt: Date
+    let duration: TimeInterval
+}
+
+/// Walks the frontmost window's accessibility tree. AX calls are synchronous IPC into the
+/// target app, so this runs off the main thread with a per-call timeout and an element cap.
+enum ElementCollector {
+    static func snapshot() async -> ScreenSnapshot? {
+        guard let app = await MainActor.run(body: { NSWorkspace.shared.frontmostApplication }) else { return nil }
+        let pid = app.processIdentifier
+        let name = app.localizedName ?? "app"
+        return await withCheckedContinuation { done in
+            DispatchQueue.global(qos: .userInteractive).async {
+                var result = collect(pid: pid, appName: name)
+                // Chromium/Electron build their tree asynchronously the first time
+                // AXManualAccessibility is set, so an almost-empty first read gets one retry.
+                if (result?.elements.count ?? 0) < 5 {
+                    usleep(300_000)
+                    result = collect(pid: pid, appName: name) ?? result
+                }
+                done.resume(returning: result)
+            }
+        }
+    }
+
+    private static let maxElements = 4000
+    private static let maxDepth = 80
+    private static let maxLabelLength = 160
+
+    private static func collect(pid: pid_t, appName: String) -> ScreenSnapshot? {
+        let started = Date()
+        let appElement = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(appElement, 0.25)
+        // Chromium and Electron only build their web accessibility tree when asked to.
+        AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+
+        guard let window: AXUIElement = Accessibility.attribute(appElement, kAXFocusedWindowAttribute),
+              let windowFrame = frame(of: window)
+        else { return nil }
+
+        var walker = Walker(visible: windowFrame)
+        walker.visit(window, depth: 0)
+        return ScreenSnapshot(
+            elements: walker.elements,
+            handles: walker.handles,
+            appName: appName,
+            windowFrame: windowFrame,
+            takenAt: Date(),
+            duration: Date().timeIntervalSince(started)
+        )
+    }
+
+    private struct Walker {
+        let visible: CGRect
+        var elements: [ScreenElement] = []
+        var handles: [Int: AXHandle] = [:]
+        var visited = 0
+        /// Safari reaches some table cells through more than one parent.
+        var seen: Set<String> = []
+
+        init(visible: CGRect) { self.visible = visible }
+
+        /// Returns the subtree's text, so a link with no label of its own can be named by the
+        /// text inside it ("What Manuel Neuer did in 2014…").
+        @discardableResult
+        mutating func visit(_ element: AXUIElement, depth: Int) -> String {
+            guard visited < ElementCollector.maxElements, depth < ElementCollector.maxDepth else { return "" }
+            visited += 1
+
+            let attrs = ElementCollector.attributes(element)
+            let role = attrs.role
+            let frame = attrs.frame
+            // Prune subtrees that are scrolled out of view. Zero-size groups are often just
+            // wrappers, so only prune on a real frame.
+            if let frame, frame.width > 0, frame.height > 0, !frame.intersects(visible) { return "" }
+
+            var childText: [String] = []
+            for child in attrs.children {
+                let text = visit(child, depth: depth + 1)
+                if !text.isEmpty { childText.append(text) }
+            }
+            let descendantText = childText.joined(separator: " ")
+
+            let own = attrs.label
+            let isActionable = ScreenElement(id: 0, role: role, label: "", frame: .zero).isActionable
+            let label = ElementCollector.clip(own.isEmpty && isActionable ? descendantText : own)
+
+            if let frame, frame.width > 1, frame.height > 1, !label.isEmpty, role != "AXWindow",
+               isActionable || role == "AXStaticText" || role == "AXHeading",
+               seen.insert("\(role)|\(label)|\(frame)").inserted {
+                let id = elements.count + 1
+                elements.append(ScreenElement(id: id, role: role, label: label, frame: frame.intersection(visible)))
+                handles[id] = AXHandle(element: element)
+            }
+
+            // Text bubbles up to the nearest labelled ancestor; actionable nodes consume it.
+            if isActionable { return label }
+            return own.isEmpty ? descendantText : ElementCollector.clip(own + " " + descendantText)
+        }
+    }
+
+    private struct Attributes {
+        var role = ""
+        var label = ""
+        var frame: CGRect?
+        var children: [AXUIElement] = []
+    }
+
+    /// One round trip for everything we need from an element.
+    private static func attributes(_ element: AXUIElement) -> Attributes {
+        let names = [
+            kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
+            kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute, kAXPlaceholderValueAttribute,
+        ] as CFArray
+        var values: CFArray?
+        guard AXUIElementCopyMultipleAttributeValues(element, names, AXCopyMultipleAttributeOptions(), &values) == .success,
+              let array = values as? [Any], array.count == 8
+        else { return Attributes() }
+
+        func string(_ i: Int) -> String {
+            (array[i] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        var attrs = Attributes()
+        attrs.role = string(0)
+        // Text fields' values are what the user typed — not a name for the field.
+        let isField = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(attrs.role)
+        let candidates = [string(1), string(2), isField ? "" : string(3), string(7)]
+        attrs.label = candidates.first(where: { !$0.isEmpty }) ?? ""
+        let position = array[4], size = array[5]
+        if CFGetTypeID(position as CFTypeRef) == AXValueGetTypeID(), CFGetTypeID(size as CFTypeRef) == AXValueGetTypeID() {
+            var p = CGPoint.zero, s = CGSize.zero
+            AXValueGetValue(position as! AXValue, .cgPoint, &p)
+            AXValueGetValue(size as! AXValue, .cgSize, &s)
+            attrs.frame = CGRect(origin: p, size: s)
+        }
+        attrs.children = (array[6] as? [AXUIElement]) ?? []
+        return attrs
+    }
+
+    private static func frame(of element: AXUIElement) -> CGRect? {
+        attributes(element).frame
+    }
+
+    private static func clip(_ text: String) -> String {
+        let collapsed = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return collapsed.count > maxLabelLength ? String(collapsed.prefix(maxLabelLength)) : collapsed
+    }
+}

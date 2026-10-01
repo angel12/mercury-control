@@ -27,7 +27,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkey = GlobalHotkey { [model] in model.send(.toggleMute) }
         model.start()
         let args = CommandLine.arguments
-        if let i = args.firstIndex(of: "--say"), i + 1 < args.count {
+        if let i = args.firstIndex(of: "--resolve"), i + 1 < args.count {
+            // Dev aid: show what a phrase would click in the front window, without clicking.
+            let phrase = args[i + 1]
+            Task { [model] in
+                try? await Task.sleep(for: .seconds(1))
+                await model.dryRunResolve(phrase)
+            }
+        } else if let i = args.firstIndex(of: "--say"), i + 1 < args.count {
             // Dev aid: run a phrase through the command path as if it were spoken.
             let phrase = args[i + 1]
             Task { [model] in

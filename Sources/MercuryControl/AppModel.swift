@@ -1,3 +1,4 @@
+import ApplicationServices
 import AVFoundation
 import Foundation
 import MercuryCore
@@ -24,6 +25,8 @@ final class AppModel {
     private(set) var status: AssistantStatus = .listening
     private(set) var engineState: EngineState = .loading
     private(set) var feedback: Feedback?
+    /// The element about to be acted on, outlined by the overlay (global top-left coordinates).
+    private(set) var highlight: CGRect?
     /// End of speech → action done, for the most recent command.
     private(set) var lastLatency: TimeInterval?
     let permissions = PermissionsModel()
@@ -36,6 +39,9 @@ final class AppModel {
     private var recoveryTask: Task<Void, Never>?
     private var feedbackTask: Task<Void, Never>?
     private var speechEndedAt: Date?
+    /// Started when speech begins, so reading the window overlaps with the user still talking.
+    private var snapshotTask: Task<ScreenSnapshot?, Never>?
+    private var highlightTask: Task<Void, Never>?
     /// Keeps App Nap from throttling timers while listening; otherwise a background menu-bar
     /// app's short sleeps (smooth scrolling, debounces) stretch into seconds.
     private var listeningActivity: NSObjectProtocol?
@@ -123,6 +129,7 @@ final class AppModel {
         switch event {
         case .speechStarted:
             send(.speechStarted)
+            prefetchSnapshot()
         case .speechEnded:
             send(.speechEnded)
         case .failed(let message):
@@ -148,9 +155,7 @@ final class AppModel {
             send(.actionFinished)
             send(.toggleMute)
         case .other:
-            // Phase 3 will match this against on-screen elements.
-            show(Feedback(heard: text, result: "Not a command yet", succeeded: false))
-            send(.actionFinished)
+            await performOnScreen(text)
         default:
             send(.actionStarted)
             let actionStarted = Date()
@@ -165,6 +170,70 @@ final class AppModel {
                 show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
                 send(.failed(error.localizedDescription))
             }
+        }
+    }
+
+    // MARK: - On-screen elements
+
+    private func prefetchSnapshot() {
+        guard AXIsProcessTrusted() else { return }
+        snapshotTask = Task.detached { await ElementCollector.snapshot() }
+    }
+
+    private func performOnScreen(_ text: String) async {
+        guard AXIsProcessTrusted() else {
+            show(Feedback(heard: text, result: "Needs Accessibility permission", succeeded: false))
+            send(.failed("Needs Accessibility permission"))
+            return
+        }
+        var snapshot = await snapshotTask?.value
+        snapshotTask = nil
+        if snapshot == nil || Date().timeIntervalSince(snapshot!.takenAt) > 5 {
+            snapshot = await ElementCollector.snapshot()
+        }
+        guard let snapshot else {
+            show(Feedback(heard: text, result: "Can't read this window", succeeded: false))
+            send(.actionFinished)
+            return
+        }
+        let elements = snapshot.elements
+        let resolveStarted = Date()
+        let candidates = await Task.detached { ElementResolver.resolve(text, in: elements) }.value
+        log.info("Read \(elements.count) elements from \(snapshot.appName) in \(Int(snapshot.duration * 1000)) ms; matched in \(Int(Date().timeIntervalSince(resolveStarted) * 1000)) ms")
+        for candidate in candidates.prefix(3) {
+            let anchor = candidate.anchor.map { " near “\($0.label)”" } ?? ""
+            log.info(String(format: "  %.2f %@ “%@”%@", candidate.score, candidate.element.role, candidate.element.label, anchor))
+        }
+
+        guard let best = candidates.first else {
+            show(Feedback(heard: text, result: "Couldn't find that on screen", succeeded: false))
+            send(.actionFinished)
+            return
+        }
+        send(.actionStarted)
+        flashHighlight(best.element.frame)
+        try? await Task.sleep(for: .milliseconds(150)) // let the outline register before the page changes
+        let actionStarted = Date()
+        do {
+            let result = try await executor.press(best.element, handle: snapshot.handles[best.element.id])
+            log.info("Action took \(Int(Date().timeIntervalSince(actionStarted) * 1000)) ms: \(result)")
+            recordLatency()
+            show(Feedback(heard: text, result: result, succeeded: true))
+            send(.actionFinished)
+        } catch {
+            log.error("Action failed: \(error.localizedDescription)")
+            show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
+            send(.failed(error.localizedDescription))
+        }
+    }
+
+    private func flashHighlight(_ frame: CGRect) {
+        highlight = frame
+        highlightTask?.cancel()
+        highlightTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            self?.highlight = nil
         }
     }
 
@@ -200,10 +269,35 @@ final class AppModel {
         }
     }
 
+    /// Reads the front window and logs what a phrase would match, highlighting the winner
+    /// without clicking it.
+    func dryRunResolve(_ text: String) async {
+        guard let snapshot = await ElementCollector.snapshot() else {
+            log.error("Dry run: can't read the front window (Accessibility granted?)")
+            return
+        }
+        let elements = snapshot.elements
+        let started = Date()
+        let candidates = await Task.detached { ElementResolver.resolve(text, in: elements) }.value
+        log.info("Dry run “\(text)”: \(elements.count) elements from \(snapshot.appName) in \(Int(snapshot.duration * 1000)) ms, matched in \(Int(Date().timeIntervalSince(started) * 1000)) ms")
+        for candidate in candidates.prefix(5) {
+            let anchor = candidate.anchor.map { " near “\($0.label)”" } ?? ""
+            log.info(String(format: "  %.2f %@ “%@” at %@%@", candidate.score, candidate.element.role, candidate.element.label,
+                            NSStringFromRect(candidate.element.frame), anchor))
+        }
+        if let best = candidates.first { flashHighlight(best.element.frame) }
+        if CommandLine.arguments.contains("--dump") {
+            for element in elements {
+                log.info("  · \(element.role) “\(element.label)” \(NSStringFromRect(element.frame))")
+            }
+        }
+    }
+
     /// Runs a typed phrase through the same path as speech.
     func simulateTranscript(_ text: String) {
         Task {
             send(.speechStarted)
+            prefetchSnapshot()
             send(.speechEnded)
             speechEndedAt = Date()
             await perform(text)

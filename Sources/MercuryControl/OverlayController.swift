@@ -45,7 +45,10 @@ final class OverlayController {
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
-        let host = NSHostingView(rootView: OverlayView(model: model, showsMascot: showsMascot))
+        let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
+        let host = NSHostingView(rootView: OverlayView(
+            model: model, showsMascot: showsMascot, screenFrame: screen.frame, primaryScreenHeight: primaryHeight
+        ))
         // Keep the panel at screen size whatever the SwiftUI content measures.
         host.sizingOptions = []
         host.frame = CGRect(origin: .zero, size: screen.frame.size)
