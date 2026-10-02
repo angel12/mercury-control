@@ -35,6 +35,8 @@ public enum Command: Equatable, Sendable {
     case quitApp(String)
     case closeWindow
     case minimizeWindow
+    /// AeroSpace: put the focused window and its neighbour in that direction under one container.
+    case joinWith(String)
     /// AeroSpace: move the focused window to the next/previous monitor.
     case moveToMonitor(next: Bool)
     /// AeroSpace: focus a workspace by name ("3", "C").
@@ -90,6 +92,7 @@ public enum CommandParser {
         if let command = parseWorkspace(normalizedWords(transcript)) { return command }
         if let command = parseOtherWindow(normalizedWords(transcript)) { return command }
         if let command = parseQuit(words) { return command }
+        if let command = parseJoin(words) { return command }
         if let command = parseDeictic(normalizedWords(transcript)) { return command }
         if let command = parseAgent(transcript, words: words) { return command }
         if let command = parseTyping(transcript, words: words) { return command }
@@ -270,6 +273,20 @@ public enum CommandParser {
         let leads: Set<[String]> = [[], ["switch"], ["go"], ["show"], ["open"], ["jump"], ["focus"], ["change"]]
         guard leads.contains(before), let name = WorkspaceName.parse(after) else { return nil }
         return .workspace(name)
+    }
+
+    // MARK: - AeroSpace join-with
+
+    /// "join with left", "join with the window on the right", "join the window above", "join down".
+    private static func parseJoin(_ words: [String]) -> Command? {
+        guard words.first == "join", words.count >= 2 else { return nil }
+        let directions: [String: String] = [
+            "left": "left", "right": "right", "up": "up", "down": "down", "above": "up", "below": "down",
+            "top": "up", "bottom": "down",
+        ]
+        let rest = words.dropFirst().filter { !["with", "on", "to", "window", "one", "next"].contains($0) }
+        guard rest.count == 1, let direction = directions[rest[0]] else { return nil }
+        return .joinWith(direction)
     }
 
     // MARK: - Quitting apps

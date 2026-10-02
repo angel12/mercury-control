@@ -107,7 +107,7 @@ struct ActionExecutor {
             }
             key(code, [])
             return "Pressed \(name)"
-        case .switchToApp, .mute, .other, .clickGaze, .focusGazeWindow, .focusWindow, .talkTo, .tell, .startDictation, .stopDictation, .dictate, .workspace, .nextWorkspace, .previousWorkspace, .lastWorkspace, .moveToWorkspace, .otherWindow, .quitApp, .moveToMonitor:
+        case .switchToApp, .mute, .other, .clickGaze, .focusGazeWindow, .focusWindow, .talkTo, .tell, .startDictation, .stopDictation, .dictate, .workspace, .nextWorkspace, .previousWorkspace, .lastWorkspace, .moveToWorkspace, .otherWindow, .quitApp, .moveToMonitor, .joinWith:
             throw Failure.notHandled
         }
     }

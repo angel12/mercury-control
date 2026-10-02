@@ -323,3 +323,20 @@ import Testing
         #expect(IconVocabulary.alternatives(for: ["profile"]).isEmpty)
     }
 }
+
+@Suite struct JoinWithTests {
+    @Test(arguments: [
+        ("Join with left.", Command.joinWith("left")),
+        ("join with the window on the right", .joinWith("right")),
+        ("Join the window above.", .joinWith("up")),
+        ("join down", .joinWith("down")),
+        ("join with the one below", .joinWith("down")),
+    ])
+    func joins(_ input: String, _ expected: Command) {
+        #expect(CommandParser.parse(input) == expected)
+    }
+
+    @Test func notJoins() {
+        #expect(CommandParser.parse("join the meeting") == .other("join the meeting"))
+    }
+}
