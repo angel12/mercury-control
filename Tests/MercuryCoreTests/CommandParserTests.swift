@@ -253,3 +253,25 @@ import Testing
         #expect(WindowCycle.next(after: nil, among: [], focusedWorkspace: "2") == nil)
     }
 }
+
+@Suite struct TypingModeTests {
+    @Test(arguments: [
+        ("Start typing.", Command.startDictation),
+        ("stop typing", .stopDictation),
+        ("Done typing.", .stopDictation),
+        ("Start dictation.", .startDictation), // the old phrases still work
+    ])
+    func toggles(_ input: String, _ expected: Command) {
+        #expect(CommandParser.parse(input) == expected)
+    }
+
+    @Test func oneBreath() {
+        #expect(CommandParser.parse("Start typing. Can you rerun the build? Stop typing.")
+            == .dictate("Can you rerun the build?", thenStop: true))
+        #expect(CommandParser.trailingDictationStop("Looks good to me. Stop typing.") == ("Looks good to me.", true))
+    }
+
+    @Test func typeCommandIsUnchanged() {
+        #expect(CommandParser.parse("Type hello world") == .type("hello world", pressEnter: false))
+    }
+}

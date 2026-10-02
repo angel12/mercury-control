@@ -143,8 +143,10 @@ public enum CommandParser {
         add(.scrollToTop, "scroll to top", "go to top", "back to top", "scroll up to top", "top of page", "go to top of page")
         add(.scrollToBottom, "scroll to bottom", "go to bottom", "scroll down to bottom", "bottom of page", "go to bottom of page")
         add(.mute, "mute", "stop listening", "go to sleep", "be quiet", "pause listening")
-        add(.startDictation, "start dictation", "start dictating", "dictate", "dictation mode", "take dictation", "begin dictation")
-        add(.stopDictation, "stop dictation", "stop dictating", "end dictation", "dictation off", "done dictating")
+        add(.startDictation, "start typing", "begin typing", "typing mode",
+            "start dictation", "start dictating", "dictate", "dictation mode", "take dictation", "begin dictation")
+        add(.stopDictation, "stop typing", "done typing", "end typing", "finish typing",
+            "stop dictation", "stop dictating", "end dictation", "dictation off", "done dictating")
         return table
     }()
 
@@ -274,9 +276,11 @@ public enum CommandParser {
     // MARK: - Dictation in one breath
 
     private static let dictationStarts: [[String]] = [
+        ["start", "typing"], ["begin", "typing"],
         ["start", "dictation"], ["start", "dictating"], ["begin", "dictation"], ["take", "dictation"], ["dictate"],
     ]
     private static let dictationStops: [[String]] = [
+        ["stop", "typing"], ["done", "typing"], ["end", "typing"], ["finish", "typing"],
         ["stop", "dictation"], ["stop", "dictating"], ["end", "dictation"], ["done", "dictating"], ["dictation", "off"],
     ]
 

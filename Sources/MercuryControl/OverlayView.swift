@@ -74,7 +74,7 @@ extension OverlayView {
 
     private var caption: String? {
         if case .loading = model.engineState, !model.status.isMuted { return "Loading speech models…" }
-        if model.dictating && model.status == .listening { return "Dictating — say “stop dictation”" }
+        if model.dictating && model.status == .listening { return "Typing — say “stop typing”" }
         return model.status == .listening ? nil : model.status.title
     }
 }

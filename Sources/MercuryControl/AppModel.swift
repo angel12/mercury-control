@@ -197,7 +197,7 @@ final class AppModel {
             _ = try? await executor.execute(.type(body, pressEnter: false))
             dictatedSinceStart = !thenStop
             log.info("Dictated \(body.count) characters\(thenStop ? "" : "; still dictating")")
-            show(Feedback(heard: text, result: thenStop ? "Typed" : "Typed — still dictating", succeeded: true))
+            show(Feedback(heard: text, result: thenStop ? "Typed" : "Typed — still typing", succeeded: true))
             recordLatency()
             send(.actionFinished)
         case .workspace, .nextWorkspace, .previousWorkspace, .lastWorkspace, .moveToWorkspace:
@@ -208,10 +208,10 @@ final class AppModel {
             dictating = true
             dictatedSinceStart = false
             log.info("Dictation on")
-            show(Feedback(heard: text, result: "Dictating — say “stop dictation” to finish", succeeded: true))
+            show(Feedback(heard: text, result: "Typing — say “stop typing” to finish", succeeded: true))
             send(.actionFinished)
         case .stopDictation:
-            show(Feedback(heard: text, result: "Not dictating", succeeded: false))
+            show(Feedback(heard: text, result: "Not typing", succeeded: false))
             send(.actionFinished)
         case .focusWindow(let name):
             await openAgent(name, heard: text, windowsOnly: true)
@@ -556,7 +556,7 @@ final class AppModel {
         case (.stopDictation, _), (.mute, _):
             dictating = false
             log.info("Dictation off")
-            show(Feedback(heard: text, result: "Dictation off", succeeded: true))
+            show(Feedback(heard: text, result: "Stopped typing", succeeded: true))
             send(.actionFinished)
             if command == .mute { send(.toggleMute) }
             return
@@ -581,7 +581,7 @@ final class AppModel {
                 dictating = false
                 log.info("Dictation off")
             }
-            show(Feedback(heard: text, result: stops ? "Typed — dictation off" : "Typed", succeeded: true))
+            show(Feedback(heard: text, result: stops ? "Typed — stopped typing" : "Typed", succeeded: true))
         }
         recordLatency()
         send(.actionFinished)
