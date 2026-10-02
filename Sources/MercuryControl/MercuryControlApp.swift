@@ -123,6 +123,16 @@ private struct MenuContent: View {
         if let latency = model.lastLatency {
             Text("Last command: \(Int(latency * 1000)) ms after you stopped talking")
         }
+        Picker("Listening", selection: Binding(get: { model.listeningMode }, set: { model.listeningMode = $0 })) {
+            Text("Always On").tag(ListeningMode.alwaysOn)
+            Text("Hold Right Option ⌥").tag(ListeningMode.holdToTalk)
+        }
+        Picker("Microphone", selection: Binding(get: { model.microphoneUID }, set: { model.microphoneUID = $0 })) {
+            Text("System Default").tag(String?.none)
+            ForEach(AudioDevices.inputs(), id: \.uid) { device in
+                Text(device.name).tag(Optional(device.uid))
+            }
+        }
         Button(model.status.isMuted ? "Unmute" : "Mute") { model.send(.toggleMute) }
             .keyboardShortcut("m", modifiers: [.control, .option])
         Divider()

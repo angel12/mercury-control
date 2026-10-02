@@ -1,4 +1,6 @@
 @preconcurrency import AVFoundation
+import AudioToolbox
+import CoreAudio
 import FluidAudio
 
 /// Streams the default microphone as 16 kHz mono Float32 chunks of `VadManager.chunkSize`
@@ -12,6 +14,8 @@ final class MicrophoneCapture {
     private let log = Log("mic")
     private var configObserver: NSObjectProtocol?
     private var restartTask: Task<Void, Never>?
+    /// The chosen input device's UID; nil (or a device that's gone) means the system default.
+    var preferredDeviceUID: String?
 
     init() {
         (chunks, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(64))
@@ -20,12 +24,39 @@ final class MicrophoneCapture {
     func start() throws {
         guard !isRunning else { return }
         let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
+        // Point the engine's input unit at the chosen device before reading its format.
+        // Through AUAudioUnit, not the raw property: that one switches the device but leaves the
+        // node's cached format behind (44.1 kHz tap on a 48 kHz mic → no buffers at all).
+        if let uid = preferredDeviceUID, let device = AudioDevices.device(uid: uid) {
+            do {
+                try input.auAudioUnit.setDeviceID(device)
+            } catch {
+                log.error("Couldn't select microphone \(uid) (\(error)); using the default")
+            }
+        }
+        // The hardware's own rate and channels, in case the node still reports a stale format.
+        let hardware = input.inputFormat(forBus: 0)
+        let format = AVAudioFormat(standardFormatWithSampleRate: hardware.sampleRate, channels: hardware.channelCount)
+            ?? input.outputFormat(forBus: 0)
         input.installTap(onBus: 0, bufferSize: 4096, format: format, block: Self.makeTap(continuation))
         engine.prepare()
         try engine.start()
         isRunning = true
         observeConfigurationChanges()
+        if CommandLine.arguments.contains("--debug-audio") {
+            var current = AudioDeviceID(0)
+            var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+            if let unit = input.audioUnit {
+                AudioUnitGetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0, &current, &size)
+            }
+            let name = AudioDevices.inputs().first { $0.id == current }?.name ?? "id \(current)"
+            log.info("Input device \(name); tap format \(format); hardware \(input.inputFormat(forBus: 0)); running \(engine.isRunning)")
+            let engine = engine
+            Task { @MainActor [log] in
+                try? await Task.sleep(for: .seconds(1.5))
+                log.info("Engine running after 1.5 s: \(engine.isRunning)")
+            }
+        }
     }
 
     func stop() {
@@ -53,6 +84,9 @@ final class MicrophoneCapture {
 
     private func restartAfterConfigurationChange() {
         guard isRunning else { return }
+        // Choosing a device posts a configuration change too, without stopping anything; only
+        // an engine that actually stopped (a device switch like AirPods' 48 → 24 kHz) needs it.
+        guard !engine.isRunning else { return }
         log.info("Audio configuration changed; restarting input")
         stopEngine()
         restartTask?.cancel()

@@ -136,7 +136,48 @@ actor SpeechEngine {
         if let vad { vadState = await vad.makeStreamState() }
     }
 
+    // MARK: - Hold to talk
+
+    /// In hold-to-talk mode the voice detector is bypassed: the key decides when speech
+    /// starts and ends, so pauses mid-sentence and background noise don't matter.
+    private var holdMode = false
+    private var holding = false
+
+    func setHoldMode(_ on: Bool) {
+        holdMode = on
+        holding = false
+        speaking = false
+        utterance = []
+    }
+
+    func beginHold() {
+        guard holdMode else { return }
+        holding = true
+        // Keep the moment just before the press: people start talking as they press.
+        utterance = preRoll.flatMap { $0 }
+    }
+
+    func endHold() async {
+        guard holdMode, holding else { return }
+        holding = false
+        await finishUtterance()
+    }
+
+    func cancelHold() {
+        holding = false
+        utterance = []
+    }
+
     func process(_ chunk: [Float]) async {
+        if holdMode {
+            if holding {
+                utterance.append(contentsOf: chunk)
+                if utterance.count > 30 * VadManager.sampleRate { await endHold() } // held far too long
+            }
+            preRoll.append(chunk)
+            if preRoll.count > preRollChunks { preRoll.removeFirst() }
+            return
+        }
         guard let vad, let state = vadState else { return }
         let result: VadStreamResult
         do {

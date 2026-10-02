@@ -9,7 +9,9 @@ open-source; everything here is inferred from the 59-second demo video.
 
 - **Native Swift** menu-bar app, macOS 15+, Apple Silicon. Distributed outside the App Store
   (the App Store sandbox blocks driving other apps through Accessibility).
-- **Always listening** (voice detection gated), with a global hotkey and menu item to mute.
+- **Always listening** (voice detection gated), with a global hotkey and menu item to mute — or
+  **hold Right Option to talk** (menu → Listening): mic opens only while held, no voice detection,
+  taps and Option-typing cancel. Menu → Microphone picks the input device (by UID).
 - **Eyes later** — gaze tracking is Phase 5; voice must be fully usable on its own.
 - Cua S1 is the only non-Swift piece (a local Python helper process), and it's optional —
   fuzzy matching ships first.

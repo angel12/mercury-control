@@ -38,6 +38,31 @@ final class AppModel {
     private(set) var lastLatency: TimeInterval?
     let permissions = PermissionsModel()
     let s1 = S1Service()
+    private let holdKey = HoldKeyMonitor()
+    /// Hold-to-talk opens the microphone only while the key is held (and until the last words
+    /// are transcribed).
+    private var holdActive = false
+
+    /// Input device UID, or nil for the system default.
+    var microphoneUID: String? = UserDefaults.standard.string(forKey: "microphoneUID") {
+        didSet {
+            UserDefaults.standard.set(microphoneUID, forKey: "microphoneUID")
+            microphone.preferredDeviceUID = microphoneUID
+            log.info("Microphone: \(microphoneUID.flatMap { uid in AudioDevices.inputs().first { $0.uid == uid }?.name } ?? "system default")")
+            // Reopen on the new device if it's open now.
+            if microphone.isRunning {
+                microphone.stop()
+                updateMicrophone()
+            }
+        }
+    }
+
+    var listeningMode: ListeningMode = ListeningMode(rawValue: UserDefaults.standard.string(forKey: "listeningMode") ?? "") ?? .alwaysOn {
+        didSet {
+            UserDefaults.standard.set(listeningMode.rawValue, forKey: "listeningMode")
+            applyListeningMode()
+        }
+    }
     let gaze = GazeTracker()
     /// Where the user was looking when they stopped talking — what "this" refers to.
     private var gazeAtSpeechEnd: GazePoint?
@@ -74,7 +99,49 @@ final class AppModel {
 
     // MARK: - Startup
 
+    private func applyListeningMode() {
+        let hold = listeningMode == .holdToTalk
+        holdActive = false
+        Task { await speech.setHoldMode(hold) }
+        if hold { holdKey.start() } else { holdKey.stop() }
+        updateMicrophone()
+        log.info("Listening mode: \(hold ? "hold Right Option" : "always on")")
+    }
+
+    private func handleHold(_ event: HoldToTalkTracker.Event) {
+        guard listeningMode == .holdToTalk, !status.isMuted, engineState == .ready else { return }
+        switch event {
+        case .began:
+            holdActive = true
+            updateMicrophone() // opens the mic now; Bluetooth headsets take ~0.5 s to switch
+            Task { await speech.beginHold() }
+            send(.speechStarted)
+            prefetchSnapshot()
+        case .ended:
+            Task {
+                // Audio arrives in 256 ms chunks; wait for the one covering the release.
+                try? await Task.sleep(for: .milliseconds(300))
+                await speech.endHold() // emits speechEnded + the transcript, as always-on does
+                holdActive = false
+                updateMicrophone()
+            }
+        case .cancelled:
+            Task {
+                await speech.cancelHold()
+                holdActive = false
+                updateMicrophone()
+            }
+            snapshotTask = nil
+            send(.speechEnded)
+            send(.actionFinished)
+        }
+    }
+
     func start() {
+        microphone.preferredDeviceUID = microphoneUID
+        log.info("Microphones: \(AudioDevices.inputs().map { "\($0.name) [\($0.uid)]" }.joined(separator: ", ")); using \(microphoneUID ?? "system default")")
+        holdKey.onEvent = { [weak self] event in self?.handleHold(event) }
+        applyListeningMode()
         s1.start()
         gaze.start()
         let speech = speech
@@ -110,7 +177,7 @@ final class AppModel {
     /// The mic runs only while unmuted and models are ready, so the orange privacy dot means
     /// Mercury is actually listening.
     private func updateMicrophone() {
-        let shouldRun = !status.isMuted && engineState == .ready
+        let shouldRun = !status.isMuted && engineState == .ready && (listeningMode == .alwaysOn || holdActive)
         if shouldRun && !microphone.isRunning {
             switch AVCaptureDevice.authorizationStatus(for: .audio) {
             case .authorized:
