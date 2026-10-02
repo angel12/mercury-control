@@ -89,7 +89,7 @@ struct ActionExecutor {
             }
             key(code, [])
             return "Pressed \(name)"
-        case .switchToApp, .mute, .other, .clickGaze, .focusGazeWindow, .focusWindow, .talkTo, .tell, .startDictation, .stopDictation:
+        case .switchToApp, .mute, .other, .clickGaze, .focusGazeWindow, .focusWindow, .talkTo, .tell, .startDictation, .stopDictation, .dictate:
             throw Failure.notHandled
         }
     }

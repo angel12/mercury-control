@@ -191,6 +191,15 @@ final class AppModel {
             show(Feedback(heard: text, result: "Muted", succeeded: true))
             send(.actionFinished)
             send(.toggleMute)
+        case .dictate(let body, let thenStop):
+            dictating = !thenStop
+            dictatedSinceStart = false
+            _ = try? await executor.execute(.type(body, pressEnter: false))
+            dictatedSinceStart = !thenStop
+            log.info("Dictated \(body.count) characters\(thenStop ? "" : "; still dictating")")
+            show(Feedback(heard: text, result: thenStop ? "Typed" : "Typed — still dictating", succeeded: true))
+            recordLatency()
+            send(.actionFinished)
         case .startDictation:
             dictating = true
             dictatedSinceStart = false
@@ -480,9 +489,16 @@ final class AppModel {
             show(Feedback(heard: text, result: "Undone", succeeded: true))
         default:
             // Parakeet punctuates and capitalises; just keep utterances apart.
-            _ = try? await executor.execute(.type((dictatedSinceStart ? " " : "") + text, pressEnter: false))
-            dictatedSinceStart = true
-            show(Feedback(heard: text, result: "Typed", succeeded: true))
+            let (body, stops) = CommandParser.trailingDictationStop(text)
+            if !body.isEmpty {
+                _ = try? await executor.execute(.type((dictatedSinceStart ? " " : "") + body, pressEnter: false))
+                dictatedSinceStart = true
+            }
+            if stops {
+                dictating = false
+                log.info("Dictation off")
+            }
+            show(Feedback(heard: text, result: stops ? "Typed — dictation off" : "Typed", succeeded: true))
         }
         recordLatency()
         send(.actionFinished)
@@ -526,7 +542,16 @@ final class AppModel {
         return terms
     }
 
+    /// More words than any element label a person would say: background speech, not a command.
+    private static let maxTargetWords = 14
+
     private func performOnScreen(_ text: String) async {
+        if CommandParser.normalizedWords(text).count > Self.maxTargetWords {
+            log.info("Ignored: too long to be a command (\(CommandParser.normalizedWords(text).count) words)")
+            snapshotTask = nil
+            send(.actionFinished)
+            return
+        }
         guard AXIsProcessTrusted() else {
             show(Feedback(heard: text, result: "Needs Accessibility permission", succeeded: false))
             send(.failed("Needs Accessibility permission"))

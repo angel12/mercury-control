@@ -37,6 +37,9 @@ public enum Command: Equatable, Sendable {
     case tell(String, message: String)
     case startDictation
     case stopDictation
+    /// "Start dictation, <text> [stop dictation]" in one breath: type the text, and stay in
+    /// dictation unless it ended with a stop phrase.
+    case dictate(String, thenStop: Bool)
     /// "Stop listening" and friends.
     case mute
     /// Anything else — handled by on-screen element matching in Phase 3. Carries the transcript.
@@ -64,6 +67,7 @@ public enum CommandParser {
         let phrase = words.joined(separator: " ")
 
         if let command = exactPhrases[phrase] { return command }
+        if let (body, stop) = dictationRequest(transcript) { return .dictate(body, thenStop: stop) }
         if let command = parseDeictic(normalizedWords(transcript)) { return command }
         if let command = parseAgent(transcript, words: words) { return command }
         if let command = parseTyping(transcript, words: words) { return command }
@@ -186,6 +190,43 @@ public enum CommandParser {
         ]
         if focusPhrases.contains(phrase) { return .focusGazeWindow }
         return nil
+    }
+
+    // MARK: - Dictation in one breath
+
+    private static let dictationStarts: [[String]] = [
+        ["start", "dictation"], ["start", "dictating"], ["begin", "dictation"], ["take", "dictation"], ["dictate"],
+    ]
+    private static let dictationStops: [[String]] = [
+        ["stop", "dictation"], ["stop", "dictating"], ["end", "dictation"], ["done", "dictating"], ["dictation", "off"],
+    ]
+
+    /// "Start dictation. Can you check this? Stop dictation." → ("Can you check this?", stop).
+    static func dictationRequest(_ transcript: String) -> (String, Bool)? {
+        var tokens = wordRanges(transcript)
+        while let first = tokens.first, leadingFillers.contains(first.word) { tokens.removeFirst() }
+        guard let start = dictationStarts.first(where: { tokens.map(\.word).starts(with: $0) }), tokens.count > start.count else { return nil }
+        let bodyStart = tokens[start.count - 1].range.upperBound
+        let (body, stops) = trailingDictationStop(String(transcript[bodyStart...]))
+        guard !body.isEmpty else { return nil }
+        return (body, stops)
+    }
+
+    /// Splits a trailing "stop dictation" off dictated text, keeping the text's own punctuation.
+    public static func trailingDictationStop(_ text: String) -> (body: String, stops: Bool) {
+        let tokens = wordRanges(text)
+        var body = text
+        var stops = false
+        for stop in dictationStops where tokens.count >= stop.count && Array(tokens.suffix(stop.count).map(\.word)) == stop {
+            body = String(text[..<tokens[tokens.count - stop.count].range.lowerBound])
+            stops = true
+            break
+        }
+        // Leading: the "." or "," after "Start dictation". Trailing: whitespace and separators
+        // only, so "…has fixed it? Stop dictation." keeps its "?".
+        var trimmed = Substring(body.trimmingCharacters(in: CharacterSet.whitespaces.union(CharacterSet(charactersIn: ",:;"))))
+        while let first = trimmed.first, ".,:;!-—".contains(first) || first.isWhitespace { trimmed = trimmed.dropFirst() }
+        return (String(trimmed), stops)
     }
 
     // MARK: - Agents and windows

@@ -159,3 +159,25 @@ import Testing
         #expect(CommandParser.parse("switch to this window") == .focusGazeWindow)
     }
 }
+
+@Suite struct OneBreathDictationTests {
+    @Test func startTextAndStopInOneUtterance() {
+        #expect(CommandParser.parse("Start dictation. Can you check and see if this issue is still happening or if upstream has fixed it? Stop dictation.")
+            == .dictate("Can you check and see if this issue is still happening or if upstream has fixed it?", thenStop: true))
+    }
+
+    @Test func startAndTextKeepsDictating() {
+        #expect(CommandParser.parse("Start dictation, the build is green.") == .dictate("the build is green.", thenStop: false))
+        #expect(CommandParser.parse("Dictate meeting moved to three.") == .dictate("meeting moved to three.", thenStop: false))
+    }
+
+    @Test func barePhrasesStillToggle() {
+        #expect(CommandParser.parse("Start dictation.") == .startDictation)
+        #expect(CommandParser.parse("Stop dictation.") == .stopDictation)
+    }
+
+    @Test func trailingStopInsideDictation() {
+        #expect(CommandParser.trailingDictationStop("Ship it tonight. Stop dictation.") == ("Ship it tonight.", true))
+        #expect(CommandParser.trailingDictationStop("Ship it tonight.") == ("Ship it tonight.", false))
+    }
+}
