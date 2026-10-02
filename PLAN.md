@@ -80,8 +80,11 @@ Overlay (screen border, gaze dot, mascot) ◄── status
    Agents are found by window title across all apps (AX), then by session entries in agent apps'
    sidebars (Claude, Hermes, Codex, terminals, editors); sub-action buttons ("…, rename session")
    are penalised. "tell" auto-sends only to agent apps; elsewhere (Messages, Teams…) it drafts and
-   waits for "send it". "switch to X" falls back from apps to windows/agents. Limits: sessions
-   must be visible (sidebar open); window listing covers the current Space.
+   waits for "send it". "switch to X" / "go to X" / "open X" fall back from apps to windows/agents.
+   AeroSpace (when installed): windows listed and focused across all workspaces, plus voice
+   workspace control — "switch to workspace 3 / C / charlie", next/previous/last workspace,
+   "move this window to workspace 2 (and follow it)"; unknown names are refused rather than
+   creating a stray workspace. Limit: sessions must be visible (sidebar open).
 7. **Safety and polish** — confirm risky clicks (send, delete, buy, post), "stop" word, recent
    actions log, settings window.
 

@@ -50,7 +50,7 @@ enum WindowDirectory {
         }
     }
 
-    private static func runAerospace(_ arguments: [String]) async -> String? {
+    static func runAerospace(_ arguments: [String]) async -> String? {
         guard let aerospace else { return nil }
         return await withCheckedContinuation { done in
             DispatchQueue.global(qos: .userInteractive).async {

@@ -181,3 +181,33 @@ import Testing
         #expect(CommandParser.trailingDictationStop("Ship it tonight.") == ("Ship it tonight.", false))
     }
 }
+
+@Suite struct WorkspaceCommandTests {
+    @Test(arguments: [
+        ("Switch to workspace one.", Command.workspace("1")),
+        ("go to workspace 3", .workspace("3")),
+        ("Workspace ten.", .workspace("10")),
+        ("switch to workspace A", .workspace("A")),
+        ("Switch to workspace C.", .workspace("C")),
+        ("go to workspace see", .workspace("C")),
+        ("switch to workspace bee", .workspace("B")),
+        ("workspace charlie", .workspace("C")),
+        ("Switch to workspace R.", .workspace("R")),
+        ("switch to workspace double you", .workspace("W")),
+        ("Next workspace.", .nextWorkspace),
+        ("previous workspace", .previousWorkspace),
+        ("Go back to the last workspace.", .lastWorkspace),
+        ("back and forth", .lastWorkspace),
+        ("Move this window to workspace two.", .moveToWorkspace("2", follow: false)),
+        ("send this window to workspace C and follow it", .moveToWorkspace("C", follow: true)),
+    ])
+    func workspaces(_ input: String, _ expected: Command) {
+        #expect(CommandParser.parse(input) == expected)
+    }
+
+    @Test func notWorkspaceCommands() {
+        #expect(CommandParser.parse("Switch to Safari.") == .switchToApp("safari"))
+        #expect(CommandParser.parse("open the workspace settings") == .other("open the workspace settings"))
+        #expect(WorkspaceName.parse(["banana"]) == nil)
+    }
+}

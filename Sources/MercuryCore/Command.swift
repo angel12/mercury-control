@@ -29,6 +29,14 @@ public enum Command: Equatable, Sendable {
     case clickGaze
     /// "Focus this window", "switch here": bring forward the window under the gaze.
     case focusGazeWindow
+    /// AeroSpace: focus a workspace by name ("3", "C").
+    case workspace(String)
+    case nextWorkspace
+    case previousWorkspace
+    /// The workspace you were on before this one.
+    case lastWorkspace
+    /// Move the focused window to a workspace, optionally following it there.
+    case moveToWorkspace(String, follow: Bool)
     /// "Switch to the mercury-control window": a window chosen by its title.
     case focusWindow(String)
     /// "Talk to the frontend agent": open that agent (window or session) and focus its input.
@@ -68,6 +76,7 @@ public enum CommandParser {
 
         if let command = exactPhrases[phrase] { return command }
         if let (body, stop) = dictationRequest(transcript) { return .dictate(body, thenStop: stop) }
+        if let command = parseWorkspace(normalizedWords(transcript)) { return command }
         if let command = parseDeictic(normalizedWords(transcript)) { return command }
         if let command = parseAgent(transcript, words: words) { return command }
         if let command = parseTyping(transcript, words: words) { return command }
@@ -123,6 +132,7 @@ public enum CommandParser {
         add(.previousTab, "previous tab", "prior tab", "switch to previous tab", "go to previous tab", "tab left")
         add(.reload, "reload", "refresh", "reload page", "refresh page")
         add(.undo, "undo", "undo that")
+        add(.lastWorkspace, "back and forth", "go back and forth")
         add(.scrollToTop, "scroll to top", "go to top", "back to top", "scroll up to top", "top of page", "go to top of page")
         add(.scrollToBottom, "scroll to bottom", "go to bottom", "scroll down to bottom", "bottom of page", "go to bottom of page")
         add(.mute, "mute", "stop listening", "go to sleep", "be quiet", "pause listening")
@@ -190,6 +200,45 @@ public enum CommandParser {
         ]
         if focusPhrases.contains(phrase) { return .focusGazeWindow }
         return nil
+    }
+
+    // MARK: - AeroSpace workspaces
+
+    /// Runs on raw words: "workspace a" needs its "a", which the article filter would drop.
+    private static func parseWorkspace(_ raw: [String]) -> Command? {
+        var words = Array(raw.drop { leadingFillers.contains($0) })
+        // Not the general trailing fillers: "you" ends "double you" (W).
+        while let last = words.last, ["please", "now", "thanks"].contains(last) { words.removeLast() }
+        guard let index = words.firstIndex(where: { $0 == "workspace" || $0 == "desktop" }) else { return nil }
+        let before = Array(words[..<index]).filter { !["the", "to", "my"].contains($0) }
+        var after = Array(words[(index + 1)...])
+
+        if after.isEmpty {
+            switch before {
+            case ["next"], ["go", "next"], ["switch", "next"]: return .nextWorkspace
+            case ["previous"], ["go", "previous"], ["switch", "previous"], ["prior"]: return .previousWorkspace
+            case ["last"], ["go", "back"], ["back"], ["go", "last"], ["switch", "last"], ["go", "back", "last"]: return .lastWorkspace
+            default: return nil
+            }
+        }
+
+        // "move this window to workspace 3 (and follow it)" / "send this to workspace C"
+        if let verb = before.first, ["move", "send", "put", "throw"].contains(verb) {
+            var follow = false
+            for tail in [["and", "follow", "it"], ["and", "follow"], ["and", "go", "there"], ["and", "follow", "me"]]
+                where after.count > tail.count && Array(after.suffix(tail.count)) == tail {
+                follow = true
+                after.removeLast(tail.count)
+                break
+            }
+            guard let name = WorkspaceName.parse(after) else { return nil }
+            return .moveToWorkspace(name, follow: follow)
+        }
+
+        // "switch to workspace 3", "go to workspace C", "workspace two", "show workspace B"
+        let leads: Set<[String]> = [[], ["switch"], ["go"], ["show"], ["open"], ["jump"], ["focus"], ["change"]]
+        guard leads.contains(before), let name = WorkspaceName.parse(after) else { return nil }
+        return .workspace(name)
     }
 
     // MARK: - Dictation in one breath

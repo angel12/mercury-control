@@ -200,6 +200,8 @@ final class AppModel {
             show(Feedback(heard: text, result: thenStop ? "Typed" : "Typed — still dictating", succeeded: true))
             recordLatency()
             send(.actionFinished)
+        case .workspace, .nextWorkspace, .previousWorkspace, .lastWorkspace, .moveToWorkspace:
+            await performWorkspace(command, heard: text)
         case .startDictation:
             dictating = true
             dictatedSinceStart = false
@@ -264,6 +266,57 @@ final class AppModel {
                 show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
                 send(.failed(error.localizedDescription))
             }
+        }
+    }
+
+    // MARK: - AeroSpace workspaces
+
+    private func performWorkspace(_ command: Command, heard text: String) async {
+        guard WindowDirectory.aerospace != nil else {
+            show(Feedback(heard: text, result: "Workspaces need AeroSpace", succeeded: false))
+            send(.actionFinished)
+            return
+        }
+        let arguments: [String]
+        let description: String
+        switch command {
+        case .workspace(let name), .moveToWorkspace(let name, _):
+            // Workspaces are AeroSpace config; a misheard name shouldn't create a stray one.
+            let existing = await WindowDirectory.runAerospace(["list-workspaces", "--all"])?
+                .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces).uppercased() } ?? []
+            guard existing.isEmpty || existing.contains(name.uppercased()) else {
+                log.info("No workspace “\(name)” (have \(existing.joined(separator: " ")))")
+                show(Feedback(heard: text, result: "No workspace \(name)", succeeded: false))
+                send(.actionFinished)
+                return
+            }
+            if case .moveToWorkspace(_, let follow) = command {
+                arguments = ["move-node-to-workspace"] + (follow ? ["--focus-follows-window"] : []) + ["--", name]
+                description = follow ? "Moved window to workspace \(name) and followed" : "Moved window to workspace \(name)"
+            } else {
+                arguments = ["workspace", "--", name]
+                description = "Workspace \(name)"
+            }
+        case .nextWorkspace:
+            arguments = ["workspace", "--wrap-around", "next"]
+            description = "Next workspace"
+        case .previousWorkspace:
+            arguments = ["workspace", "--wrap-around", "prev"]
+            description = "Previous workspace"
+        default: // .lastWorkspace
+            arguments = ["workspace-back-and-forth"]
+            description = "Back to the last workspace"
+        }
+        send(.actionStarted)
+        if await WindowDirectory.runAerospace(arguments) != nil {
+            log.info("AeroSpace: \(arguments.joined(separator: " "))")
+            recordLatency()
+            show(Feedback(heard: text, result: description, succeeded: true))
+            send(.actionFinished)
+        } else {
+            log.error("AeroSpace command failed: \(arguments.joined(separator: " "))")
+            show(Feedback(heard: text, result: "AeroSpace didn't do that", succeeded: false))
+            send(.failed("AeroSpace command failed"))
         }
     }
 
