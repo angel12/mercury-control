@@ -340,3 +340,23 @@ import Testing
         #expect(CommandParser.parse("join the meeting") == .other("join the meeting"))
     }
 }
+
+@Suite struct MoveWindowTests {
+    @Test(arguments: [
+        ("Move window left.", Command.moveWindow("left")),
+        ("move this window right", .moveWindow("right")),
+        ("Move left.", .moveWindow("left")),
+        ("move window out to the right", .moveWindow("right")),
+        ("Unjoin right.", .moveWindow("right")),
+        ("separate the window up", .moveWindow("up")),
+    ])
+    func moves(_ input: String, _ expected: Command) {
+        #expect(CommandParser.parse(input) == expected)
+    }
+
+    @Test func otherMovesUnchanged() {
+        #expect(CommandParser.parse("Move window to the next screen.") == .moveToMonitor(next: true))
+        #expect(CommandParser.parse("Move this window to workspace two.") == .moveToWorkspace("2", follow: false))
+        #expect(CommandParser.parse("scroll left") == .scroll(.left, .normal))
+    }
+}

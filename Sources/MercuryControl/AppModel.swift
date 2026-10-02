@@ -206,7 +206,7 @@ final class AppModel {
             await focusOtherWindow(app: app, heard: text)
         case .quitApp(let name):
             await quitApp(name, heard: text)
-        case .moveToMonitor, .joinWith:
+        case .moveToMonitor, .joinWith, .moveWindow:
             await performWorkspace(command, heard: text)
         case .startDictation:
             dictating = true
@@ -384,6 +384,9 @@ final class AppModel {
                 arguments = ["workspace", "--", name]
                 description = "Workspace \(name)"
             }
+        case .moveWindow(let direction):
+            arguments = ["move", direction]
+            description = "Moved window \(direction)"
         case .joinWith(let direction):
             arguments = ["join-with", direction]
             description = "Joined with the window \(["left": "on the left", "right": "on the right", "up": "above", "down": "below"][direction] ?? direction)"
@@ -405,7 +408,11 @@ final class AppModel {
             send(.actionFinished)
         } else {
             log.error("AeroSpace command failed: \(arguments.joined(separator: " "))")
-            let reason = if case .joinWith = command { "No window to join with that way" } else { "AeroSpace didn't do that" }
+            let reason = switch command {
+            case .joinWith: "No window to join with that way"
+            case .moveWindow: "Can't move the window that way"
+            default: "AeroSpace didn't do that"
+            }
             show(Feedback(heard: text, result: reason, succeeded: false))
             send(.failed("AeroSpace command failed"))
         }

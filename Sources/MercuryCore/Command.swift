@@ -37,6 +37,9 @@ public enum Command: Equatable, Sendable {
     case minimizeWindow
     /// AeroSpace: put the focused window and its neighbour in that direction under one container.
     case joinWith(String)
+    /// AeroSpace: move the focused window in a direction — out of its container at the edge,
+    /// which is how a joined window is separated again.
+    case moveWindow(String)
     /// AeroSpace: move the focused window to the next/previous monitor.
     case moveToMonitor(next: Bool)
     /// AeroSpace: focus a workspace by name ("3", "C").
@@ -93,6 +96,7 @@ public enum CommandParser {
         if let command = parseOtherWindow(normalizedWords(transcript)) { return command }
         if let command = parseQuit(words) { return command }
         if let command = parseJoin(words) { return command }
+        if let command = parseMoveWindow(words) { return command }
         if let command = parseDeictic(normalizedWords(transcript)) { return command }
         if let command = parseAgent(transcript, words: words) { return command }
         if let command = parseTyping(transcript, words: words) { return command }
@@ -287,6 +291,18 @@ public enum CommandParser {
         let rest = words.dropFirst().filter { !["with", "on", "to", "window", "one", "next"].contains($0) }
         guard rest.count == 1, let direction = directions[rest[0]] else { return nil }
         return .joinWith(direction)
+    }
+
+    /// "move window left", "move this window right", "move left", "unjoin right", "separate up".
+    /// Only a bare direction: "move window to the next screen" and "scroll left" are elsewhere.
+    private static func parseMoveWindow(_ words: [String]) -> Command? {
+        guard let verb = words.first, ["move", "unjoin", "separate", "detach"].contains(verb), words.count >= 2 else { return nil }
+        let directions: [String: String] = [
+            "left": "left", "right": "right", "up": "up", "down": "down", "above": "up", "below": "down",
+        ]
+        let rest = words.dropFirst().filter { !["window", "it", "out", "to", "the", "over"].contains($0) }
+        guard rest.count == 1, let direction = directions[rest[0]] else { return nil }
+        return .moveWindow(direction)
     }
 
     // MARK: - Quitting apps
