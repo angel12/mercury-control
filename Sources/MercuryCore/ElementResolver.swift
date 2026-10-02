@@ -41,6 +41,44 @@ public struct Resolution: Equatable, Sendable {
     public let anchor: ScreenElement?
 }
 
+/// What people call icons vs what apps label them.
+public enum IconVocabulary {
+    static let synonyms: [String: [String]] = [
+        "download": ["update", "install", "get"], "downloads": ["downloads", "updates"],
+        "gear": ["settings", "preferences"], "cog": ["settings", "preferences"],
+        "bell": ["notifications", "notification"], "question": ["help"],
+        "plus": ["new", "add", "create", "compose"], "pencil": ["edit", "compose"],
+        "trash": ["delete", "remove"], "bin": ["delete", "remove"], "garbage": ["delete", "remove"],
+        "magnifying": ["search"], "magnifier": ["search"], "house": ["home"],
+        "people": ["members", "member list"], "person": ["profile", "account"],
+        "dots": ["more", "options", "actions"], "ellipsis": ["more", "options"],
+        "hamburger": ["menu"], "heart": ["like", "favorite"], "star": ["favorite", "bookmark"],
+        "x": ["close", "dismiss"], "cross": ["close", "dismiss"], "speaker": ["volume", "mute"],
+        "microphone": ["mute", "microphone"], "mic": ["mute", "microphone"], "camera": ["video", "camera"],
+        "tray": ["inbox"], "envelope": ["mail", "inbox", "messages"], "paperclip": ["attach", "attachment"],
+        "share": ["share", "export"], "refresh": ["reload", "refresh"],
+    ]
+
+    /// Each spoken icon word replaced by each label word it stands for ("question mark" → "help").
+    static func alternatives(for words: [String]) -> [[String]] {
+        var results: [[String]] = []
+        for (i, word) in words.enumerated() {
+            guard let options = synonyms[word] else { continue }
+            var rest = words
+            // "question mark", "three dots", "magnifying glass": drop the word that completes the icon.
+            if i + 1 < rest.count, ["mark", "glass", "sign", "icon", "symbol", "arrow"].contains(rest[i + 1]) { rest.remove(at: i + 1) }
+            if i > 0, ["three", "3"].contains(rest[i - 1]) { rest.remove(at: i - 1) }
+            let index = rest.firstIndex(of: word) ?? i
+            for option in options {
+                var alternative = rest
+                alternative.replaceSubrange(index...index, with: option.split(separator: " ").map(String.init))
+                results.append(alternative.filter { !["arrow", "icon", "symbol", "sign"].contains($0) })
+            }
+        }
+        return results.filter { !$0.isEmpty }
+    }
+}
+
 /// "On the bottom left", "at the top", "in the right corner": a part of the window.
 public struct Region: Equatable, Sendable {
     public enum Band: Equatable, Sendable { case low, middle, high }
@@ -135,6 +173,9 @@ public enum ElementResolver {
         }
         let fullText = full.joined(separator: " ")
         let targetText = target.joined(separator: " ")
+        // "the download button" for a button labelled "Update Ready!": the words people use for an
+        // icon, tried in place of the spoken word at a small discount.
+        let iconQueries = IconVocabulary.alternatives(for: target).map { $0.joined(separator: " ") }
 
         let labelled = elements.map { (element: $0, words: words($0.label)) }.filter { !$0.words.isEmpty }
         var best: [Int: Resolution] = [:]
@@ -155,6 +196,7 @@ public enum ElementResolver {
                 continue
             }
             var score = FuzzyMatcher.score(targetText, label)
+            for query in iconQueries { score = max(score, FuzzyMatcher.score(query, label) * 0.9) }
             if target.count != full.count {
                 // "Follow Vision IA" might also be a single button labelled "Follow @VisionIA".
                 score = max(score, FuzzyMatcher.score(fullText, label) * 0.97)

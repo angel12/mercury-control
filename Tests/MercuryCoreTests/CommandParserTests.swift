@@ -1,3 +1,4 @@
+import CoreGraphics
 import Testing
 @testable import MercuryCore
 
@@ -273,5 +274,52 @@ import Testing
 
     @Test func typeCommandIsUnchanged() {
         #expect(CommandParser.parse("Type hello world") == .type("hello world", pressEnter: false))
+    }
+}
+
+@Suite struct SessionFourCommandTests {
+    @Test(arguments: [
+        ("Close Discord.", Command.quitApp("discord")),
+        ("quit Safari", .quitApp("safari")),
+        ("Close this window.", .closeWindow),
+        ("Close this tab.", .closeTab),
+        ("Minimize this window.", .minimizeWindow),
+        ("Move window to the next screen in aerospace.", .moveToMonitor(next: true)),
+        ("move this window to the previous monitor", .moveToMonitor(next: false)),
+        ("Move this window to the next workspace.", .moveToWorkspace("next", follow: false)),
+        ("move window to previous workspace and follow it", .moveToWorkspace("prev", follow: true)),
+        ("Move this window to workspace two.", .moveToWorkspace("2", follow: false)),
+        ("Next workspace.", .nextWorkspace),
+    ])
+    func commands(_ input: String, _ expected: Command) {
+        #expect(CommandParser.parse(input) == expected)
+    }
+}
+
+@Suite struct IconVocabularyTests {
+    private let discordTopRight = [
+        ScreenElement(id: 1, role: "AXButton", label: "Inbox", frame: CGRect(x: 3732, y: 45, width: 24, height: 24)),
+        ScreenElement(id: 2, role: "AXButton", label: "Help", frame: CGRect(x: 3768, y: 45, width: 24, height: 24)),
+        ScreenElement(id: 3, role: "AXButton", label: "Update Ready!", frame: CGRect(x: 3804, y: 45, width: 24, height: 24)),
+        ScreenElement(id: 4, role: "AXButton", label: "Notification Settings", frame: CGRect(x: 3464, y: 82, width: 32, height: 32)),
+    ]
+    private let window = CGRect(x: 2055, y: 30, width: 1790, height: 1185)
+
+    @Test func downloadButtonIsTheUpdateButton() {
+        #expect(ElementResolver.resolve("Click on the download button on the top right.", in: discordTopRight, window: window).first?.element.id == 3)
+    }
+
+    @Test func questionMarkIsHelp() {
+        #expect(ElementResolver.resolve("click the question mark", in: discordTopRight).first?.element.id == 2)
+    }
+
+    @Test func bellIsNotifications() {
+        #expect(ElementResolver.resolve("click the bell", in: discordTopRight).first?.element.id == 4)
+    }
+
+    @Test func alternatives() {
+        #expect(IconVocabulary.alternatives(for: ["three", "dots"]).contains(["more"]))
+        #expect(IconVocabulary.alternatives(for: ["question", "mark"]) == [["help"]])
+        #expect(IconVocabulary.alternatives(for: ["profile"]).isEmpty)
     }
 }

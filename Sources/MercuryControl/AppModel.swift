@@ -204,6 +204,10 @@ final class AppModel {
             await performWorkspace(command, heard: text)
         case .otherWindow(let app):
             await focusOtherWindow(app: app, heard: text)
+        case .quitApp(let name):
+            await quitApp(name, heard: text)
+        case .moveToMonitor:
+            await performWorkspace(command, heard: text)
         case .startDictation:
             dictating = true
             dictatedSinceStart = false
@@ -271,6 +275,34 @@ final class AppModel {
         }
     }
 
+    // MARK: - Quitting apps
+
+    /// "Quit Discord" / "close Discord". Apps still get to ask about unsaved work (this is the
+    /// normal ⌘Q quit, not a force quit). Not a running app → maybe an on-screen "close" control.
+    private func quitApp(_ name: String, heard text: String) async {
+        let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
+        guard let match = FuzzyMatcher.bestMatch(for: name, in: running, label: { $0.localizedName ?? "" }, threshold: 0.85)
+                ?? FuzzyMatcher.bestMatch(for: name, in: running, label: { $0.localizedName ?? "" }, threshold: 0.75, scoring: FuzzyMatcher.phoneticScore)
+        else {
+            await performOnScreen(text)
+            return
+        }
+        let app = match.item
+        let appName = app.localizedName ?? name
+        send(.actionStarted)
+        if app.processIdentifier == ProcessInfo.processInfo.processIdentifier {
+            show(Feedback(heard: text, result: "Quitting Mercury Control", succeeded: true))
+            try? await Task.sleep(for: .milliseconds(600))
+            NSApp.terminate(nil)
+            return
+        }
+        let asked = app.terminate()
+        log.info("Quit \(appName): \(asked ? "requested" : "refused")")
+        recordLatency()
+        show(Feedback(heard: text, result: asked ? "Quit \(appName)" : "\(appName) didn't quit", succeeded: asked))
+        send(.actionFinished)
+    }
+
     // MARK: - Other / next window
 
     /// "Another Safari", "next window": the next matching window on this workspace (cycling),
@@ -323,6 +355,18 @@ final class AppModel {
         let arguments: [String]
         let description: String
         switch command {
+        case .moveToWorkspace(let direction, let follow) where direction == "next" || direction == "prev":
+            arguments = ["move-node-to-workspace", "--wrap-around"] + (follow ? ["--focus-follows-window"] : []) + [direction]
+            description = "Moved window to the \(direction == "next" ? "next" : "previous") workspace"
+        case .moveToMonitor(let next):
+            let monitors = await WindowDirectory.runAerospace(["list-monitors"])?.split(separator: "\n").count ?? 0
+            guard monitors > 1 else {
+                show(Feedback(heard: text, result: "Only one display is connected", succeeded: false))
+                send(.actionFinished)
+                return
+            }
+            arguments = ["move-node-to-monitor", "--wrap-around", next ? "next" : "prev"]
+            description = "Moved window to the \(next ? "next" : "previous") display"
         case .workspace(let name), .moveToWorkspace(let name, _):
             // Workspaces are AeroSpace config; a misheard name shouldn't create a stray one.
             let existing = await WindowDirectory.runAerospace(["list-workspaces", "--all"])?

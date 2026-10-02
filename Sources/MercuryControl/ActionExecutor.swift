@@ -68,6 +68,21 @@ struct ActionExecutor {
         case .nextAppWindow:
             key(kVK_ANSI_Grave, .maskCommand)
             return "Next window"
+        case .closeWindow:
+            // The window's own close button (in a browser ⌘W would only close a tab).
+            if let window = Self.focusedWindow(), let button: AXUIElement = Accessibility.attribute(window, kAXCloseButtonAttribute),
+               AXUIElementPerformAction(button, kAXPressAction as CFString) == .success {
+                return "Closed window"
+            }
+            key(kVK_ANSI_W, .maskCommand)
+            return "Closed window"
+        case .minimizeWindow:
+            if let window = Self.focusedWindow(),
+               AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success {
+                return "Minimised window"
+            }
+            key(kVK_ANSI_M, .maskCommand)
+            return "Minimised window"
         case .selectTab(let position):
             return try await selectTab(at: position)
         case .switchToTab(let name):
@@ -92,7 +107,7 @@ struct ActionExecutor {
             }
             key(code, [])
             return "Pressed \(name)"
-        case .switchToApp, .mute, .other, .clickGaze, .focusGazeWindow, .focusWindow, .talkTo, .tell, .startDictation, .stopDictation, .dictate, .workspace, .nextWorkspace, .previousWorkspace, .lastWorkspace, .moveToWorkspace, .otherWindow:
+        case .switchToApp, .mute, .other, .clickGaze, .focusGazeWindow, .focusWindow, .talkTo, .tell, .startDictation, .stopDictation, .dictate, .workspace, .nextWorkspace, .previousWorkspace, .lastWorkspace, .moveToWorkspace, .otherWindow, .quitApp, .moveToMonitor:
             throw Failure.notHandled
         }
     }
@@ -252,6 +267,11 @@ struct ActionExecutor {
                 done.resume()
             }
         }
+    }
+
+    private static func focusedWindow() -> AXUIElement? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        return Accessibility.attribute(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute)
     }
 
     // MARK: - Windows under the gaze

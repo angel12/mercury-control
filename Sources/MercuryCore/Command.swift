@@ -31,6 +31,12 @@ public enum Command: Equatable, Sendable {
     case clickGaze
     /// "Focus this window", "switch here": bring forward the window under the gaze.
     case focusGazeWindow
+    /// "Quit Discord" / "close Discord": quit that app, if it's running (else an on-screen "close").
+    case quitApp(String)
+    case closeWindow
+    case minimizeWindow
+    /// AeroSpace: move the focused window to the next/previous monitor.
+    case moveToMonitor(next: Bool)
     /// AeroSpace: focus a workspace by name ("3", "C").
     case workspace(String)
     case nextWorkspace
@@ -83,6 +89,7 @@ public enum CommandParser {
         if let (body, stop) = dictationRequest(transcript) { return .dictate(body, thenStop: stop) }
         if let command = parseWorkspace(normalizedWords(transcript)) { return command }
         if let command = parseOtherWindow(normalizedWords(transcript)) { return command }
+        if let command = parseQuit(words) { return command }
         if let command = parseDeictic(normalizedWords(transcript)) { return command }
         if let command = parseAgent(transcript, words: words) { return command }
         if let command = parseTyping(transcript, words: words) { return command }
@@ -140,6 +147,8 @@ public enum CommandParser {
         add(.reload, "reload", "refresh", "reload page", "refresh page")
         add(.undo, "undo", "undo that")
         add(.lastWorkspace, "back and forth", "go back and forth")
+        add(.closeWindow, "close window", "close this window", "close that window")
+        add(.minimizeWindow, "minimize window", "minimize", "minimise window", "minimise", "minimize this window", "minimise this window")
         add(.scrollToTop, "scroll to top", "go to top", "back to top", "scroll up to top", "top of page", "go to top of page")
         add(.scrollToBottom, "scroll to bottom", "go to bottom", "scroll down to bottom", "bottom of page", "go to bottom of page")
         add(.mute, "mute", "stop listening", "go to sleep", "be quiet", "pause listening")
@@ -218,9 +227,35 @@ public enum CommandParser {
         var words = Array(raw.drop { leadingFillers.contains($0) })
         // Not the general trailing fillers: "you" ends "double you" (W).
         while let last = words.last, ["please", "now", "thanks"].contains(last) { words.removeLast() }
+        for tail in [["in", "aerospace"], ["using", "aerospace"], ["with", "aerospace"], ["on", "aerospace"]]
+            where words.count > tail.count && Array(words.suffix(tail.count)) == tail { words.removeLast(tail.count) }
+        // "move (this) window to the next screen/monitor/display"
+        if let verb = words.first, ["move", "send", "put", "throw"].contains(verb),
+           let last = words.last, ["screen", "monitor", "display"].contains(last), words.count >= 3 {
+            let direction = words[words.count - 2]
+            if ["next", "other", "second"].contains(direction) { return .moveToMonitor(next: true) }
+            if ["previous", "prior", "first", "last"].contains(direction) { return .moveToMonitor(next: false) }
+        }
         guard let index = words.firstIndex(where: { $0 == "workspace" || $0 == "desktop" }) else { return nil }
         let before = Array(words[..<index]).filter { !["the", "to", "my"].contains($0) }
         var after = Array(words[(index + 1)...])
+
+        // "move this window to workspace 3 (and follow it)" / "send this to workspace C"
+        if let verb = before.first, ["move", "send", "put", "throw"].contains(verb) {
+            var follow = false
+            for tail in [["and", "follow", "it"], ["and", "follow"], ["and", "go", "there"], ["and", "follow", "me"]]
+                where after.count >= tail.count && Array(after.suffix(tail.count)) == tail {
+                follow = true
+                after.removeLast(tail.count)
+                break
+            }
+            // "… to the next/previous workspace": AeroSpace's own next/prev.
+            if after.isEmpty, let direction = before.last, ["next", "previous", "prior"].contains(direction) {
+                return .moveToWorkspace(direction == "next" ? "next" : "prev", follow: follow)
+            }
+            guard let name = WorkspaceName.parse(after) else { return nil }
+            return .moveToWorkspace(name, follow: follow)
+        }
 
         if after.isEmpty {
             switch before {
@@ -231,23 +266,21 @@ public enum CommandParser {
             }
         }
 
-        // "move this window to workspace 3 (and follow it)" / "send this to workspace C"
-        if let verb = before.first, ["move", "send", "put", "throw"].contains(verb) {
-            var follow = false
-            for tail in [["and", "follow", "it"], ["and", "follow"], ["and", "go", "there"], ["and", "follow", "me"]]
-                where after.count > tail.count && Array(after.suffix(tail.count)) == tail {
-                follow = true
-                after.removeLast(tail.count)
-                break
-            }
-            guard let name = WorkspaceName.parse(after) else { return nil }
-            return .moveToWorkspace(name, follow: follow)
-        }
-
         // "switch to workspace 3", "go to workspace C", "workspace two", "show workspace B"
         let leads: Set<[String]> = [[], ["switch"], ["go"], ["show"], ["open"], ["jump"], ["focus"], ["change"]]
         guard leads.contains(before), let name = WorkspaceName.parse(after) else { return nil }
         return .workspace(name)
+    }
+
+    // MARK: - Quitting apps
+
+    private static func parseQuit(_ words: [String]) -> Command? {
+        guard let verb = words.first, ["quit", "close", "exit"].contains(verb), words.count >= 2 else { return nil }
+        var target = Array(words.dropFirst())
+        while let last = target.last, ["app", "application"].contains(last), target.count > 1 { target.removeLast() }
+        // "close tab" / "close window" / "close this tab" are their own commands.
+        if ["tab", "window", "this", "that", "it"].contains(target.last) { return nil }
+        return .quitApp(target.joined(separator: " "))
     }
 
     // MARK: - Other / next window
