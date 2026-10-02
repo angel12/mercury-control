@@ -202,6 +202,8 @@ final class AppModel {
             send(.actionFinished)
         case .workspace, .nextWorkspace, .previousWorkspace, .lastWorkspace, .moveToWorkspace:
             await performWorkspace(command, heard: text)
+        case .otherWindow(let app):
+            await focusOtherWindow(app: app, heard: text)
         case .startDictation:
             dictating = true
             dictatedSinceStart = false
@@ -266,6 +268,47 @@ final class AppModel {
                 show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
                 send(.failed(error.localizedDescription))
             }
+        }
+    }
+
+    // MARK: - Other / next window
+
+    /// "Another Safari", "next window": the next matching window on this workspace (cycling),
+    /// then other workspaces. Without AeroSpace, macOS's own ⌘` does the app's next window.
+    private func focusOtherWindow(app: String?, heard text: String) async {
+        send(.actionStarted)
+        guard WindowDirectory.aerospace != nil else {
+            if let app, let result = try? await executor.execute(.switchToApp(app)) { log.info(result) }
+            _ = try? await executor.execute(.nextAppWindow)
+            recordLatency()
+            show(Feedback(heard: text, result: "Next window", succeeded: true))
+            send(.actionFinished)
+            return
+        }
+        let windows = await WindowDirectory.all()
+        let matching = app.map { name in
+            windows.filter { FuzzyMatcher.score(name, $0.app) >= 0.8 || FuzzyMatcher.phoneticScore(name, $0.app) >= 0.75 }
+        } ?? windows
+        let focusedID = await WindowDirectory.focusedWindowID()
+        let workspace = await WindowDirectory.focusedWorkspace()
+        let candidates = matching.compactMap { w in w.aerospaceID.map { WindowCycle.Candidate(id: $0, workspace: w.workspace) } }
+        guard let nextID = WindowCycle.next(after: focusedID, among: candidates, focusedWorkspace: workspace),
+              let window = matching.first(where: { $0.aerospaceID == nextID })
+        else {
+            show(Feedback(heard: text, result: app.map { "No other \($0) window" } ?? "No other window", succeeded: false))
+            send(.actionFinished)
+            return
+        }
+        do {
+            try await WindowDirectory.focus(window)
+            let place = window.workspace == workspace ? "" : " on workspace \(window.workspace ?? "?")"
+            log.info("Other window: \(window.app) “\(window.title)”\(place)")
+            recordLatency()
+            show(Feedback(heard: text, result: "\(window.app): \(window.title)\(place)", succeeded: true))
+            send(.actionFinished)
+        } catch {
+            show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
+            send(.failed(error.localizedDescription))
         }
     }
 
@@ -357,19 +400,6 @@ final class AppModel {
     /// in agent apps' sidebars. The best match wins; a near-exact window title wins outright.
     private func locateAgent(_ name: String, windowsOnly: Bool) async -> AgentTarget? {
         let windows = await WindowDirectory.all()
-        // "the other Safari window": the app's window that isn't the one in front.
-        let nameWords = CommandParser.normalizedWords(name)
-        if nameWords.first == "other", nameWords.count > 1 {
-            let appName = nameWords.dropFirst().joined(separator: " ")
-            let front = NSWorkspace.shared.frontmostApplication?.processIdentifier
-            let candidates = windows.filter { FuzzyMatcher.score(appName, $0.app) >= 0.8 }
-            let focusedID = await WindowDirectory.focusedWindowID()
-            let others = candidates.filter { w in
-                if let focusedID, let id = w.aerospaceID { return id != focusedID }
-                return w.pid != front || candidates.count > 1 && w.frame != candidates.first?.frame
-            }
-            if let pick = others.first ?? candidates.first { return .window(pick, score: 1) }
-        }
         let bestWindow = windows
             .map { w in (w, max(FuzzyMatcher.score(name, w.title), FuzzyMatcher.score(name, w.app) * 0.9)) }
             .max { $0.1 < $1.1 }

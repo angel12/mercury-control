@@ -15,6 +15,7 @@ enum WindowDirectory {
         let element: AXUIElement?
         /// Set when the window came from AeroSpace, which can focus it on any workspace.
         var aerospaceID: Int?
+        var workspace: String?
 
         /// What a spoken name is matched against: "Claude Code — mercury-control" etc.
         var label: String { title.isEmpty ? app : "\(title) \(app)" }
@@ -31,22 +32,28 @@ enum WindowDirectory {
         return await axWindows()
     }
 
+    static func focusedWorkspace() async -> String? {
+        guard aerospace != nil, let output = await runAerospace(["list-workspaces", "--focused"]) else { return nil }
+        let name = output.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+
     static func focusedWindowID() async -> Int? {
         guard aerospace != nil, let output = await runAerospace(["list-windows", "--focused", "--format", "%{window-id}"]) else { return nil }
         return Int(output.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     private static func aerospaceWindows() async -> [Window]? {
-        guard let output = await runAerospace(["list-windows", "--all", "--format", "%{window-id}\t%{app-name}\t%{app-pid}\t%{window-title}"])
+        guard let output = await runAerospace(["list-windows", "--all", "--format", "%{window-id}\t%{app-name}\t%{app-pid}\t%{workspace}\t%{window-title}"])
         else { return nil }
         let urls = await MainActor.run {
             Dictionary(NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0.bundleURL) }, uniquingKeysWith: { a, _ in a })
         }
         return output.split(separator: "\n").compactMap { line in
-            let parts = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
-            guard parts.count == 4, let id = Int(parts[0]), let pid = pid_t(parts[2]) else { return nil }
-            return Window(app: parts[1], pid: pid, bundleURL: urls[pid] ?? nil, title: parts[3], frame: .zero,
-                          minimized: false, element: nil, aerospaceID: id)
+            let parts = line.split(separator: "\t", maxSplits: 4, omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 5, let id = Int(parts[0]), let pid = pid_t(parts[2]) else { return nil }
+            return Window(app: parts[1], pid: pid, bundleURL: urls[pid] ?? nil, title: parts[4], frame: .zero,
+                          minimized: false, element: nil, aerospaceID: id, workspace: parts[3])
         }
     }
 
@@ -102,7 +109,7 @@ enum WindowDirectory {
                 AXValueGetValue(s, .cgSize, &frame.size)
             }
             guard frame.width > 80, frame.height > 60 || minimized else { return nil } // skip palettes, tooltips
-            return Window(app: app, pid: pid, bundleURL: bundleURL, title: title, frame: frame, minimized: minimized, element: element, aerospaceID: nil)
+            return Window(app: app, pid: pid, bundleURL: bundleURL, title: title, frame: frame, minimized: minimized, element: element, aerospaceID: nil, workspace: nil)
         }
     }
 

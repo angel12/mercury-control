@@ -23,6 +23,8 @@ public enum Command: Equatable, Sendable {
     case pressKey(Key)
     /// ⌘Z.
     case undo
+    /// ⌘`: the front app's next window.
+    case nextAppWindow
     /// Bring an app to the front (launching it if needed). The name is as spoken, e.g. "terminal".
     case switchToApp(String)
     /// "Click this / that / here": the element under the user's gaze.
@@ -37,6 +39,9 @@ public enum Command: Equatable, Sendable {
     case lastWorkspace
     /// Move the focused window to a workspace, optionally following it there.
     case moveToWorkspace(String, follow: Bool)
+    /// "Another Safari", "the other Safari window", "next window": the next window (of that app, or
+    /// any) on the current workspace.
+    case otherWindow(app: String?)
     /// "Switch to the mercury-control window": a window chosen by its title.
     case focusWindow(String)
     /// "Talk to the frontend agent": open that agent (window or session) and focus its input.
@@ -77,6 +82,7 @@ public enum CommandParser {
         if let command = exactPhrases[phrase] { return command }
         if let (body, stop) = dictationRequest(transcript) { return .dictate(body, thenStop: stop) }
         if let command = parseWorkspace(normalizedWords(transcript)) { return command }
+        if let command = parseOtherWindow(normalizedWords(transcript)) { return command }
         if let command = parseDeictic(normalizedWords(transcript)) { return command }
         if let command = parseAgent(transcript, words: words) { return command }
         if let command = parseTyping(transcript, words: words) { return command }
@@ -126,6 +132,7 @@ public enum CommandParser {
         }
         add(.goBack, "back", "go back", "go back page", "previous page", "back page")
         add(.goForward, "forward", "go forward", "next page")
+        add(.otherWindow(app: nil), "switch windows", "switch window", "next window", "other window", "cycle windows")
         add(.closeTab, "close tab", "close tab page", "kill tab")
         add(.newTab, "new tab", "open new tab", "open tab")
         add(.nextTab, "next tab", "switch to next tab", "go to next tab", "tab right")
@@ -239,6 +246,29 @@ public enum CommandParser {
         let leads: Set<[String]> = [[], ["switch"], ["go"], ["show"], ["open"], ["jump"], ["focus"], ["change"]]
         guard leads.contains(before), let name = WorkspaceName.parse(after) else { return nil }
         return .workspace(name)
+    }
+
+    // MARK: - Other / next window
+
+    /// Raw words: "the other", "another" and "next" carry the meaning here.
+    private static func parseOtherWindow(_ raw: [String]) -> Command? {
+        var words = Array(raw.drop { leadingFillers.contains($0) })
+        while let last = words.last, trailingFillers.contains(last) { words.removeLast() }
+        for lead in [["switch", "to"], ["go", "to"], ["focus"], ["show"], ["switch"], ["jump", "to"]] where words.starts(with: lead) {
+            words.removeFirst(lead.count)
+            break
+        }
+        if words.first == "the" { words.removeFirst() }
+        guard let first = words.first, ["other", "another", "next"].contains(first) else { return nil }
+        var rest = Array(words.dropFirst())
+        if rest.last == "window" || rest.last == "windows" { rest.removeLast() }
+        if rest.isEmpty {
+            // "other window" / "next window"; bare "next" / "another" mean something else.
+            return words.count >= 2 ? .otherWindow(app: nil) : nil
+        }
+        // "next tab", "next workspace", "next page" belong to other commands.
+        if ["tab", "workspace", "page", "desktop", "one"].contains(rest.last) { return nil }
+        return .otherWindow(app: rest.joined(separator: " "))
     }
 
     // MARK: - Dictation in one breath

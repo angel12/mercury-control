@@ -211,3 +211,45 @@ import Testing
         #expect(WorkspaceName.parse(["banana"]) == nil)
     }
 }
+
+@Suite struct OtherWindowTests {
+    @Test(arguments: [
+        ("Switch to another Safari.", Command.otherWindow(app: "safari")),
+        ("switch to the other Safari window", .otherWindow(app: "safari")),
+        ("next Safari window", .otherWindow(app: "safari")),
+        ("Other window.", .otherWindow(app: nil)),
+        ("switch windows", .otherWindow(app: nil)),
+        ("go to the next window", .otherWindow(app: nil)),
+    ])
+    func otherWindows(_ input: String, _ expected: Command) {
+        #expect(CommandParser.parse(input) == expected)
+    }
+
+    @Test func nextThingsThatAreNotWindows() {
+        #expect(CommandParser.parse("next tab") == .nextTab)
+        #expect(CommandParser.parse("next workspace") == .nextWorkspace)
+        #expect(CommandParser.parse("next page") == .goForward)
+    }
+
+    // The user's setup: two Safari windows on workspace 2, one on workspace 1.
+    private let safari = [
+        WindowCycle.Candidate(id: 779, workspace: "1"),
+        WindowCycle.Candidate(id: 13465, workspace: "2"),
+        WindowCycle.Candidate(id: 604, workspace: "2"),
+    ]
+
+    @Test func prefersTheCurrentWorkspace() {
+        // From Claude (not Safari) on workspace 2: a Safari window on 2, not the one on 1.
+        #expect(WindowCycle.next(after: 2820, among: safari, focusedWorkspace: "2") == 604)
+    }
+
+    @Test func cyclesBetweenWindowsOnThisWorkspace() {
+        #expect(WindowCycle.next(after: 604, among: safari, focusedWorkspace: "2") == 13465)
+        #expect(WindowCycle.next(after: 13465, among: safari, focusedWorkspace: "2") == 604)
+    }
+
+    @Test func goesElsewhereOnlyWhenAlone() {
+        #expect(WindowCycle.next(after: 779, among: safari, focusedWorkspace: "1") == 604)
+        #expect(WindowCycle.next(after: nil, among: [], focusedWorkspace: "2") == nil)
+    }
+}
