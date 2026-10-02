@@ -83,7 +83,7 @@ Overlay (screen border, gaze dot, mascot) ◄── status
    waits for "send it". "switch to X" / "go to X" / "open X" fall back from apps to windows/agents.
    AeroSpace (when installed): windows listed and focused across all workspaces, plus voice
    workspace control — "switch to workspace 3 / C / charlie", next/previous/last workspace,
-   "move this window to workspace 2 (and follow it)", "join with left/right/up/down", "move window left/right" (or "unjoin right") to move a window out of its container; unknown names are refused rather than
+   "move this window to workspace 2 (and follow it)", "join with left/right/up/down", "move window left/right" (or "unjoin right") to move a window out of its container, layouts (tiles/accordion, tiling/floating, horizontal/vertical, with toggles); unknown names are refused rather than
    creating a stray workspace. Limit: sessions must be visible (sidebar open).
 7. **Safety and polish** — confirm risky clicks (send, delete, buy, post), "stop" word, recent
    actions log, settings window.

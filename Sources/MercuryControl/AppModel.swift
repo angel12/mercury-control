@@ -206,7 +206,7 @@ final class AppModel {
             await focusOtherWindow(app: app, heard: text)
         case .quitApp(let name):
             await quitApp(name, heard: text)
-        case .moveToMonitor, .joinWith, .moveWindow:
+        case .moveToMonitor, .joinWith, .moveWindow, .layout:
             await performWorkspace(command, heard: text)
         case .startDictation:
             dictating = true
@@ -384,6 +384,13 @@ final class AppModel {
                 arguments = ["workspace", "--", name]
                 description = "Workspace \(name)"
             }
+        case .layout(let targets):
+            arguments = ["layout"] + targets
+            let names = ["tiles": "Tiles", "accordion": "Accordion", "floating": "Floating", "tiling": "Tiling",
+                         "horizontal": "Horizontal", "vertical": "Vertical"]
+            description = targets.count > 1
+                ? "Toggled \(targets.map { names[$0] ?? $0 }.joined(separator: " / "))"
+                : "\(names[targets[0]] ?? targets[0]) layout"
         case .moveWindow(let direction):
             arguments = ["move", direction]
             description = "Moved window \(direction)"

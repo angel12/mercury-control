@@ -37,6 +37,8 @@ public enum Command: Equatable, Sendable {
     case minimizeWindow
     /// AeroSpace: put the focused window and its neighbour in that direction under one container.
     case joinWith(String)
+    /// AeroSpace `layout` targets; several toggle (the first that differs from the current applies).
+    case layout([String])
     /// AeroSpace: move the focused window in a direction — out of its container at the edge,
     /// which is how a joined window is separated again.
     case moveWindow(String)
@@ -97,6 +99,7 @@ public enum CommandParser {
         if let command = parseQuit(words) { return command }
         if let command = parseJoin(words) { return command }
         if let command = parseMoveWindow(words) { return command }
+        if let command = parseLayout(normalizedWords(transcript)) { return command }
         if let command = parseDeictic(normalizedWords(transcript)) { return command }
         if let command = parseAgent(transcript, words: words) { return command }
         if let command = parseTyping(transcript, words: words) { return command }
@@ -303,6 +306,51 @@ public enum CommandParser {
         let rest = words.dropFirst().filter { !["window", "it", "out", "to", "the", "over"].contains($0) }
         guard rest.count == 1, let direction = directions[rest[0]] else { return nil }
         return .moveWindow(direction)
+    }
+
+    // MARK: - AeroSpace layouts
+
+    /// "tiles", "switch to accordion layout", "make this window float", "toggle floating",
+    /// "vertical layout", "rotate layout". Every word must belong to a layout phrase, so
+    /// "scroll horizontal" or "open the accordion" don't qualify.
+    private static func parseLayout(_ raw: [String]) -> Command? {
+        var words = Array(raw.drop { leadingFillers.contains($0) })
+        while let last = words.last, trailingFillers.contains(last) { words.removeLast() }
+        let toggle = words.contains("toggle") || words.contains("flip") || words.contains("rotate")
+        let glue: Set<String> = [
+            "layout", "mode", "the", "a", "this", "that", "window", "it", "make", "set", "use", "switch", "change",
+            "go", "to", "toggle", "flip", "rotate", "put", "in", "into", "back", "stop", "unfloat", "between",
+        ]
+        let opposite: [String: String] = [
+            "tiles": "accordion", "accordion": "tiles", "floating": "tiling", "tiling": "floating",
+            "horizontal": "vertical", "vertical": "horizontal",
+        ]
+        var targets: [String] = []
+        for word in words {
+            switch word {
+            case "tiles": targets.append("tiles")
+            case "accordion": targets.append("accordion")
+            case "float", "floating", "floaty": targets.append("floating")
+            case "tiling", "tile", "tiled": targets.append("tiling")
+            case "horizontal", "horizontally": targets.append("horizontal")
+            case "vertical", "vertically": targets.append("vertical")
+            case "orientation": targets.append("horizontal")
+            default: if !glue.contains(word) { return nil }
+            }
+        }
+        // "stop floating" / "unfloat" mean tiling.
+        if words.contains("unfloat") || (words.contains("stop") && targets == ["floating"]) { targets = ["tiling"] }
+        if targets.isEmpty {
+            // "rotate/flip layout": orientation. "toggle/switch layout": tiles ↔ accordion.
+            if words.contains("rotate") || words.contains("flip") { return .layout(["horizontal", "vertical"]) }
+            guard toggle || (words.contains("layout") && words.contains("switch")) else { return nil }
+            return .layout(["tiles", "accordion"])
+        }
+        guard targets.count == 1, let target = targets.first else { return nil }
+        // A layout word alone or with layout glue, but not one-word glue like "it" or "go".
+        guard words.count == 1 || words.contains(where: { ["layout", "mode", "make", "set", "use", "switch", "change", "toggle", "flip", "rotate", "put", "stop", "unfloat"].contains($0) }) || words.contains("window")
+        else { return nil }
+        return .layout(toggle ? [target, opposite[target] ?? target] : [target])
     }
 
     // MARK: - Quitting apps

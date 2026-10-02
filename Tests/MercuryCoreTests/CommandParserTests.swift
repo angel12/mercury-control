@@ -360,3 +360,35 @@ import Testing
         #expect(CommandParser.parse("scroll left") == .scroll(.left, .normal))
     }
 }
+
+@Suite struct LayoutCommandTests {
+    @Test(arguments: [
+        ("Tiles.", Command.layout(["tiles"])),
+        ("switch to tiles", .layout(["tiles"])),
+        ("Accordion layout.", .layout(["accordion"])),
+        ("use accordion", .layout(["accordion"])),
+        ("Toggle accordion.", .layout(["accordion", "tiles"])),
+        ("toggle layout", .layout(["tiles", "accordion"])),
+        ("Floating.", .layout(["floating"])),
+        ("make this window float", .layout(["floating"])),
+        ("Make it float.", .layout(["floating"])),
+        ("Tiling.", .layout(["tiling"])),
+        ("tile this window", .layout(["tiling"])),
+        ("Stop floating.", .layout(["tiling"])),
+        ("toggle floating", .layout(["floating", "tiling"])),
+        ("Horizontal layout.", .layout(["horizontal"])),
+        ("vertical", .layout(["vertical"])),
+        ("Toggle orientation.", .layout(["horizontal", "vertical"])),
+        ("rotate layout", .layout(["horizontal", "vertical"])),
+        ("flip layout", .layout(["horizontal", "vertical"])),
+    ])
+    func layouts(_ input: String, _ expected: Command) {
+        #expect(CommandParser.parse(input) == expected)
+    }
+
+    @Test func notLayouts() {
+        #expect(CommandParser.parse("scroll horizontal") != .layout(["horizontal"]))
+        #expect(CommandParser.parse("open the accordion menu") == .other("open the accordion menu"))
+        #expect(CommandParser.parse("Move window left.") == .moveWindow("left"))
+    }
+}
