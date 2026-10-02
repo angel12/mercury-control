@@ -392,3 +392,20 @@ import Testing
         #expect(CommandParser.parse("Move window left.") == .moveWindow("left"))
     }
 }
+
+@Suite struct MishearingTests {
+    @Test(arguments: [
+        ("Joan laughed.", Command.joinWith("left")),
+        ("Presenter.", .pressKey(.enter)),
+    ])
+    func corrected(_ input: String, _ expected: Command) {
+        #expect(CommandParser.parse(input) == expected)
+    }
+
+    @Test func realSpeechIsLeftAlone() {
+        // Not short, or the fix isn't a command: stays as spoken.
+        #expect(CommandParser.parse("Joan said hello to everyone at the party") == .other("Joan said hello to everyone at the party"))
+        #expect(CommandParser.parse("In the second time.") == .other("In the second time."))
+        #expect(CommandParser.parse("Click on Joan") == .other("Click on Joan"))
+    }
+}

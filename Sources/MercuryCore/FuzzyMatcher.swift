@@ -41,7 +41,7 @@ public enum FuzzyMatcher {
     }
 
     /// American Soundex: first letter plus three digits for the consonant sounds that follow.
-    static func soundex(_ word: String) -> String {
+    public static func soundex(_ word: String) -> String {
         let letters = Array(word.uppercased().filter(\.isLetter))
         guard let first = letters.first else { return "" }
         func code(_ c: Character) -> Character? {
