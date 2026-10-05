@@ -56,6 +56,13 @@ struct AeroSpaceActions {
         case .lastWorkspace:
             arguments = ["workspace-back-and-forth"]
             description = "Back to the last workspace"
+        case .enable(let on):
+            arguments = ["enable", on.map { $0 ? "on" : "off" } ?? "toggle"]
+            description = switch on {
+            case true?: "AeroSpace enabled"
+            case false?: "AeroSpace disabled"
+            case nil: "Toggled AeroSpace"
+            }
         }
         if await cli.run(arguments) != nil {
             host.log("AeroSpace: \(arguments.joined(separator: " "))")

@@ -1,7 +1,7 @@
 import MercuryPluginKit
 
 /// Voice control for the AeroSpace tiling window manager: workspaces, join/move, layouts,
-/// monitors. Without the `aerospace` CLI its phrases are still recognised and refused, rather
+/// monitors, and turning AeroSpace itself on and off. Without the `aerospace` CLI its phrases are still recognised and refused, rather
 /// than falling through to an on-screen click.
 public struct AeroSpacePlugin: MercuryPlugin {
     public let id = "aerospace"
@@ -14,6 +14,7 @@ public struct AeroSpacePlugin: MercuryPlugin {
         "layout", "toggle", "rotate", "flip", "orientation", "accordion", "tiles",
         "float", "floating", "floaty", "unfloat", "tiling", "tile", "tiled", "tyling", "tilling", "tyle",
         "horizontal", "horizontally", "vertical", "vertically",
+        "aerospace", "aero",
     ]
     public let verbs = ["join", "move", "float", "tile"]
 

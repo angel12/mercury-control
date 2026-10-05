@@ -73,6 +73,14 @@ struct SilentHost: PluginHost {
         #expect(await cli.calls == [["layout", "tiles", "accordion"]])
     }
 
+    @Test func enablesAndDisables() async {
+        let cli = FakeCLI()
+        #expect(await perform(.enable(false), cli) == .done("AeroSpace disabled"))
+        #expect(await perform(.enable(true), cli) == .done("AeroSpace enabled"))
+        #expect(await perform(.enable(nil), cli) == .done("Toggled AeroSpace"))
+        #expect(await cli.calls == [["enable", "off"], ["enable", "on"], ["enable", "toggle"]])
+    }
+
     @Test func needsAeroSpaceInstalled() async {
         #expect(await perform(.nextWorkspace, nil) == .refused("Workspaces need AeroSpace"))
     }
