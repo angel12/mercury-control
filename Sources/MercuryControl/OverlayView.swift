@@ -1,11 +1,11 @@
 import MercuryCore
 import SwiftUI
 
-/// Full-screen, click-through overlay content: glowing edge border plus the mascot.
+/// Full-screen, click-through overlay content: glowing edge border, plus the caption and speech
+/// bubbles beside the mascot (which has its own panel, so it can be dragged and clicked).
 struct OverlayView: View {
     let model: AppModel
-    /// Only the main display gets the mascot; every display gets the border.
-    let showsMascot: Bool
+    let mascot: MascotState
     /// This display's frame in Cocoa (bottom-left origin) coordinates.
     let screenFrame: CGRect
     /// Height of the primary display, which anchors global top-left coordinates.
@@ -30,38 +30,14 @@ struct OverlayView: View {
                     .transition(.opacity)
             }
 
-            if showsMascot && status.showsMascot {
-                VStack(alignment: .trailing, spacing: 6) {
-                    if let prompt = model.confirmationPrompt {
-                        ConfirmBubble(prompt: prompt)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    } else if let feedback = model.feedback {
-                        FeedbackBubble(feedback: feedback)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                    VStack(spacing: 4) {
-                        MascotView(status: status)
-                            .frame(width: 88, height: 88)
-                        if let caption {
-                            Text(caption)
-                                .font(.caption.weight(.medium))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(.ultraThinMaterial, in: Capsule())
-                                .transition(.opacity)
-                        }
-                    }
-                }
-                .padding(.trailing, 36)
-                .padding(.bottom, 28)
-                .transition(.scale(scale: 0.6).combined(with: .opacity))
+            if let rect = mascotRect, mascot.isVisible(for: status) {
+                MascotCallout(model: model, caption: caption, mascot: rect, screen: screenFrame.size)
             }
         }
         .animation(.spring(duration: 0.35), value: status)
         .animation(.spring(duration: 0.35), value: model.feedback)
         .animation(.spring(duration: 0.35), value: model.confirmationPrompt)
         .animation(.easeOut(duration: 0.15), value: model.highlight)
-        // Pin to the corner: without the border, the stack is only as big as the mascot.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
         .ignoresSafeArea()
     }
@@ -76,6 +52,14 @@ extension OverlayView {
         return local.intersects(CGRect(origin: .zero, size: screenFrame.size)) ? local : nil
     }
 
+    /// The mascot's frame in this display's SwiftUI coordinates, or nil if it's on another display.
+    private var mascotRect: CGRect? {
+        let frame = mascot.frame
+        guard screenFrame.contains(CGPoint(x: frame.midX, y: frame.midY)) else { return nil }
+        return CGRect(x: frame.minX - screenFrame.minX, y: screenFrame.maxY - frame.maxY,
+                      width: frame.width, height: frame.height)
+    }
+
     private var caption: String? {
         if case .loading = model.engineState, !model.status.isMuted { return "Loading speech models…" }
         if model.dictating && model.status == .listening { return "Typing — say “stop typing”" }
@@ -83,7 +67,60 @@ extension OverlayView {
     }
 }
 
-/// "What I heard → what I did", shown above the mascot for a couple of seconds.
+/// Caption and bubbles hung off the mascot: above it in the lower half of the screen, below it
+/// in the upper half, lined up with whichever side of it faces the middle of the screen.
+private struct MascotCallout: View {
+    let model: AppModel
+    let caption: String?
+    /// The mascot in this display's SwiftUI (top-left origin) coordinates.
+    let mascot: CGRect
+    let screen: CGSize
+
+    private let gap: CGFloat = 6
+
+    var body: some View {
+        let above = mascot.midY > screen.height / 2
+        let trailing = mascot.midX > screen.width / 2
+        VStack(alignment: trailing ? .trailing : .leading, spacing: gap) {
+            if above {
+                bubble(edge: .bottom)
+                captionView
+            } else {
+                captionView
+                bubble(edge: .top)
+            }
+        }
+        .padding(EdgeInsets(top: above ? 0 : mascot.maxY + gap,
+                            leading: trailing ? 0 : mascot.minX,
+                            bottom: above ? screen.height - mascot.minY + gap : 0,
+                            trailing: trailing ? screen.width - mascot.maxX : 0))
+        .frame(maxWidth: .infinity, maxHeight: .infinity,
+               alignment: Alignment(horizontal: trailing ? .trailing : .leading, vertical: above ? .bottom : .top))
+    }
+
+    @ViewBuilder private func bubble(edge: Edge) -> some View {
+        if let prompt = model.confirmationPrompt {
+            ConfirmBubble(prompt: prompt)
+                .transition(.move(edge: edge).combined(with: .opacity))
+        } else if let feedback = model.feedback {
+            FeedbackBubble(feedback: feedback)
+                .transition(.move(edge: edge).combined(with: .opacity))
+        }
+    }
+
+    @ViewBuilder private var captionView: some View {
+        if let caption {
+            Text(caption)
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(.ultraThinMaterial, in: Capsule())
+                .transition(.opacity)
+        }
+    }
+}
+
+/// "What I heard → what I did", shown beside the mascot for a couple of seconds.
 private struct FeedbackBubble: View {
     let feedback: AppModel.Feedback
 
