@@ -26,7 +26,8 @@ struct ProcessAeroSpaceCLI: AeroSpaceCLI {
                 process.arguments = arguments
                 let pipe = Pipe()
                 process.standardOutput = pipe
-                process.standardError = Pipe()
+                // Not an unread Pipe: a full stderr buffer would block the child, and us with it.
+                process.standardError = FileHandle.nullDevice
                 do {
                     try process.run()
                     let data = pipe.fileHandleForReading.readDataToEndOfFile()
