@@ -28,6 +28,7 @@ final class PluginRegistry {
         let summary: String
         var status: Status
 
+        /// What the switch shows: on, or on but failed to load.
         var isOn: Bool {
             switch status {
             case .on, .failed: true
@@ -35,14 +36,21 @@ final class PluginRegistry {
             }
         }
 
+        /// The switch works: on, off, or failed (off stops it, on retries the load).
         var canToggle: Bool {
             switch status {
-            case .on, .off: true
+            case .on, .off, .failed: true
             default: false
             }
         }
 
-        var hasProblem: Bool { !canToggle }
+        /// Worth flagging: failed to load, or refused (outdated, broken, duplicate).
+        var hasProblem: Bool {
+            switch status {
+            case .failed, .needsUpdate, .broken, .duplicate: true
+            default: false
+            }
+        }
 
         var statusText: String {
             switch status {

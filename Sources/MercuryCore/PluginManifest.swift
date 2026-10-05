@@ -20,11 +20,17 @@ public struct PluginManifest: Equatable, Sendable {
 
     public init(infoPlist: [String: Any], bundleURL: URL) throws {
         executableName = try Self.string(infoPlist, "CFBundleExecutable", at: "CFBundleExecutable")
+        // The name is joined onto the bundle path: it must be a plain file name.
+        if executableName.isEmpty || executableName.contains("/") || executableName == "." || executableName == ".." {
+            throw PluginManifestError.invalid("CFBundleExecutable")
+        }
         version = try Self.string(infoPlist, "CFBundleShortVersionString", at: "CFBundleShortVersionString")
         guard let pluginValue = infoPlist["MercuryPlugin"] else { throw PluginManifestError.missing("MercuryPlugin") }
         guard let plugin = pluginValue as? [String: Any] else { throw PluginManifestError.wrongType("MercuryPlugin") }
         id = try Self.string(plugin, "ID", at: "MercuryPlugin.ID")
         name = try Self.string(plugin, "Name", at: "MercuryPlugin.Name")
+        if id.isEmpty { throw PluginManifestError.invalid("MercuryPlugin.ID") }
+        if name.isEmpty { throw PluginManifestError.invalid("MercuryPlugin.Name") }
         summary = try Self.string(plugin, "Summary", at: "MercuryPlugin.Summary")
         guard let sdk = plugin["SDKVersion"] else { throw PluginManifestError.missing("MercuryPlugin.SDKVersion") }
         guard let sdkVersion = sdk as? Int else { throw PluginManifestError.wrongType("MercuryPlugin.SDKVersion") }
@@ -57,11 +63,13 @@ public struct PluginManifest: Equatable, Sendable {
 public enum PluginManifestError: Error, Equatable, CustomStringConvertible {
     case missing(String)
     case wrongType(String)
+    case invalid(String)
 
     public var description: String {
         switch self {
         case .missing(let key): "missing \(key)"
         case .wrongType(let key): "\(key) has the wrong type"
+        case .invalid(let key): "\(key) is invalid"
         }
     }
 }

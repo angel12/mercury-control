@@ -22,7 +22,7 @@ public enum PluginEntry {
     }
 
     /// The app's side: takes ownership of a handle from `export`. Nil if it holds something else.
-    /// The pointer must come from an `export` (any retained object pointer is safe; nothing else is).
+    /// The pointer must come from an `export` (it consumes one retain: pass a +1 object pointer — anything else is undefined behaviour).
     public static func unwrap(_ pointer: UnsafeMutableRawPointer) -> (any MercuryPlugin)? {
         (Unmanaged<AnyObject>.fromOpaque(pointer).takeRetainedValue() as? PluginBox)?.plugin
     }

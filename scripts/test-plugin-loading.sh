@@ -9,8 +9,9 @@ scripts/build-app.sh >/dev/null
 APP=build/MercuryControl.app
 EXE="$APP/Contents/MacOS/MercuryControl"
 
-# grep -c, not -q: an early grep exit would SIGPIPE nm and, with pipefail, hide a match.
-if [[ "$(nm "$EXE" | grep -c AeroSpacePlugin || true)" != 0 ]]; then
+# nm is captured first so `set -e` catches its failure; grep -c (not -q) counts every match.
+symbols="$(nm "$EXE")"
+if [[ "$(grep -c AeroSpacePlugin <<<"$symbols" || true)" != 0 ]]; then
   echo "FAIL: the app executable links the AeroSpace plugin"; exit 1
 fi
 

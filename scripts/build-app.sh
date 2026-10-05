@@ -35,6 +35,21 @@ for plugin in "${PLUGINS[@]}"; do
   cp "$manifest" "$contents/Info.plist"
 done
 
+# SwiftPM leaves absolute rpaths into this machine's build and toolchain folders; a library
+# dropped there could be loaded instead of the bundled SDK. Keep only relative and /usr/lib ones.
+strip_rpaths() {
+  local rpath
+  while IFS= read -r rpath; do
+    install_name_tool -delete_rpath "$rpath" "$1"
+  done < <(otool -l "$1" | awk '$1 == "path" && $2 ~ /^\// && $2 !~ /^\/usr\/lib\// {print $2}' |
+           sort -u)
+}
+strip_rpaths "$APP/Contents/MacOS/MercuryControl"
+strip_rpaths "$APP/Contents/Frameworks/libMercuryPluginKit.dylib"
+for binary in "$APP"/Contents/PlugIns/*.mercuryplugin/Contents/MacOS/*; do
+  strip_rpaths "$binary"
+done
+
 # Sign with a stable identity when available so Accessibility/Microphone grants survive
 # rebuilds; ad-hoc signatures change every build and macOS forgets the grant.
 IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development|Developer ID Application/ {print $2; exit}')"
@@ -59,5 +74,6 @@ echo "Built $APP (signed: ${IDENTITY:-ad-hoc})"
 
 if [[ " $* " == *" --run "* ]]; then
   pkill -x MercuryControl 2>/dev/null || true
+  for _ in {1..30}; do pgrep -x MercuryControl >/dev/null || break; sleep 0.1; done
   open "$APP"
 fi

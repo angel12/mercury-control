@@ -62,6 +62,27 @@ private func withPlugin(_ change: (inout [String: Any]) -> Void) -> [String: Any
         }
     }
 
+    @Test func rejectsUnsafeExecutableNames() {
+        for bad in ["", "a/b", "../x", ".", ".."] {
+            var plist = validPlist()
+            plist["CFBundleExecutable"] = bad
+            #expect(throws: PluginManifestError.invalid("CFBundleExecutable")) { try PluginManifest(infoPlist: plist, bundleURL: bundleURL) }
+        }
+    }
+
+    @Test func rejectsEmptyIDAndName() {
+        #expect(throws: PluginManifestError.invalid("MercuryPlugin.ID")) {
+            try PluginManifest(infoPlist: withPlugin { $0["ID"] = "" }, bundleURL: bundleURL)
+        }
+        #expect(throws: PluginManifestError.invalid("MercuryPlugin.Name")) {
+            try PluginManifest(infoPlist: withPlugin { $0["Name"] = "" }, bundleURL: bundleURL)
+        }
+    }
+
+    @Test func describesInvalid() {
+        #expect(PluginManifestError.invalid("MercuryPlugin.ID").description == "MercuryPlugin.ID is invalid")
+    }
+
     @Test func describesErrors() {
         #expect(PluginManifestError.missing("MercuryPlugin.ID").description == "missing MercuryPlugin.ID")
         #expect(PluginManifestError.wrongType("MercuryPlugin.SDKVersion").description == "MercuryPlugin.SDKVersion has the wrong type")
