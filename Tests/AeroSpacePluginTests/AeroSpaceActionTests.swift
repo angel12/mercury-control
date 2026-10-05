@@ -61,6 +61,12 @@ struct SilentHost: PluginHost {
         #expect(await perform(.joinWith("left"), cli) == .failed("No window to join with that way"))
     }
 
+    @Test func explainsAFailedMove() async {
+        let cli = FakeCLI(["move": nil])
+        #expect(await perform(.moveWindow("up"), cli) == .failed("Can't move the window that way"))
+        #expect(await cli.calls == [["move", "up"]])
+    }
+
     @Test func togglesLayouts() async {
         let cli = FakeCLI()
         #expect(await perform(.layout(["tiles", "accordion"]), cli) == .done("Toggled Tiles / Accordion"))
