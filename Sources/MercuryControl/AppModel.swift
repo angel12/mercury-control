@@ -481,6 +481,10 @@ final class AppModel {
         case .failed(let message):
             show(Feedback(heard: text, result: message, succeeded: false))
             send(.failed(message))
+        @unknown default:
+            // A newer SDK's result this app doesn't know: treat it as a failure.
+            show(Feedback(heard: text, result: "\(plugin.displayName) answered in a way this version doesn't understand", succeeded: false))
+            send(.failed("Unknown plugin result"))
         }
     }
 

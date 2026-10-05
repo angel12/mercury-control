@@ -6,32 +6,38 @@ let package = Package(
     platforms: [.macOS(.v15)],
     dependencies: [
         .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.17.4"),
+        // The plugin SDK: the only module a plugin may import (see its Package.swift).
+        .package(path: "Packages/MercuryPluginKit"),
     ],
     targets: [
-        // The plugin SDK: the only module a plugin may import. No dependencies, so it can later
-        // ship as the one shared framework that runtime-loaded plugin bundles link against.
-        .target(name: "MercuryPluginKit", exclude: ["README.md"]),
         // Pure, testable logic: status state machine, command parsing and matching.
-        .target(name: "MercuryCore", dependencies: ["MercuryPluginKit"]),
+        .target(name: "MercuryCore", dependencies: [.product(name: "MercuryPluginKit", package: "MercuryPluginKit")]),
         // AeroSpace window-manager control, as a plugin: depends on the SDK only.
-        .target(name: "AeroSpacePlugin", dependencies: ["MercuryPluginKit"], path: "Sources/Plugins/AeroSpace"),
+        .target(
+            name: "AeroSpacePlugin",
+            dependencies: [.product(name: "MercuryPluginKit", package: "MercuryPluginKit")],
+            path: "Sources/Plugins/AeroSpace"
+        ),
         // The menu-bar app: overlay, permissions, hotkey, audio, accessibility.
         .executableTarget(
             name: "MercuryControl",
             dependencies: [
                 "MercuryCore",
-                "MercuryPluginKit",
+                .product(name: "MercuryPluginKit", package: "MercuryPluginKit"),
                 "AeroSpacePlugin",
                 .product(name: "FluidAudio", package: "FluidAudio"),
-            ]
+            ],
+            // The SDK dylib ships in Contents/Frameworks. Must be set at link time: there's no
+            // header room to add it to the binary afterwards.
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
         .testTarget(
             name: "MercuryCoreTests",
-            dependencies: ["MercuryCore", "MercuryPluginKit"]
+            dependencies: ["MercuryCore", .product(name: "MercuryPluginKit", package: "MercuryPluginKit")]
         ),
         .testTarget(
             name: "AeroSpacePluginTests",
-            dependencies: ["AeroSpacePlugin", "MercuryCore", "MercuryPluginKit"]
+            dependencies: ["AeroSpacePlugin", "MercuryCore", .product(name: "MercuryPluginKit", package: "MercuryPluginKit")]
         ),
     ]
 )

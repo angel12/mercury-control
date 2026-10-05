@@ -19,10 +19,27 @@ for bundle in "$BIN_DIR"/*.bundle; do
 done
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 
+# The plugin SDK is one shared library: the app and every plugin link this copy.
+mkdir -p "$APP/Contents/Frameworks"
+cp "$BIN_DIR/libMercuryPluginKit.dylib" "$APP/Contents/Frameworks/"
+
 # Sign with a stable identity when available so Accessibility/Microphone grants survive
 # rebuilds; ad-hoc signatures change every build and macOS forgets the grant.
 IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development|Developer ID Application/ {print $2; exit}')"
-codesign --force --sign "${IDENTITY:--}" "$APP"
+if [[ -n "$IDENTITY" ]]; then
+  # Hardened runtime, as a release will have: Library Validation then loads only plugins
+  # signed by this same team.
+  SIGN=(--force --sign "$IDENTITY" --options runtime)
+  ENTITLEMENTS=(--entitlements Resources/MercuryControl.entitlements)
+else
+  # Ad hoc: no hardened runtime, which would refuse the app's own ad-hoc-signed plugins.
+  SIGN=(--force --sign -)
+  ENTITLEMENTS=()
+fi
+# Inside out: nested code first, the app last.
+codesign "${SIGN[@]}" "$APP/Contents/Frameworks/libMercuryPluginKit.dylib"
+# (The odd expansion keeps an empty array legal under `set -u` in macOS's bash 3.2.)
+codesign "${SIGN[@]}" ${ENTITLEMENTS[@]+"${ENTITLEMENTS[@]}"} "$APP"
 echo "Built $APP (signed: ${IDENTITY:-ad-hoc})"
 
 if [[ " $* " == *" --run "* ]]; then
