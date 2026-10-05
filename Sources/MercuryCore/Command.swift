@@ -196,7 +196,6 @@ public enum CommandParser {
         add(.previousTab, "previous tab", "prior tab", "switch to previous tab", "go to previous tab", "tab left")
         add(.reload, "reload", "refresh", "reload page", "refresh page")
         add(.undo, "undo", "undo that")
-        add(.lastWorkspace, "back and forth", "go back and forth")
         add(.closeWindow, "close window", "close this window", "close that window")
         add(.minimizeWindow, "minimize window", "minimize", "minimise window", "minimise", "minimize this window", "minimise this window")
         add(.scrollToTop, "scroll to top", "go to top", "back to top", "scroll up to top", "top of page", "go to top of page")

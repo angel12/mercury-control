@@ -200,7 +200,6 @@ import Testing
         ("Next workspace.", .nextWorkspace),
         ("previous workspace", .previousWorkspace),
         ("Go back to the last workspace.", .lastWorkspace),
-        ("back and forth", .lastWorkspace),
         ("Move this window to workspace two.", .moveToWorkspace("2", follow: false)),
         ("send this window to workspace C and follow it", .moveToWorkspace("C", follow: true)),
     ])
