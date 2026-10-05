@@ -504,7 +504,8 @@ final class AppModel {
             let names = ["tiles": "Tiles", "accordion": "Accordion", "floating": "Floating", "tiling": "Tiling",
                          "horizontal": "Horizontal", "vertical": "Vertical", "h_tiles": "Horizontal tiles",
                          "v_tiles": "Vertical tiles", "h_accordion": "Horizontal accordion", "v_accordion": "Vertical accordion"]
-            description = targets.count > 1
+            description = targets == ["tiling", "tiles"] ? "Tiled"
+                : targets.count > 1
                 ? "Toggled \(targets.map { names[$0] ?? $0 }.joined(separator: " / "))"
                 : "\(names[targets[0]] ?? targets[0]) layout"
         case .moveWindow(let direction):
