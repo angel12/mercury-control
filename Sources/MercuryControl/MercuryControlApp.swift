@@ -20,19 +20,22 @@ struct MercuryControlApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
+    private let mascot = MascotState()
     lazy var gazeDot = GazeDot(tracker: model.gaze)
     private lazy var calibration = CalibrationController(tracker: model.gaze)
     private lazy var settings = SettingsWindowController(
-        model: model, gazeDot: gazeDot,
+        model: model, mascot: mascot, gazeDot: gazeDot,
         calibrate: { [weak self] in self?.calibrate() },
         showPermissions: { [weak self] in self?.showOnboarding() }
     )
     private var overlay: OverlayController?
+    private var mascotController: MascotController?
     private var hotkey: GlobalHotkey?
     private var onboardingWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        overlay = OverlayController(model: model)
+        overlay = OverlayController(model: model, mascot: mascot)
+        mascotController = MascotController(model: model, mascot: mascot) { [weak self] tab in self?.showSettings(tab) }
         hotkey = GlobalHotkey { [model] in model.send(.toggleMute) }
         model.start()
         _ = gazeDot

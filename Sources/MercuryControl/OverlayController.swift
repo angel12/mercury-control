@@ -6,11 +6,13 @@ import SwiftUI
 @MainActor
 final class OverlayController {
     private let model: AppModel
+    private let mascot: MascotState
     private var panels: [NSPanel] = []
     private var screenObserver: NSObjectProtocol?
 
-    init(model: AppModel) {
+    init(model: AppModel, mascot: MascotState) {
         self.model = model
+        self.mascot = mascot
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification,
             object: nil,
@@ -23,12 +25,10 @@ final class OverlayController {
 
     private func rebuild() {
         panels.forEach { $0.orderOut(nil) }
-        panels = NSScreen.screens.map { screen in
-            makePanel(for: screen, showsMascot: screen == NSScreen.main)
-        }
+        panels = NSScreen.screens.map(makePanel)
     }
 
-    private func makePanel(for screen: NSScreen, showsMascot: Bool) -> NSPanel {
+    private func makePanel(for screen: NSScreen) -> NSPanel {
         let panel = NSPanel(
             contentRect: screen.frame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -47,7 +47,7 @@ final class OverlayController {
 
         let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
         let host = NSHostingView(rootView: OverlayView(
-            model: model, showsMascot: showsMascot, screenFrame: screen.frame, primaryScreenHeight: primaryHeight
+            model: model, mascot: mascot, screenFrame: screen.frame, primaryScreenHeight: primaryHeight
         ))
         // Keep the panel at screen size whatever the SwiftUI content measures.
         host.sizingOptions = []

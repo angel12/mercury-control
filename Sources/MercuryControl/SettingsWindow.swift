@@ -14,14 +14,17 @@ final class SettingsWindowController {
     }
 
     private let model: AppModel
+    private let mascot: MascotState
     private let gazeDot: GazeDot
     private let calibrate: () -> Void
     private let showPermissions: () -> Void
     private let selection = Selection()
     private var window: NSWindow?
 
-    init(model: AppModel, gazeDot: GazeDot, calibrate: @escaping () -> Void, showPermissions: @escaping () -> Void) {
+    init(model: AppModel, mascot: MascotState, gazeDot: GazeDot, calibrate: @escaping () -> Void,
+         showPermissions: @escaping () -> Void) {
         self.model = model
+        self.mascot = mascot
         self.gazeDot = gazeDot
         self.calibrate = calibrate
         self.showPermissions = showPermissions
@@ -30,7 +33,7 @@ final class SettingsWindowController {
     func show(_ tab: Tab = .general) {
         selection.tab = tab
         if window == nil {
-            let view = SettingsView(model: model, gazeDot: gazeDot, selection: selection,
+            let view = SettingsView(model: model, mascot: mascot, gazeDot: gazeDot, selection: selection,
                                     calibrate: calibrate, showPermissions: showPermissions)
             let window = NSWindow(contentViewController: NSHostingController(rootView: view))
             window.title = "Mercury Control"
@@ -47,6 +50,7 @@ final class SettingsWindowController {
 
 private struct SettingsView: View {
     let model: AppModel
+    let mascot: MascotState
     let gazeDot: GazeDot
     @Bindable var selection: SettingsWindowController.Selection
     let calibrate: () -> Void
@@ -54,7 +58,7 @@ private struct SettingsView: View {
 
     var body: some View {
         TabView(selection: $selection.tab) {
-            GeneralSettings(model: model, showPermissions: showPermissions)
+            GeneralSettings(model: model, mascot: mascot, showPermissions: showPermissions)
                 .tabItem { Label("General", systemImage: "gearshape") }
                 .tag(SettingsWindowController.Tab.general)
             EyeSettings(model: model, gazeDot: gazeDot, calibrate: calibrate)
@@ -70,6 +74,7 @@ private struct SettingsView: View {
 
 private struct GeneralSettings: View {
     let model: AppModel
+    @Bindable var mascot: MascotState
     let showPermissions: () -> Void
     @State private var openAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
@@ -99,6 +104,25 @@ private struct GeneralSettings: View {
                     Text("Ask before risky clicks")
                     Text("Delete, send, post, buy, sign out… Say “yes” to click, “no” or “stop” to cancel.")
                 }
+            }
+            Section {
+                Picker("When clicked", selection: $mascot.clickAction) {
+                    ForEach(MascotState.ClickAction.allCases) { action in
+                        Text(action.title).tag(action)
+                    }
+                }
+                if mascot.clickAction == .runCommand {
+                    TextField("Command", text: $mascot.clickCommand, prompt: Text("scroll down"))
+                }
+                LabeledContent("Position") {
+                    Button("Reset to Corner") { mascot.resetPosition() }
+                }
+            } header: {
+                Text("Mascot")
+            } footer: {
+                Text("Drag the turtle to move it; right-click it for more. While “Mute / unmute” is assigned, it stays on screen (grey) when muted.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             if model.s1.isInstalled {
                 Section("Cua S1") {
