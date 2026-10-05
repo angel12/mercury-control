@@ -1,3 +1,5 @@
+import MercuryPluginKit
+
 /// Spoken AeroSpace workspace names: digits ("three", "10") and letters, however the recogniser
 /// spells them ("C", "see", "sea", "charlie").
 public enum WorkspaceName {

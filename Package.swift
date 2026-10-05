@@ -8,19 +8,23 @@ let package = Package(
         .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.17.4"),
     ],
     targets: [
-        // Pure, testable logic: status state machine, (later) command parsing and matching.
-        .target(name: "MercuryCore"),
+        // The plugin SDK: the only module a plugin may import. No dependencies, so it can later
+        // ship as the one shared framework that runtime-loaded plugin bundles link against.
+        .target(name: "MercuryPluginKit"),
+        // Pure, testable logic: status state machine, command parsing and matching.
+        .target(name: "MercuryCore", dependencies: ["MercuryPluginKit"]),
         // The menu-bar app: overlay, permissions, hotkey, audio, accessibility.
         .executableTarget(
             name: "MercuryControl",
             dependencies: [
                 "MercuryCore",
+                "MercuryPluginKit",
                 .product(name: "FluidAudio", package: "FluidAudio"),
             ]
         ),
         .testTarget(
             name: "MercuryCoreTests",
-            dependencies: ["MercuryCore"]
+            dependencies: ["MercuryCore", "MercuryPluginKit"]
         ),
     ]
 )

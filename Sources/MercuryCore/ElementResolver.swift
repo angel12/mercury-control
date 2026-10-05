@@ -1,4 +1,5 @@
 import CoreGraphics
+import MercuryPluginKit
 
 /// Something clickable (or at least labelled) on screen, as read from the accessibility tree.
 public struct ScreenElement: Equatable, Sendable {
