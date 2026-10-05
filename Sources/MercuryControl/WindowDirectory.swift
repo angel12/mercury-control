@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import MercuryCore
+import MercuryPluginKit
 
 /// Every window of every regular app, read through Accessibility (titles included, which
 /// CGWindowList only gives with Screen Recording permission).
@@ -13,69 +14,38 @@ enum WindowDirectory {
         let frame: CGRect
         let minimized: Bool
         let element: AXUIElement?
-        /// Set when the window came from AeroSpace, which can focus it on any workspace.
-        var aerospaceID: Int?
-        var workspace: String?
+        /// Set when the window came from a plugin's window provider, which can focus it on any workspace.
+        var providerID: String?
+        var space: String?
 
         /// What a spoken name is matched against: "Claude Code — mercury-control" etc.
         var label: String { title.isEmpty ? app : "\(title) \(app)" }
     }
 
-    /// AeroSpace's CLI, if installed: it sees windows on every workspace (it parks the others
-    /// off-screen) and switches workspace when focusing, which plain app activation doesn't.
-    static let aerospace: URL? = ["/opt/homebrew/bin/aerospace", "/usr/local/bin/aerospace"]
-        .map(URL.init(fileURLWithPath:))
-        .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    /// The first built-in plugin's window provider: it sees windows on every workspace, which
+    /// Accessibility alone can't.
+    static let provider: (any WindowProvider)? = BuiltInPlugins.all.lazy.compactMap { $0.windowProvider }.first
 
     static func all() async -> [Window] {
-        if aerospace != nil, let windows = await aerospaceWindows(), !windows.isEmpty { return windows }
+        if let provider, let windows = await provider.windows(), !windows.isEmpty { return await providerWindows(windows) }
         return await axWindows()
     }
 
-    static func focusedWorkspace() async -> String? {
-        guard aerospace != nil, let output = await runAerospace(["list-workspaces", "--focused"]) else { return nil }
-        let name = output.trimmingCharacters(in: .whitespacesAndNewlines)
-        return name.isEmpty ? nil : name
+    static func focusedSpace() async -> String? {
+        await provider?.focusedSpace()
     }
 
-    static func focusedWindowID() async -> Int? {
-        guard aerospace != nil, let output = await runAerospace(["list-windows", "--focused", "--format", "%{window-id}"]) else { return nil }
-        return Int(output.trimmingCharacters(in: .whitespacesAndNewlines))
+    static func focusedWindowID() async -> String? {
+        await provider?.focusedWindowID()
     }
 
-    private static func aerospaceWindows() async -> [Window]? {
-        guard let output = await runAerospace(["list-windows", "--all", "--format", "%{window-id}\t%{app-name}\t%{app-pid}\t%{workspace}\t%{window-title}"])
-        else { return nil }
+    private static func providerWindows(_ windows: [PluginWindow]) async -> [Window] {
         let urls = await MainActor.run {
             Dictionary(NSWorkspace.shared.runningApplications.map { ($0.processIdentifier, $0.bundleURL) }, uniquingKeysWith: { a, _ in a })
         }
-        return output.split(separator: "\n").compactMap { line in
-            let parts = line.split(separator: "\t", maxSplits: 4, omittingEmptySubsequences: false).map(String.init)
-            guard parts.count == 5, let id = Int(parts[0]), let pid = pid_t(parts[2]) else { return nil }
-            return Window(app: parts[1], pid: pid, bundleURL: urls[pid] ?? nil, title: parts[4], frame: .zero,
-                          minimized: false, element: nil, aerospaceID: id, workspace: parts[3])
-        }
-    }
-
-    static func runAerospace(_ arguments: [String]) async -> String? {
-        guard let aerospace else { return nil }
-        return await withCheckedContinuation { done in
-            DispatchQueue.global(qos: .userInteractive).async {
-                let process = Process()
-                process.executableURL = aerospace
-                process.arguments = arguments
-                let pipe = Pipe()
-                process.standardOutput = pipe
-                process.standardError = Pipe()
-                do {
-                    try process.run()
-                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                    process.waitUntilExit()
-                    done.resume(returning: process.terminationStatus == 0 ? String(decoding: data, as: UTF8.self) : nil)
-                } catch {
-                    done.resume(returning: nil)
-                }
-            }
+        return windows.map { w in
+            Window(app: w.app, pid: w.pid, bundleURL: urls[w.pid] ?? nil, title: w.title, frame: .zero,
+                   minimized: false, element: nil, providerID: w.id, space: w.space)
         }
     }
 
@@ -109,14 +79,14 @@ enum WindowDirectory {
                 AXValueGetValue(s, .cgSize, &frame.size)
             }
             guard frame.width > 80, frame.height > 60 || minimized else { return nil } // skip palettes, tooltips
-            return Window(app: app, pid: pid, bundleURL: bundleURL, title: title, frame: frame, minimized: minimized, element: element, aerospaceID: nil, workspace: nil)
+            return Window(app: app, pid: pid, bundleURL: bundleURL, title: title, frame: frame, minimized: minimized, element: element, providerID: nil, space: nil)
         }
     }
 
     /// Activates the window's app and brings that exact window to the front (un-minimising it).
     @MainActor
     static func focus(_ window: Window) async throws {
-        if let id = window.aerospaceID, await runAerospace(["focus", "--window-id", String(id)]) != nil {
+        if let id = window.providerID, let provider, await provider.focus(windowID: id) {
             return
         }
         guard let element = window.element else { return }

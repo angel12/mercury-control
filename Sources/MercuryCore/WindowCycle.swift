@@ -1,18 +1,21 @@
+import Foundation
+
 /// Picks "the other window": next among the candidates on the current workspace (cycling, so
 /// repeating the command walks through them), and only then a window on another workspace.
 public enum WindowCycle {
     public struct Candidate: Equatable, Sendable {
-        public let id: Int
+        /// The window provider's id.
+        public let id: String
         public let workspace: String?
 
-        public init(id: Int, workspace: String?) {
+        public init(id: String, workspace: String?) {
             self.id = id
             self.workspace = workspace
         }
     }
 
-    public static func next(after focusedID: Int?, among candidates: [Candidate], focusedWorkspace: String?) -> Int? {
-        let here = candidates.filter { focusedWorkspace == nil || $0.workspace == focusedWorkspace }.map(\.id).sorted()
+    public static func next(after focusedID: String?, among candidates: [Candidate], focusedWorkspace: String?) -> String? {
+        let here = ordered(candidates.filter { focusedWorkspace == nil || $0.workspace == focusedWorkspace }.map(\.id))
         if let focusedID, let index = here.firstIndex(of: focusedID) {
             // Cycle on this workspace: the one after the focused window, wrapping round.
             if here.count > 1 { return here[(index + 1) % here.count] }
@@ -21,6 +24,11 @@ public enum WindowCycle {
             return first
         }
         // Nothing else here: another workspace's window, if any.
-        return candidates.map(\.id).sorted().first { $0 != focusedID }
+        return ordered(candidates.map(\.id)).first { $0 != focusedID }
+    }
+
+    /// Numeric ids in number order ("604" before "13465"), so cycling is stable.
+    private static func ordered(_ ids: [String]) -> [String] {
+        ids.sorted { $0.compare($1, options: .numeric) == .orderedAscending }
     }
 }

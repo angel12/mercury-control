@@ -31,4 +31,8 @@ public struct AeroSpacePlugin: MercuryPlugin {
         guard let command = AeroCommand(command) else { return .failed("AeroSpace didn't understand “\(command.action)”") }
         return await AeroSpaceActions(cli: cli).perform(command, host: host)
     }
+
+    public var windowProvider: (any WindowProvider)? {
+        cli.map { AeroSpaceWindowProvider(cli: $0) }
+    }
 }

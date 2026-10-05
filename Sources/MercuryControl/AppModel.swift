@@ -422,10 +422,10 @@ final class AppModel {
     // MARK: - Other / next window
 
     /// "Another Safari", "next window": the next matching window on this workspace (cycling),
-    /// then other workspaces. Without AeroSpace, macOS's own ⌘` does the app's next window.
+    /// then other workspaces. Without a window provider, macOS's own ⌘` does the app's next window.
     private func focusOtherWindow(app: String?, heard text: String) async {
         send(.actionStarted)
-        guard WindowDirectory.aerospace != nil else {
+        guard WindowDirectory.provider != nil else {
             if let app, let result = try? await executor.execute(.switchToApp(app)) { log.info(result) }
             _ = try? await executor.execute(.nextAppWindow)
             recordLatency()
@@ -438,10 +438,10 @@ final class AppModel {
             windows.filter { FuzzyMatcher.score(name, $0.app) >= 0.8 || FuzzyMatcher.phoneticScore(name, $0.app) >= 0.75 }
         } ?? windows
         let focusedID = await WindowDirectory.focusedWindowID()
-        let workspace = await WindowDirectory.focusedWorkspace()
-        let candidates = matching.compactMap { w in w.aerospaceID.map { WindowCycle.Candidate(id: $0, workspace: w.workspace) } }
+        let workspace = await WindowDirectory.focusedSpace()
+        let candidates = matching.compactMap { w in w.providerID.map { WindowCycle.Candidate(id: $0, workspace: w.space) } }
         guard let nextID = WindowCycle.next(after: focusedID, among: candidates, focusedWorkspace: workspace),
-              let window = matching.first(where: { $0.aerospaceID == nextID })
+              let window = matching.first(where: { $0.providerID == nextID })
         else {
             show(Feedback(heard: text, result: app.map { "No other \($0) window" } ?? "No other window", succeeded: false))
             send(.actionFinished)
@@ -449,7 +449,7 @@ final class AppModel {
         }
         do {
             try await WindowDirectory.focus(window)
-            let place = window.workspace == workspace ? "" : " on workspace \(window.workspace ?? "?")"
+            let place = window.space == workspace ? "" : " on workspace \(window.space ?? "?")"
             log.info("Other window: \(window.app) “\(window.title)”\(place)")
             recordLatency()
             show(Feedback(heard: text, result: "\(window.app): \(window.title)\(place)", succeeded: true))
@@ -610,8 +610,8 @@ final class AppModel {
             case .window(let window, _):
                 try await WindowDirectory.focus(window)
             case .session(let pid, _, let element, let handle, _):
-                // Under AeroSpace the app may sit on another workspace: focus its window there.
-                if WindowDirectory.aerospace != nil, let window = await WindowDirectory.all().first(where: { $0.pid == pid }) {
+                // With a window provider the app may sit on another workspace: focus its window there.
+                if WindowDirectory.provider != nil, let window = await WindowDirectory.all().first(where: { $0.pid == pid }) {
                     try await WindowDirectory.focus(window)
                 } else if let url = NSRunningApplication(processIdentifier: pid)?.bundleURL {
                     let configuration = NSWorkspace.OpenConfiguration()

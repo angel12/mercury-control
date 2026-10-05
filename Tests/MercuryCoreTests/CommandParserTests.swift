@@ -203,24 +203,29 @@ import Testing
 
     // The user's setup: two Safari windows on workspace 2, one on workspace 1.
     private let safari = [
-        WindowCycle.Candidate(id: 779, workspace: "1"),
-        WindowCycle.Candidate(id: 13465, workspace: "2"),
-        WindowCycle.Candidate(id: 604, workspace: "2"),
+        WindowCycle.Candidate(id: "779", workspace: "1"),
+        WindowCycle.Candidate(id: "13465", workspace: "2"),
+        WindowCycle.Candidate(id: "604", workspace: "2"),
     ]
 
     @Test func prefersTheCurrentWorkspace() {
         // From Claude (not Safari) on workspace 2: a Safari window on 2, not the one on 1.
-        #expect(WindowCycle.next(after: 2820, among: safari, focusedWorkspace: "2") == 604)
+        #expect(WindowCycle.next(after: "2820", among: safari, focusedWorkspace: "2") == "604")
     }
 
     @Test func cyclesBetweenWindowsOnThisWorkspace() {
-        #expect(WindowCycle.next(after: 604, among: safari, focusedWorkspace: "2") == 13465)
-        #expect(WindowCycle.next(after: 13465, among: safari, focusedWorkspace: "2") == 604)
+        #expect(WindowCycle.next(after: "604", among: safari, focusedWorkspace: "2") == "13465")
+        #expect(WindowCycle.next(after: "13465", among: safari, focusedWorkspace: "2") == "604")
     }
 
     @Test func goesElsewhereOnlyWhenAlone() {
-        #expect(WindowCycle.next(after: 779, among: safari, focusedWorkspace: "1") == 604)
+        #expect(WindowCycle.next(after: "779", among: safari, focusedWorkspace: "1") == "604")
         #expect(WindowCycle.next(after: nil, among: [], focusedWorkspace: "2") == nil)
+    }
+
+    @Test func ordersIdsAsNumbers() {
+        // As strings "13465" < "604"; as window ids 604 comes first.
+        #expect(WindowCycle.next(after: nil, among: safari, focusedWorkspace: "2") == "604")
     }
 }
 
