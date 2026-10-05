@@ -277,6 +277,12 @@ public enum ElementResolver {
         "little", "small", "big", "large", "tiny", "round", "circle", "square",
     ]
 
+    /// Whether the utterance starts with a verb like "click", "open", "go to" (after fillers).
+    public static func startsWithVerb(_ words: [String]) -> Bool {
+        let words = Array(words.drop(while: { fillers.contains($0) }))
+        return leadingVerbs.contains { words.starts(with: $0) }
+    }
+
     static func stripLeadingVerb(_ words: [String]) -> [String] {
         var words = Array(words.drop(while: { fillers.contains($0) }))
         // Just "go to" / "click on": the verb and nothing to apply it to.

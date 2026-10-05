@@ -387,6 +387,7 @@ import Testing
         ("flip layout", .layout(["horizontal", "vertical"])),
         ("Horizontal tiling.", .layout(["h_tiles"])),
         ("vertical tiles", .layout(["v_tiles"])),
+        ("Vertical files.", .layout(["v_tiles"])),
         ("Vertical accordion layout.", .layout(["v_accordion"])),
         ("switch to horizontal accordion", .layout(["h_accordion"])),
     ])

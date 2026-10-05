@@ -360,6 +360,9 @@ public enum CommandParser {
         for word in words {
             switch word {
             case "tiles": targets.append("tiles")
+            // "Vertical files": only with an orientation, so "files" alone stays an on-screen target.
+            case "files" where words.contains(where: { ["horizontal", "vertical", "horizontally", "vertically"].contains($0) }):
+                targets.append("tiles")
             case "accordion": targets.append("accordion")
             case "float", "floating", "floaty": targets.append("floating")
             case "tiling", "tile", "tiled", "tyling", "tilling", "tyle": targets.append("tiling")

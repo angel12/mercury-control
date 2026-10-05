@@ -127,7 +127,8 @@ alternative for WebKit/AppKit only: port the minimal SkyLight post-to-pid path t
 - **Webcam gaze accuracy** — ~2–4 cm error; use for regions, not pixels.
 - **Accessibility coverage** — good in Safari/Chrome, thin in some Electron/canvas apps. Later
   fallback: screenshots (S1 image mode or OCR).
-- **Always-on false triggers** — voice detection, a 14-word cap on on-screen targets, risky-click
+- **Always-on false triggers** — voice detection, a 14-word cap on on-screen targets, short verbless
+  phrases (≤3 words) only click on a close match (≥0.9), risky-click
   confirmation, and the optional "Mercury" wake word (or hold-to-talk).
 - **Bluetooth mics** — AirPods switch profile (48 → 24 kHz) when the mic opens, which stops
   `AVAudioEngine`; `MicrophoneCapture` rebuilds the engine once the device settles.

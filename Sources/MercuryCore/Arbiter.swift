@@ -17,6 +17,15 @@ public enum Arbiter {
     /// More than this and the prompt (and latency) grows without helping.
     public static let maxOptions = 8
 
+    /// A short phrase with no verb ("Tyling", "1", "Vertical files") that only loosely matches
+    /// something is usually a misheard command, not a request to click; act only on a close match.
+    public static let verblessMinimumScore = 0.9
+
+    public static func isLooseGuess(_ utterance: String, topScore: Double) -> Bool {
+        let words = CommandParser.normalizedWords(utterance)
+        return words.count <= 3 && !ElementResolver.startsWithVerb(words) && topScore < verblessMinimumScore
+    }
+
     public static func judge(_ candidates: [Resolution], gaze: GazePoint? = nil) -> Verdict {
         let merged = mergeOverlapping(candidates)
         guard let top = merged.first else { return .none }

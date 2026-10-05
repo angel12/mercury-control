@@ -1012,6 +1012,12 @@ final class AppModel {
     }
 
     private func chooseTarget(_ text: String, candidates: [Resolution], snapshot: ScreenSnapshot) async -> ScreenElement? {
+        if let top = candidates.first, Arbiter.isLooseGuess(text, topScore: top.score) {
+            log.info(String(format: "Not clicking: “%@” is short, has no verb, and only loosely matches “%@” (%.2f)", text, top.element.label, top.score))
+            show(Feedback(heard: text, result: "Not sure what you meant — say “click …” to click it", succeeded: false))
+            send(.actionFinished)
+            return nil
+        }
         let gazePoint = gazeAtSpeechEnd
         let verdict = Arbiter.judge(candidates, gaze: gazePoint)
         if gazePoint != nil, case .confident(let pick) = verdict, Arbiter.judge(candidates) != verdict {

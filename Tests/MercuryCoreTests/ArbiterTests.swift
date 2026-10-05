@@ -45,6 +45,17 @@ import Testing
         #expect(Arbiter.judge([only]) == .confident(only))
     }
 
+    @Test func shortVerblessLooseMatchesAreNotClicked() {
+        #expect(Arbiter.isLooseGuess("1", topScore: 0.78))
+        #expect(Arbiter.isLooseGuess("Tyling", topScore: 0.74))
+        #expect(Arbiter.isLooseGuess("Vertical files.", topScore: 0.85))
+        // Close matches, explicit verbs, and long descriptions still act.
+        #expect(!Arbiter.isLooseGuess("Profile", topScore: 1.0))
+        #expect(!Arbiter.isLooseGuess("Click on Paula Vmeyer", topScore: 0.8))
+        #expect(!Arbiter.isLooseGuess("go to General Intuition raises $220 million", topScore: 0.8))
+        #expect(!Arbiter.isLooseGuess("what Manuel Neuer did in 2014", topScore: 0.8))
+    }
+
     @Test func identicalLabelsSkipTheModel() {
         let follows = (0..<3).map { resolution(element($0, "Follow", role: "AXButton", y: Double(430 + 40 * $0)), 0.85) }
         #expect(Arbiter.judge(follows) == .confident(follows[0]))
