@@ -22,6 +22,7 @@ same `PluginLoader` seam — this design must not block that.
 | Fresh-install default | Auto-enable when the plugin's app is detected (once); the user's choice wins after |
 | Loading mechanism | In-process `dlopen` of a signed bundle with a C entry point |
 | Unloading | Not supported (Swift images can't be safely unloaded): turning off stops routing immediately, code stays until relaunch |
+| SDK version name | `PluginSDK.version` (a type named like the module would shadow it) |
 
 ## Feasibility spike (2026-10-05, throwaway)
 
@@ -115,12 +116,12 @@ public func mercuryPluginEntry(_ hostSDKVersion: Int32) -> UnsafeMutableRawPoint
 }
 ```
 
-- `PluginEntry.export` returns nil when `hostSDKVersion != MercuryPluginKit.sdkVersion`, else a
+- `PluginEntry.export` returns nil when `hostSDKVersion != PluginSDK.version`, else a
   retained opaque pointer to an SDK-defined box holding `any MercuryPlugin`.
 - `PluginEntry.unwrap(_:) -> (any MercuryPlugin)?` (host side) takes the retained pointer back;
   nil if it isn't a plugin box.
 
-Versioning: `MercuryPluginKit.sdkVersion = 1` (major). Additive changes (new types, new protocol
+Versioning: `PluginSDK.version = 1` (major). Additive changes (new types, new protocol
 requirements with default implementations) keep it; removals or changes bump it. The host checks
 the manifest's `SDKVersion` before loading and the entry point checks again. A mismatch is shown
 as "Needs an update". Because the SDK is built with library evolution its enums are non-frozen:
