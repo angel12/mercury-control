@@ -1,4 +1,5 @@
 import CoreGraphics
+import MercuryPluginKit
 import Testing
 @testable import MercuryCore
 
