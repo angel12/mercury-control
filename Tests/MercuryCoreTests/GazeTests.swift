@@ -186,12 +186,12 @@ import Testing
         ("Focus here.", .focusGazeWindow),
     ])
     func deictic(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
+        #expect(CommandParser.parse(input, plugins: []) == expected)
     }
 
     @Test func existingThisPhrasesKeepTheirMeaning() {
-        #expect(CommandParser.parse("Close this tab.") == .closeTab)
-        #expect(CommandParser.parse("click this video") == .other("click this video"))
-        #expect(CommandParser.parse("Switch to Safari") == .switchToApp("safari"))
+        #expect(CommandParser.parse("Close this tab.", plugins: []) == .closeTab)
+        #expect(CommandParser.parse("click this video", plugins: []) == .other("click this video"))
+        #expect(CommandParser.parse("Switch to Safari", plugins: []) == .switchToApp("safari"))
     }
 }

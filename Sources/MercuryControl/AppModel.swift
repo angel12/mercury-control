@@ -4,6 +4,7 @@ import AVFoundation
 import FluidAudio
 import Foundation
 import MercuryCore
+import MercuryPluginKit
 import Observation
 
 /// Single source of truth for the assistant's status. Every subsystem (audio, router, actions)
@@ -275,7 +276,9 @@ final class AppModel {
         }
         if pendingConfirmation != nil, await answerConfirmation(heard) { return }
         guard let text = applyWakeWord(heard) else { return }
-        let command = CommandParser.parse(text)
+        let command = CommandParser.parse(text, plugins: BuiltInPlugins.all) { [log] phrase, ids in
+            log.info("Plugin conflict on “\(phrase)”: \(ids[0]) (used), \(ids.dropFirst().joined(separator: ", "))")
+        }
         let hadDraft = pendingSend != nil
         if let pending = pendingSend {
             pendingSend = nil
@@ -310,14 +313,12 @@ final class AppModel {
             show(Feedback(heard: text, result: thenStop ? "Typed" : "Typed — still typing", succeeded: true))
             recordLatency()
             send(.actionFinished)
-        case .workspace, .nextWorkspace, .previousWorkspace, .lastWorkspace, .moveToWorkspace:
-            await performWorkspace(command, heard: text)
+        case .plugin(let id, let pluginCommand):
+            await performPlugin(id: id, pluginCommand, heard: text)
         case .otherWindow(let app):
             await focusOtherWindow(app: app, heard: text)
         case .quitApp(let name):
             await quitApp(name, heard: text)
-        case .moveToMonitor, .joinWith, .moveWindow, .layout:
-            await performWorkspace(command, heard: text)
         case .startDictation:
             dictating = true
             dictatedSinceStart = false
@@ -421,10 +422,10 @@ final class AppModel {
     // MARK: - Other / next window
 
     /// "Another Safari", "next window": the next matching window on this workspace (cycling),
-    /// then other workspaces. Without AeroSpace, macOS's own ⌘` does the app's next window.
+    /// then other workspaces. Without a window provider, macOS's own ⌘` does the app's next window.
     private func focusOtherWindow(app: String?, heard text: String) async {
         send(.actionStarted)
-        guard WindowDirectory.aerospace != nil else {
+        guard WindowDirectory.provider != nil else {
             if let app, let result = try? await executor.execute(.switchToApp(app)) { log.info(result) }
             _ = try? await executor.execute(.nextAppWindow)
             recordLatency()
@@ -437,10 +438,10 @@ final class AppModel {
             windows.filter { FuzzyMatcher.score(name, $0.app) >= 0.8 || FuzzyMatcher.phoneticScore(name, $0.app) >= 0.75 }
         } ?? windows
         let focusedID = await WindowDirectory.focusedWindowID()
-        let workspace = await WindowDirectory.focusedWorkspace()
-        let candidates = matching.compactMap { w in w.aerospaceID.map { WindowCycle.Candidate(id: $0, workspace: w.workspace) } }
+        let workspace = await WindowDirectory.focusedSpace()
+        let candidates = matching.compactMap { w in w.providerID.map { WindowCycle.Candidate(id: $0, workspace: w.space) } }
         guard let nextID = WindowCycle.next(after: focusedID, among: candidates, focusedWorkspace: workspace),
-              let window = matching.first(where: { $0.aerospaceID == nextID })
+              let window = matching.first(where: { $0.providerID == nextID })
         else {
             show(Feedback(heard: text, result: app.map { "No other \($0) window" } ?? "No other window", succeeded: false))
             send(.actionFinished)
@@ -448,7 +449,7 @@ final class AppModel {
         }
         do {
             try await WindowDirectory.focus(window)
-            let place = window.workspace == workspace ? "" : " on workspace \(window.workspace ?? "?")"
+            let place = window.space == workspace ? "" : " on workspace \(window.space ?? "?")"
             log.info("Other window: \(window.app) “\(window.title)”\(place)")
             recordLatency()
             show(Feedback(heard: text, result: "\(window.app): \(window.title)\(place)", succeeded: true))
@@ -459,85 +460,27 @@ final class AppModel {
         }
     }
 
-    // MARK: - AeroSpace workspaces
+    // MARK: - Plugins
 
-    private func performWorkspace(_ command: Command, heard text: String) async {
-        guard WindowDirectory.aerospace != nil else {
-            show(Feedback(heard: text, result: "Workspaces need AeroSpace", succeeded: false))
-            send(.actionFinished)
+    private func performPlugin(id: String, _ command: PluginCommand, heard text: String) async {
+        guard let plugin = BuiltInPlugins.all.first(where: { $0.id == id }) else {
+            log.error("No plugin “\(id)”")
+            send(.failed("No plugin \(id)"))
             return
         }
-        let arguments: [String]
-        let description: String
-        switch command {
-        case .moveToWorkspace(let direction, let follow) where direction == "next" || direction == "prev":
-            arguments = ["move-node-to-workspace", "--wrap-around"] + (follow ? ["--focus-follows-window"] : []) + [direction]
-            description = "Moved window to the \(direction == "next" ? "next" : "previous") workspace"
-        case .moveToMonitor(let next):
-            let monitors = await WindowDirectory.runAerospace(["list-monitors"])?.split(separator: "\n").count ?? 0
-            guard monitors > 1 else {
-                show(Feedback(heard: text, result: "Only one display is connected", succeeded: false))
-                send(.actionFinished)
-                return
-            }
-            arguments = ["move-node-to-monitor", "--wrap-around", next ? "next" : "prev"]
-            description = "Moved window to the \(next ? "next" : "previous") display"
-        case .workspace(let name), .moveToWorkspace(let name, _):
-            // Workspaces are AeroSpace config; a misheard name shouldn't create a stray one.
-            let existing = await WindowDirectory.runAerospace(["list-workspaces", "--all"])?
-                .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces).uppercased() } ?? []
-            guard existing.isEmpty || existing.contains(name.uppercased()) else {
-                log.info("No workspace “\(name)” (have \(existing.joined(separator: " ")))")
-                show(Feedback(heard: text, result: "No workspace \(name)", succeeded: false))
-                send(.actionFinished)
-                return
-            }
-            if case .moveToWorkspace(_, let follow) = command {
-                arguments = ["move-node-to-workspace"] + (follow ? ["--focus-follows-window"] : []) + ["--", name]
-                description = follow ? "Moved window to workspace \(name) and followed" : "Moved window to workspace \(name)"
-            } else {
-                arguments = ["workspace", "--", name]
-                description = "Workspace \(name)"
-            }
-        case .layout(let targets):
-            arguments = ["layout"] + targets
-            let names = ["tiles": "Tiles", "accordion": "Accordion", "floating": "Floating", "tiling": "Tiling",
-                         "horizontal": "Horizontal", "vertical": "Vertical", "h_tiles": "Horizontal tiles",
-                         "v_tiles": "Vertical tiles", "h_accordion": "Horizontal accordion", "v_accordion": "Vertical accordion"]
-            description = targets.count > 1
-                ? "Toggled \(targets.map { names[$0] ?? $0 }.joined(separator: " / "))"
-                : "\(names[targets[0]] ?? targets[0]) layout"
-        case .moveWindow(let direction):
-            arguments = ["move", direction]
-            description = "Moved window \(direction)"
-        case .joinWith(let direction):
-            arguments = ["join-with", direction]
-            description = "Joined with the window \(["left": "on the left", "right": "on the right", "up": "above", "down": "below"][direction] ?? direction)"
-        case .nextWorkspace:
-            arguments = ["workspace", "--wrap-around", "next"]
-            description = "Next workspace"
-        case .previousWorkspace:
-            arguments = ["workspace", "--wrap-around", "prev"]
-            description = "Previous workspace"
-        default: // .lastWorkspace
-            arguments = ["workspace-back-and-forth"]
-            description = "Back to the last workspace"
-        }
         send(.actionStarted)
-        if await WindowDirectory.runAerospace(arguments) != nil {
-            log.info("AeroSpace: \(arguments.joined(separator: " "))")
+        let result = await PluginRunner.perform(plugin, command, host: AppPluginHost(pluginID: id), timeout: .seconds(5))
+        switch result {
+        case .done(let message):
             recordLatency()
-            show(Feedback(heard: text, result: description, succeeded: true))
+            show(Feedback(heard: text, result: message, succeeded: true))
             send(.actionFinished)
-        } else {
-            log.error("AeroSpace command failed: \(arguments.joined(separator: " "))")
-            let reason = switch command {
-            case .joinWith: "No window to join with that way"
-            case .moveWindow: "Can't move the window that way"
-            default: "AeroSpace didn't do that"
-            }
-            show(Feedback(heard: text, result: reason, succeeded: false))
-            send(.failed("AeroSpace command failed"))
+        case .refused(let message):
+            show(Feedback(heard: text, result: message, succeeded: false))
+            send(.actionFinished)
+        case .failed(let message):
+            show(Feedback(heard: text, result: message, succeeded: false))
+            send(.failed(message))
         }
     }
 
@@ -667,8 +610,8 @@ final class AppModel {
             case .window(let window, _):
                 try await WindowDirectory.focus(window)
             case .session(let pid, _, let element, let handle, _):
-                // Under AeroSpace the app may sit on another workspace: focus its window there.
-                if WindowDirectory.aerospace != nil, let window = await WindowDirectory.all().first(where: { $0.pid == pid }) {
+                // With a window provider the app may sit on another workspace: focus its window there.
+                if WindowDirectory.provider != nil, let window = await WindowDirectory.all().first(where: { $0.pid == pid }) {
                     try await WindowDirectory.focus(window)
                 } else if let url = NSRunningApplication(processIdentifier: pid)?.bundleURL {
                     let configuration = NSWorkspace.OpenConfiguration()
@@ -918,7 +861,7 @@ final class AppModel {
             return true
         case nil:
             // A word or two that isn't a command is most likely noise ("Oh.", "Hmm"): keep waiting.
-            if case .other = CommandParser.parse(text), CommandParser.normalizedWords(text).count <= 2 {
+            if case .other = CommandParser.parse(text, plugins: BuiltInPlugins.all), CommandParser.normalizedWords(text).count <= 2 {
                 log.info("Still waiting for yes/no (heard “\(text)”)")
                 send(.actionFinished)
                 return true

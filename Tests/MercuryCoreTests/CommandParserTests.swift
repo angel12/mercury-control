@@ -17,7 +17,7 @@ import Testing
         ("go to the bottom", .scrollToBottom),
     ])
     func scrolling(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
+        #expect(CommandParser.parse(input, plugins: []) == expected)
     }
 
     @Test(arguments: [
@@ -36,7 +36,7 @@ import Testing
         ("Stop listening.", .mute),
     ])
     func fixedPhrases(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
+        #expect(CommandParser.parse(input, plugins: []) == expected)
     }
 
     @Test(arguments: [
@@ -47,7 +47,7 @@ import Testing
         ("jump to Claude window", "claude"),
     ])
     func appSwitching(_ input: String, _ app: String) {
-        #expect(CommandParser.parse(input) == .switchToApp(app))
+        #expect(CommandParser.parse(input, plugins: []) == .switchToApp(app))
     }
 
     @Test(arguments: [
@@ -60,11 +60,11 @@ import Testing
         "",
     ])
     func everythingElseIsOther(_ input: String) {
-        #expect(CommandParser.parse(input) == .other(input))
+        #expect(CommandParser.parse(input, plugins: []) == .other(input))
     }
 
     @Test func nextTabIsNotAnAppSwitch() {
-        #expect(CommandParser.parse("switch to next tab") == .nextTab)
+        #expect(CommandParser.parse("switch to next tab", plugins: []) == .nextTab)
     }
 }
 
@@ -78,7 +78,7 @@ import Testing
         ("scroll further down", .scroll(.down, .lot)),
     ])
     func scrollPhrasings(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
+        #expect(CommandParser.parse(input, plugins: []) == expected)
     }
 
     @Test(arguments: [
@@ -92,13 +92,13 @@ import Testing
         ("go to the YouTube tab", .switchToTab("youtube")),
     ])
     func tabs(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
+        #expect(CommandParser.parse(input, plugins: []) == expected)
     }
 
     @Test func tabWordsThatAreNotTabCommands() {
-        #expect(CommandParser.parse("click on the settings tab") == .other("click on the settings tab"))
-        #expect(CommandParser.parse("next tab") == .nextTab)
-        #expect(CommandParser.parse("previous tab") == .previousTab)
+        #expect(CommandParser.parse("click on the settings tab", plugins: []) == .other("click on the settings tab"))
+        #expect(CommandParser.parse("next tab", plugins: []) == .nextTab)
+        #expect(CommandParser.parse("previous tab", plugins: []) == .previousTab)
     }
 
     @Test(arguments: [
@@ -108,7 +108,7 @@ import Testing
         ("go to youtube dot com", .openURL("youtube.com")),
     ])
     func urls(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
+        #expect(CommandParser.parse(input, plugins: []) == expected)
     }
 
     @Test(arguments: [
@@ -119,12 +119,12 @@ import Testing
         ("hit escape", .pressKey(.escape)),
     ])
     func typingAndKeys(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
+        #expect(CommandParser.parse(input, plugins: []) == expected)
     }
 
     @Test func goToANamedThingIsStillAnElementClick() {
-        #expect(CommandParser.parse("Go to Profile.") == .other("Go to Profile."))
-        #expect(CommandParser.parse("Go to general intuition raises 220 million") == .other("Go to general intuition raises 220 million"))
+        #expect(CommandParser.parse("Go to Profile.", plugins: []) == .other("Go to Profile."))
+        #expect(CommandParser.parse("Go to general intuition raises 220 million", plugins: []) == .other("Go to general intuition raises 220 million"))
     }
 }
 
@@ -139,79 +139,47 @@ import Testing
         ("stop dictating", .stopDictation),
     ])
     func agentCommands(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
+        #expect(CommandParser.parse(input, plugins: []) == expected)
     }
 
     @Test func tellKeepsTheMessageAsSpoken() {
-        #expect(CommandParser.parse("Tell the frontend agent to run the tests and fix any failures.")
+        #expect(CommandParser.parse("Tell the frontend agent to run the tests and fix any failures.", plugins: [])
             == .tell("frontend", message: "Run the tests and fix any failures"))
-        #expect(CommandParser.parse("Ask Hermes to summarize today's PRs.") == .tell("hermes", message: "Summarize today's PRs"))
-        #expect(CommandParser.parse("Tell Claude that the build is green.") == .tell("claude", message: "The build is green"))
-        #expect(CommandParser.parse("Ask Hermes, what's on my calendar?") == .tell("hermes", message: "What's on my calendar?"))
+        #expect(CommandParser.parse("Ask Hermes to summarize today's PRs.", plugins: []) == .tell("hermes", message: "Summarize today's PRs"))
+        #expect(CommandParser.parse("Tell Claude that the build is green.", plugins: []) == .tell("claude", message: "The build is green"))
+        #expect(CommandParser.parse("Ask Hermes, what's on my calendar?", plugins: []) == .tell("hermes", message: "What's on my calendar?"))
     }
 
     @Test func multiWordTargetsSplitAtTheFirstTo() {
-        #expect(CommandParser.parse("Tell the mercury control session to commit the changes")
+        #expect(CommandParser.parse("Tell the mercury control session to commit the changes", plugins: [])
             == .tell("mercury control", message: "Commit the changes"))
     }
 
     @Test func plainSwitchStillMeansApps() {
-        #expect(CommandParser.parse("Switch to Safari.") == .switchToApp("safari"))
-        #expect(CommandParser.parse("switch to this window") == .focusGazeWindow)
+        #expect(CommandParser.parse("Switch to Safari.", plugins: []) == .switchToApp("safari"))
+        #expect(CommandParser.parse("switch to this window", plugins: []) == .focusGazeWindow)
     }
 }
 
 @Suite struct OneBreathDictationTests {
     @Test func startTextAndStopInOneUtterance() {
-        #expect(CommandParser.parse("Start dictation. Can you check and see if this issue is still happening or if upstream has fixed it? Stop dictation.")
+        #expect(CommandParser.parse("Start dictation. Can you check and see if this issue is still happening or if upstream has fixed it? Stop dictation.", plugins: [])
             == .dictate("Can you check and see if this issue is still happening or if upstream has fixed it?", thenStop: true))
     }
 
     @Test func startAndTextKeepsDictating() {
-        #expect(CommandParser.parse("Start dictation, the build is green.") == .dictate("the build is green.", thenStop: false))
-        #expect(CommandParser.parse("Dictate meeting moved to three.") == .dictate("meeting moved to three.", thenStop: false))
+        #expect(CommandParser.parse("Start dictation, the build is green.", plugins: []) == .dictate("the build is green.", thenStop: false))
+        #expect(CommandParser.parse("Dictate meeting moved to three.", plugins: []) == .dictate("meeting moved to three.", thenStop: false))
     }
 
     @Test func barePhrasesStillToggle() {
-        #expect(CommandParser.parse("Start dictation.") == .startDictation)
-        #expect(CommandParser.parse("Stop dictation.") == .stopDictation)
+        #expect(CommandParser.parse("Start dictation.", plugins: []) == .startDictation)
+        #expect(CommandParser.parse("Stop dictation.", plugins: []) == .stopDictation)
     }
 
     @Test func trailingStopInsideDictation() {
         #expect(CommandParser.trailingDictationStop("Ship it tonight. Stop dictation.") == ("Ship it tonight.", true))
         #expect(CommandParser.trailingDictationStop("Ship it tonight.") == ("Ship it tonight.", false))
-    }
-}
-
-@Suite struct WorkspaceCommandTests {
-    @Test(arguments: [
-        ("Switch to workspace one.", Command.workspace("1")),
-        ("go to workspace 3", .workspace("3")),
-        ("to workspace too.", .workspace("2")),
-        ("Switch to workspace for.", .workspace("4")),
-        ("Workspace ten.", .workspace("10")),
-        ("switch to workspace A", .workspace("A")),
-        ("Switch to workspace C.", .workspace("C")),
-        ("go to workspace see", .workspace("C")),
-        ("switch to workspace bee", .workspace("B")),
-        ("workspace charlie", .workspace("C")),
-        ("Switch to workspace R.", .workspace("R")),
-        ("switch to workspace double you", .workspace("W")),
-        ("Next workspace.", .nextWorkspace),
-        ("previous workspace", .previousWorkspace),
-        ("Go back to the last workspace.", .lastWorkspace),
-        ("back and forth", .lastWorkspace),
-        ("Move this window to workspace two.", .moveToWorkspace("2", follow: false)),
-        ("send this window to workspace C and follow it", .moveToWorkspace("C", follow: true)),
-    ])
-    func workspaces(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
-    }
-
-    @Test func notWorkspaceCommands() {
-        #expect(CommandParser.parse("Switch to Safari.") == .switchToApp("safari"))
-        #expect(CommandParser.parse("open the workspace settings") == .other("open the workspace settings"))
-        #expect(WorkspaceName.parse(["banana"]) == nil)
     }
 }
 
@@ -225,35 +193,39 @@ import Testing
         ("go to the next window", .otherWindow(app: nil)),
     ])
     func otherWindows(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
+        #expect(CommandParser.parse(input, plugins: []) == expected)
     }
 
     @Test func nextThingsThatAreNotWindows() {
-        #expect(CommandParser.parse("next tab") == .nextTab)
-        #expect(CommandParser.parse("next workspace") == .nextWorkspace)
-        #expect(CommandParser.parse("next page") == .goForward)
+        #expect(CommandParser.parse("next tab", plugins: []) == .nextTab)
+        #expect(CommandParser.parse("next page", plugins: []) == .goForward)
     }
 
     // The user's setup: two Safari windows on workspace 2, one on workspace 1.
     private let safari = [
-        WindowCycle.Candidate(id: 779, workspace: "1"),
-        WindowCycle.Candidate(id: 13465, workspace: "2"),
-        WindowCycle.Candidate(id: 604, workspace: "2"),
+        WindowCycle.Candidate(id: "779", workspace: "1"),
+        WindowCycle.Candidate(id: "13465", workspace: "2"),
+        WindowCycle.Candidate(id: "604", workspace: "2"),
     ]
 
     @Test func prefersTheCurrentWorkspace() {
         // From Claude (not Safari) on workspace 2: a Safari window on 2, not the one on 1.
-        #expect(WindowCycle.next(after: 2820, among: safari, focusedWorkspace: "2") == 604)
+        #expect(WindowCycle.next(after: "2820", among: safari, focusedWorkspace: "2") == "604")
     }
 
     @Test func cyclesBetweenWindowsOnThisWorkspace() {
-        #expect(WindowCycle.next(after: 604, among: safari, focusedWorkspace: "2") == 13465)
-        #expect(WindowCycle.next(after: 13465, among: safari, focusedWorkspace: "2") == 604)
+        #expect(WindowCycle.next(after: "604", among: safari, focusedWorkspace: "2") == "13465")
+        #expect(WindowCycle.next(after: "13465", among: safari, focusedWorkspace: "2") == "604")
     }
 
     @Test func goesElsewhereOnlyWhenAlone() {
-        #expect(WindowCycle.next(after: 779, among: safari, focusedWorkspace: "1") == 604)
+        #expect(WindowCycle.next(after: "779", among: safari, focusedWorkspace: "1") == "604")
         #expect(WindowCycle.next(after: nil, among: [], focusedWorkspace: "2") == nil)
+    }
+
+    @Test func ordersIdsAsNumbers() {
+        // As strings "13465" < "604"; as window ids 604 comes first.
+        #expect(WindowCycle.next(after: nil, among: safari, focusedWorkspace: "2") == "604")
     }
 }
 
@@ -265,17 +237,17 @@ import Testing
         ("Start dictation.", .startDictation), // the old phrases still work
     ])
     func toggles(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
+        #expect(CommandParser.parse(input, plugins: []) == expected)
     }
 
     @Test func oneBreath() {
-        #expect(CommandParser.parse("Start typing. Can you rerun the build? Stop typing.")
+        #expect(CommandParser.parse("Start typing. Can you rerun the build? Stop typing.", plugins: [])
             == .dictate("Can you rerun the build?", thenStop: true))
         #expect(CommandParser.trailingDictationStop("Looks good to me. Stop typing.") == ("Looks good to me.", true))
     }
 
     @Test func typeCommandIsUnchanged() {
-        #expect(CommandParser.parse("Type hello world") == .type("hello world", pressEnter: false))
+        #expect(CommandParser.parse("Type hello world", plugins: []) == .type("hello world", pressEnter: false))
     }
 }
 
@@ -286,15 +258,9 @@ import Testing
         ("Close this window.", .closeWindow),
         ("Close this tab.", .closeTab),
         ("Minimize this window.", .minimizeWindow),
-        ("Move window to the next screen in aerospace.", .moveToMonitor(next: true)),
-        ("move this window to the previous monitor", .moveToMonitor(next: false)),
-        ("Move this window to the next workspace.", .moveToWorkspace("next", follow: false)),
-        ("move window to previous workspace and follow it", .moveToWorkspace("prev", follow: true)),
-        ("Move this window to workspace two.", .moveToWorkspace("2", follow: false)),
-        ("Next workspace.", .nextWorkspace),
     ])
     func commands(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
+        #expect(CommandParser.parse(input, plugins: []) == expected)
     }
 }
 
@@ -326,95 +292,18 @@ import Testing
     }
 }
 
-@Suite struct JoinWithTests {
-    @Test(arguments: [
-        ("Join with left.", Command.joinWith("left")),
-        ("join with the window on the right", .joinWith("right")),
-        ("Join the window above.", .joinWith("up")),
-        ("join down", .joinWith("down")),
-        ("join with the one below", .joinWith("down")),
-    ])
-    func joins(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
-    }
-
-    @Test func notJoins() {
-        #expect(CommandParser.parse("join the meeting") == .other("join the meeting"))
-    }
-}
-
-@Suite struct MoveWindowTests {
-    @Test(arguments: [
-        ("Move window left.", Command.moveWindow("left")),
-        ("move this window right", .moveWindow("right")),
-        ("Move left.", .moveWindow("left")),
-        ("move window out to the right", .moveWindow("right")),
-        ("Unjoin right.", .moveWindow("right")),
-        ("separate the window up", .moveWindow("up")),
-    ])
-    func moves(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
-    }
-
-    @Test func otherMovesUnchanged() {
-        #expect(CommandParser.parse("Move window to the next screen.") == .moveToMonitor(next: true))
-        #expect(CommandParser.parse("Move this window to workspace two.") == .moveToWorkspace("2", follow: false))
-        #expect(CommandParser.parse("scroll left") == .scroll(.left, .normal))
-    }
-}
-
-@Suite struct LayoutCommandTests {
-    @Test(arguments: [
-        ("Tiles.", Command.layout(["tiles"])),
-        ("switch to tiles", .layout(["tiles"])),
-        ("Accordion layout.", .layout(["accordion"])),
-        ("use accordion", .layout(["accordion"])),
-        ("Toggle accordion.", .layout(["accordion", "tiles"])),
-        ("toggle layout", .layout(["tiles", "accordion"])),
-        ("Floating.", .layout(["floating"])),
-        ("make this window float", .layout(["floating"])),
-        ("Make it float.", .layout(["floating"])),
-        ("Tiling.", .layout(["tiling"])),
-        ("Tyling", .layout(["tiling"])),
-        ("Tile.", .layout(["tiling"])),
-        ("tile this window", .layout(["tiling"])),
-        ("Stop floating.", .layout(["tiling"])),
-        ("toggle floating", .layout(["floating", "tiling"])),
-        ("Horizontal layout.", .layout(["horizontal"])),
-        ("vertical", .layout(["vertical"])),
-        ("Toggle orientation.", .layout(["horizontal", "vertical"])),
-        ("rotate layout", .layout(["horizontal", "vertical"])),
-        ("flip layout", .layout(["horizontal", "vertical"])),
-        ("Horizontal tiling.", .layout(["h_tiles"])),
-        ("vertical tiles", .layout(["v_tiles"])),
-        ("Vertical files.", .layout(["v_tiles"])),
-        ("Vertical accordion layout.", .layout(["v_accordion"])),
-        ("switch to horizontal accordion", .layout(["h_accordion"])),
-    ])
-    func layouts(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
-    }
-
-    @Test func notLayouts() {
-        #expect(CommandParser.parse("scroll horizontal") != .layout(["horizontal"]))
-        #expect(CommandParser.parse("open the accordion menu") == .other("open the accordion menu"))
-        #expect(CommandParser.parse("Move window left.") == .moveWindow("left"))
-    }
-}
-
 @Suite struct MishearingTests {
     @Test(arguments: [
-        ("Joan laughed.", Command.joinWith("left")),
-        ("Presenter.", .pressKey(.enter)),
+        ("Presenter.", Command.pressKey(.enter)),
     ])
     func corrected(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input) == expected)
+        #expect(CommandParser.parse(input, plugins: []) == expected)
     }
 
     @Test func realSpeechIsLeftAlone() {
         // Not short, or the fix isn't a command: stays as spoken.
-        #expect(CommandParser.parse("Joan said hello to everyone at the party") == .other("Joan said hello to everyone at the party"))
-        #expect(CommandParser.parse("In the second time.") == .other("In the second time."))
-        #expect(CommandParser.parse("Click on Joan") == .other("Click on Joan"))
+        #expect(CommandParser.parse("Joan said hello to everyone at the party", plugins: []) == .other("Joan said hello to everyone at the party"))
+        #expect(CommandParser.parse("In the second time.", plugins: []) == .other("In the second time."))
+        #expect(CommandParser.parse("Click on Joan", plugins: []) == .other("Click on Joan"))
     }
 }
