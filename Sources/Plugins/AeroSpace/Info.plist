@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleIdentifier</key>
+	<string>com.mercurycontrol.plugin.aerospace</string>
+	<key>CFBundleName</key>
+	<string>AeroSpace</string>
+	<key>CFBundleExecutable</key>
+	<string>AeroSpace</string>
+	<key>CFBundlePackageType</key>
+	<string>BNDL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>MercuryPlugin</key>
+	<dict>
+		<key>ID</key>
+		<string>aerospace</string>
+		<key>Name</key>
+		<string>AeroSpace</string>
+		<key>Summary</key>
+		<string>Workspaces, layouts and window moves for the AeroSpace tiling window manager</string>
+		<key>SDKVersion</key>
+		<integer>1</integer>
+		<key>Detect</key>
+		<dict>
+			<key>Executables</key>
+			<array>
+				<string>/opt/homebrew/bin/aerospace</string>
+				<string>/usr/local/bin/aerospace</string>
+			</array>
+			<key>BundleIdentifiers</key>
+			<array>
+				<string>bobko.aerospace</string>
+			</array>
+		</dict>
+	</dict>
+</dict>
+</plist>

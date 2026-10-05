@@ -23,6 +23,18 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 mkdir -p "$APP/Contents/Frameworks"
 cp "$BIN_DIR/libMercuryPluginKit.dylib" "$APP/Contents/Frameworks/"
 
+# Each plugin library becomes Contents/PlugIns/<Name>.mercuryplugin, with its manifest.
+# Format: <bundle name>:<SwiftPM product>:<manifest>
+PLUGINS=("AeroSpace:AeroSpacePlugin:Sources/Plugins/AeroSpace/Info.plist")
+mkdir -p "$APP/Contents/PlugIns"
+for plugin in "${PLUGINS[@]}"; do
+  IFS=: read -r name product manifest <<<"$plugin"
+  contents="$APP/Contents/PlugIns/$name.mercuryplugin/Contents"
+  mkdir -p "$contents/MacOS"
+  cp "$BIN_DIR/lib$product.dylib" "$contents/MacOS/$name"
+  cp "$manifest" "$contents/Info.plist"
+done
+
 # Sign with a stable identity when available so Accessibility/Microphone grants survive
 # rebuilds; ad-hoc signatures change every build and macOS forgets the grant.
 IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development|Developer ID Application/ {print $2; exit}')"
@@ -38,6 +50,9 @@ else
 fi
 # Inside out: nested code first, the app last.
 codesign "${SIGN[@]}" "$APP/Contents/Frameworks/libMercuryPluginKit.dylib"
+for bundle in "$APP"/Contents/PlugIns/*.mercuryplugin; do
+  codesign "${SIGN[@]}" "$bundle"
+done
 # (The odd expansion keeps an empty array legal under `set -u` in macOS's bash 3.2.)
 codesign "${SIGN[@]}" ${ENTITLEMENTS[@]+"${ENTITLEMENTS[@]}"} "$APP"
 echo "Built $APP (signed: ${IDENTITY:-ad-hoc})"

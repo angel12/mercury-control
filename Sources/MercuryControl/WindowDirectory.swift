@@ -22,24 +22,28 @@ enum WindowDirectory {
         var label: String { title.isEmpty ? app : "\(title) \(app)" }
     }
 
-    /// The first built-in plugin's window provider: it sees windows on every workspace, which
-    /// Accessibility alone can't.
-    static let provider: (any WindowProvider)? = BuiltInPlugins.all.lazy.compactMap { $0.windowProvider }.first
+    /// The first switched-on plugin's window provider (it sees windows on every workspace, which
+    /// Accessibility alone can't). Read per call, so turning a plugin on or off applies at once.
+    @MainActor static var provider: (any WindowProvider)? { PluginRegistry.shared.windowProvider }
+
+    private static func currentProvider() async -> (any WindowProvider)? {
+        await MainActor.run { provider }
+    }
 
     static func all() async -> [Window] {
-        if let provider, let windows = await ask("windows", { await provider.windows() }) ?? nil, !windows.isEmpty {
+        if let provider = await currentProvider(), let windows = await ask("windows", { await provider.windows() }) ?? nil, !windows.isEmpty {
             return await providerWindows(windows)
         }
         return await axWindows()
     }
 
     static func focusedSpace() async -> String? {
-        guard let provider else { return nil }
+        guard let provider = await currentProvider() else { return nil }
         return await ask("focusedSpace", { await provider.focusedSpace() }) ?? nil
     }
 
     static func focusedWindowID() async -> String? {
-        guard let provider else { return nil }
+        guard let provider = await currentProvider() else { return nil }
         return await ask("focusedWindowID", { await provider.focusedWindowID() }) ?? nil
     }
 

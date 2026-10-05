@@ -4,6 +4,11 @@ import PackageDescription
 let package = Package(
     name: "MercuryControl",
     platforms: [.macOS(.v15)],
+    products: [
+        // Each plugin is its own dynamic library; scripts/build-app.sh wraps it into
+        // Contents/PlugIns/<Name>.mercuryplugin. The app never links one.
+        .library(name: "AeroSpacePlugin", type: .dynamic, targets: ["AeroSpacePlugin"]),
+    ],
     dependencies: [
         .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.17.4"),
         // The plugin SDK: the only module a plugin may import (see its Package.swift).
@@ -16,7 +21,8 @@ let package = Package(
         .target(
             name: "AeroSpacePlugin",
             dependencies: [.product(name: "MercuryPluginKit", package: "MercuryPluginKit")],
-            path: "Sources/Plugins/AeroSpace"
+            path: "Sources/Plugins/AeroSpace",
+            exclude: ["Info.plist"]
         ),
         // The menu-bar app: overlay, permissions, hotkey, audio, accessibility.
         .executableTarget(
@@ -24,7 +30,6 @@ let package = Package(
             dependencies: [
                 "MercuryCore",
                 .product(name: "MercuryPluginKit", package: "MercuryPluginKit"),
-                "AeroSpacePlugin",
                 .product(name: "FluidAudio", package: "FluidAudio"),
             ],
             // The SDK dylib ships in Contents/Frameworks. Must be set at link time: there's no

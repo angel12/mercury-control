@@ -276,7 +276,7 @@ final class AppModel {
         }
         if pendingConfirmation != nil, await answerConfirmation(heard) { return }
         guard let text = applyWakeWord(heard) else { return }
-        let command = CommandParser.parse(text, plugins: BuiltInPlugins.all) { [log] phrase, ids in
+        let command = CommandParser.parse(text, plugins: PluginRegistry.shared.active) { [log] phrase, ids in
             log.info("Plugin conflict on “\(phrase)”: \(ids[0]) (used), \(ids.dropFirst().joined(separator: ", "))")
         }
         let hadDraft = pendingSend != nil
@@ -463,7 +463,7 @@ final class AppModel {
     // MARK: - Plugins
 
     private func performPlugin(id: String, _ command: PluginCommand, heard text: String) async {
-        guard let plugin = BuiltInPlugins.all.first(where: { $0.id == id }) else {
+        guard let plugin = PluginRegistry.shared.plugin(id: id) else {
             log.error("No plugin “\(id)”")
             send(.failed("No plugin \(id)"))
             return
@@ -865,7 +865,7 @@ final class AppModel {
             return true
         case nil:
             // A word or two that isn't a command is most likely noise ("Oh.", "Hmm"): keep waiting.
-            if case .other = CommandParser.parse(text, plugins: BuiltInPlugins.all), CommandParser.normalizedWords(text).count <= 2 {
+            if case .other = CommandParser.parse(text, plugins: PluginRegistry.shared.active), CommandParser.normalizedWords(text).count <= 2 {
                 log.info("Still waiting for yes/no (heard “\(text)”)")
                 send(.actionFinished)
                 return true
