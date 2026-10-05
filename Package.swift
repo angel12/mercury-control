@@ -10,7 +10,7 @@ let package = Package(
     targets: [
         // The plugin SDK: the only module a plugin may import. No dependencies, so it can later
         // ship as the one shared framework that runtime-loaded plugin bundles link against.
-        .target(name: "MercuryPluginKit"),
+        .target(name: "MercuryPluginKit", exclude: ["README.md"]),
         // Pure, testable logic: status state machine, command parsing and matching.
         .target(name: "MercuryCore", dependencies: ["MercuryPluginKit"]),
         // AeroSpace window-manager control, as a plugin: depends on the SDK only.
