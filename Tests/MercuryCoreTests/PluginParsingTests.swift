@@ -129,4 +129,20 @@ struct QuietHost: PluginHost {
         #expect(result == .failed("Hanger didn't respond"))
         #expect(ContinuousClock.now - start < .seconds(1))
     }
+
+    @Test func withTimeoutReturnsTheValue() async {
+        #expect(await PluginRunner.withTimeout(.seconds(5)) { 42 } == 42)
+    }
+
+    @Test func withTimeoutGivesUpOnHungWork() async {
+        let start = ContinuousClock.now
+        let result: Int? = await PluginRunner.withTimeout(.milliseconds(100)) {
+            // Ignores cancellation, like a stuck subprocess.
+            let until = ContinuousClock.now + .seconds(2)
+            while ContinuousClock.now < until { try? await Task.sleep(for: .milliseconds(20)) }
+            return 42
+        }
+        #expect(result == nil)
+        #expect(ContinuousClock.now - start < .seconds(1))
+    }
 }

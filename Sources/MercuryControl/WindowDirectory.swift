@@ -27,16 +27,32 @@ enum WindowDirectory {
     static let provider: (any WindowProvider)? = BuiltInPlugins.all.lazy.compactMap { $0.windowProvider }.first
 
     static func all() async -> [Window] {
-        if let provider, let windows = await provider.windows(), !windows.isEmpty { return await providerWindows(windows) }
+        if let provider, let windows = await ask("windows", { await provider.windows() }) ?? nil, !windows.isEmpty {
+            return await providerWindows(windows)
+        }
         return await axWindows()
     }
 
     static func focusedSpace() async -> String? {
-        await provider?.focusedSpace()
+        guard let provider else { return nil }
+        return await ask("focusedSpace", { await provider.focusedSpace() }) ?? nil
     }
 
     static func focusedWindowID() async -> String? {
-        await provider?.focusedWindowID()
+        guard let provider else { return nil }
+        return await ask("focusedWindowID", { await provider.focusedWindowID() }) ?? nil
+    }
+
+    /// Provider calls normally take tens of milliseconds and hold up "another X" and "talk to";
+    /// past this, the provider counts as unavailable and Accessibility takes over.
+    private static let providerTimeout: Duration = .seconds(2)
+    private static let log = Log("windows")
+
+    /// The provider's answer, or nil if it doesn't answer in time.
+    private static func ask<T: Sendable>(_ call: String, _ work: @escaping @Sendable () async -> T) async -> T? {
+        if let answer = await PluginRunner.withTimeout(providerTimeout, work) { return answer }
+        log.error("Window provider didn't answer \(call) within \(providerTimeout)")
+        return nil
     }
 
     private static func providerWindows(_ windows: [PluginWindow]) async -> [Window] {
@@ -86,7 +102,7 @@ enum WindowDirectory {
     /// Activates the window's app and brings that exact window to the front (un-minimising it).
     @MainActor
     static func focus(_ window: Window) async throws {
-        if let id = window.providerID, let provider, await provider.focus(windowID: id) {
+        if let id = window.providerID, let provider, await ask("focus", { await provider.focus(windowID: id) }) == true {
             return
         }
         guard let element = window.element else { return }
