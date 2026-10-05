@@ -137,10 +137,16 @@ private func withPlugin(_ change: (inout [String: Any]) -> Void) -> [String: Any
     }
 
     @Test func orderKeepsSavedDropsMissingAppendsNewByName() {
-        let r = PluginRoster.resolve([entry("zed", name: "Zed"), entry("c", name: "Charlie"), entry("b", name: "Bravo"), entry("a", name: "Alpha")],
-                                     hostSDKVersion: 1, savedEnabled: [:], savedOrder: ["c", "gone", "zed"])
-        #expect(r.order == ["c", "zed", "a", "b"])
-        #expect(r.decisions.map(\.entry.manifest.id) == ["c", "zed", "a", "b"])
+        let r = PluginRoster.resolve([entry("a", name: "Zulu"), entry("x", name: "Alpha"), entry("c", name: "Charlie"), entry("z", name: "Bravo")],
+                                     hostSDKVersion: 1, savedEnabled: [:], savedOrder: ["z", "gone", "c"])
+        #expect(r.order == ["z", "c", "x", "a"])
+        #expect(r.decisions.map(\.entry.manifest.id) == ["z", "c", "x", "a"])
+    }
+
+    @Test func firstFoundWrongSDKThenDuplicateCorrectSDK() {
+        let r = PluginRoster.resolve([entry("a", sdk: 2, file: "a1"), entry("a", sdk: 1, file: "a2")], hostSDKVersion: 1,
+                                     savedEnabled: [:], savedOrder: [])
+        #expect(states(r) == ["a:needsUpdate", "a:duplicate"])
     }
 }
 
@@ -148,7 +154,7 @@ private func withPlugin(_ change: (inout [String: Any]) -> Void) -> [String: Any
     @Test func describesErrors() {
         #expect(PluginLoadError.missingEntryPoint.description == "it has no mercury_plugin_entry function")
         #expect(PluginLoadError.refused.description == "it doesn't support this version of Mercury Control")
-        #expect(PluginLoadError.idMismatch(manifest: "a", plugin: "b").description == "its manifest says \"a\" but its code says \"b\"")
+        #expect(PluginLoadError.idMismatch(manifest: "a", plugin: "b").description == "its manifest says \u{201C}a\u{201D} but its code says \u{201C}b\u{201D}")
         #expect(PluginLoadError.openFailed("bad").description == "bad")
     }
 }

@@ -19,7 +19,7 @@ public enum PluginLoadError: Error, Equatable, CustomStringConvertible {
         case .openFailed(let reason): reason
         case .missingEntryPoint: "it has no mercury_plugin_entry function"
         case .refused: "it doesn't support this version of Mercury Control"
-        case .idMismatch(let manifest, let plugin): "its manifest says \"\(manifest)\" but its code says \"\(plugin)\""
+        case .idMismatch(let manifest, let plugin): "its manifest says \u{201C}\(manifest)\u{201D} but its code says \u{201C}\(plugin)\u{201D}"
         }
     }
 }
