@@ -1066,13 +1066,18 @@ final class AppModel {
         history.removeAll()
     }
 
-    private func show(_ feedback: Feedback) {
+    /// A message not tied to anything heard (e.g. plugins switched on at launch); stays up longer.
+    func announce(_ message: String) {
+        show(Feedback(heard: "", result: message, succeeded: true), for: .seconds(8))
+    }
+
+    private func show(_ feedback: Feedback, for duration: Duration = .seconds(2.5)) {
         self.feedback = feedback
         history.insert(HistoryEntry(date: Date(), heard: feedback.heard, result: feedback.result, succeeded: feedback.succeeded), at: 0)
         if history.count > 200 { history.removeLast(history.count - 200) }
         feedbackTask?.cancel()
         feedbackTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(2.5))
+            try? await Task.sleep(for: duration)
             guard !Task.isCancelled else { return }
             self?.feedback = nil
         }
