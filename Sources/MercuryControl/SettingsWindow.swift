@@ -3,11 +3,11 @@ import MercuryCore
 import ServiceManagement
 import SwiftUI
 
-/// The settings window (General, Eyes, Recent Actions). A plain NSWindow rather than a SwiftUI
+/// The settings window (General, Eyes, Recent Actions, Plugins). A plain NSWindow rather than a SwiftUI
 /// `Settings` scene: a menu-bar-only app has to activate itself for the window to come forward.
 @MainActor
 final class SettingsWindowController {
-    enum Tab: Hashable { case general, eyes, history }
+    enum Tab: Hashable { case general, eyes, history, plugins }
 
     @Observable final class Selection {
         var tab: Tab = .general
@@ -67,6 +67,9 @@ private struct SettingsView: View {
             HistoryList(model: model)
                 .tabItem { Label("Recent Actions", systemImage: "clock") }
                 .tag(SettingsWindowController.Tab.history)
+            PluginSettings(registry: .shared)
+                .tabItem { Label("Plugins", systemImage: "puzzlepiece.extension") }
+                .tag(SettingsWindowController.Tab.plugins)
         }
         .frame(minWidth: 520, minHeight: 440)
     }
@@ -221,7 +224,9 @@ private struct HistoryList: View {
                         Image(systemName: entry.succeeded ? "checkmark.circle.fill" : "questionmark.circle")
                             .foregroundStyle(entry.succeeded ? .green : .secondary)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("“\(entry.heard)”").fontWeight(.medium)
+                            if !entry.heard.isEmpty {
+                                Text("“\(entry.heard)”").fontWeight(.medium)
+                            }
                             Text(entry.result).font(.callout).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -240,5 +245,73 @@ private struct HistoryList: View {
             }
             .padding(10)
         }
+    }
+}
+
+/// Settings → Plugins: switch plugins on or off, and drag to set which wins a shared phrase.
+private struct PluginSettings: View {
+    let registry: PluginRegistry
+
+    var body: some View {
+        // A List, not a Form: drag-to-reorder (onMove) needs one.
+        List {
+            Section {
+                ForEach(registry.orderedRows) { row in
+                    PluginRow(row: row, showsHandle: registry.orderedRows.count > 1, registry: registry)
+                }
+                .onMove { registry.move(fromOffsets: $0, toOffset: $1) }
+            } header: {
+                Text("Plugins add voice commands for other apps. Higher in the list wins when two plugins understand the same phrase.")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .textCase(nil)
+            }
+            if !registry.problemRows.isEmpty {
+                Section("Problems") {
+                    ForEach(registry.problemRows) { row in
+                        PluginRow(row: row, showsHandle: false, registry: registry)
+                    }
+                }
+            }
+        }
+        .overlay {
+            if registry.rows.isEmpty {
+                ContentUnavailableView("No plugins", systemImage: "puzzlepiece.extension",
+                                       description: Text("This copy of Mercury Control has no plugins."))
+            }
+        }
+    }
+}
+
+private struct PluginRow: View {
+    let row: PluginRegistry.Row
+    let showsHandle: Bool
+    let registry: PluginRegistry
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            if showsHandle {
+                Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary)
+            }
+            Toggle("", isOn: Binding(get: { row.isOn }, set: { registry.setEnabled(row.pluginID, $0) }))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .disabled(!row.canToggle)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline) {
+                    if row.hasProblem {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.yellow)
+                    }
+                    Text(row.name).fontWeight(.medium)
+                    Spacer()
+                    Text(row.version).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }
+                if !row.summary.isEmpty {
+                    Text(row.summary).font(.callout).foregroundStyle(.secondary)
+                }
+                Text(row.statusText).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
     }
 }

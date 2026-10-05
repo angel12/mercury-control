@@ -47,7 +47,7 @@ Overlay (screen border, gaze dot, mascot) ◄── status
 | Screen reading | Accessibility API (`AXUIElement`) on the front window: visible, clickable items with labels and positions |
 | Target choice | Fuzzy-match the utterance against visible labels → top ≤25 → optionally [Cua S1](https://github.com/trycua/cua/tree/main/libs/cua-s1) (`cua-ai/cua-s1-4b-0.2`) in a local Python helper |
 | Actions | `AXPress` first → `CGEvent` click at the element's centre → scroll-wheel events → keyboard shortcuts (⌘W etc.) → `NSWorkspace` / AX for apps and windows |
-| Plugins | `MercuryPluginKit` SDK; compiled-in plugins listed in `BuiltInPlugins.swift` (AeroSpace today), later runtime-loaded bundles. Plugins parse their own phrases (after core fixed phrases, before catch-alls) and may provide windows across workspaces. See `Sources/MercuryPluginKit/README.md` |
+| Plugins | `MercuryPluginKit` SDK (shared dynamic library, library evolution) in `Packages/MercuryPluginKit`. Plugins are signed `.mercuryplugin` bundles in `Contents/PlugIns`, loaded at runtime with `dlopen` when switched on — automatically the first time their app is detected, or in Settings → Plugins (which also sets priority). Plugins parse their own phrases (after core fixed phrases, before catch-alls) and may provide windows across workspaces. See `Packages/MercuryPluginKit/Sources/MercuryPluginKit/README.md` |
 | Overlay | Transparent, click-through, full-screen `NSPanel` per display: glow border, mascot, (later) gaze dot |
 | Eyes (later) | AVFoundation webcam + Vision face landmarks → 9-point calibration → regression → smoothing filter. Ref: [MacGaze](https://github.com/AACTools/MacGaze) |
 

@@ -34,10 +34,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var onboardingWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CommandLine.arguments.contains("--list-plugins") {
+            // Diagnostic: report every bundled plugin's state and quit, touching no settings.
+            print(PluginRegistry.diagnose(pluginsURL: Bundle.main.builtInPlugInsURL), terminator: "")
+            exit(0)
+        }
+        PluginRegistry.shared.start()
         overlay = OverlayController(model: model, mascot: mascot)
         mascotController = MascotController(model: model, mascot: mascot) { [weak self] tab in self?.showSettings(tab) }
         hotkey = GlobalHotkey { [model] in model.send(.toggleMute) }
         model.start()
+        let found = PluginRegistry.shared.turnedOnAutomatically
+        if !found.isEmpty {
+            let names = ListFormatter.localizedString(byJoining: found)
+            model.announce(found.count == 1
+                ? "\(names) found — its plugin is on. Turn it off in Settings → Plugins."
+                : "\(names) found — their plugins are on. Turn them off in Settings → Plugins.")
+        }
         _ = gazeDot
         let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--locate"), i + 1 < args.count {

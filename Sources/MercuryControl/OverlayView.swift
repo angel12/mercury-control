@@ -126,9 +126,11 @@ private struct FeedbackBubble: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("“\(feedback.heard)”")
-                .font(.callout.weight(.medium))
-                .lineLimit(2)
+            if !feedback.heard.isEmpty {
+                Text("“\(feedback.heard)”")
+                    .font(.callout.weight(.medium))
+                    .lineLimit(2)
+            }
             Label(feedback.result, systemImage: feedback.succeeded ? "checkmark.circle.fill" : "questionmark.circle")
                 .font(.caption)
                 .foregroundStyle(feedback.succeeded ? .green : .secondary)

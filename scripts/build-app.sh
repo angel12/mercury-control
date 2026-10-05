@@ -19,13 +19,61 @@ for bundle in "$BIN_DIR"/*.bundle; do
 done
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 
+# The plugin SDK is one shared library: the app and every plugin link this copy.
+mkdir -p "$APP/Contents/Frameworks"
+cp "$BIN_DIR/libMercuryPluginKit.dylib" "$APP/Contents/Frameworks/"
+
+# Each plugin library becomes Contents/PlugIns/<Name>.mercuryplugin, with its manifest.
+# Format: <bundle name>:<SwiftPM product>:<manifest>
+PLUGINS=("AeroSpace:AeroSpacePlugin:Sources/Plugins/AeroSpace/Info.plist")
+mkdir -p "$APP/Contents/PlugIns"
+for plugin in "${PLUGINS[@]}"; do
+  IFS=: read -r name product manifest <<<"$plugin"
+  contents="$APP/Contents/PlugIns/$name.mercuryplugin/Contents"
+  mkdir -p "$contents/MacOS"
+  cp "$BIN_DIR/lib$product.dylib" "$contents/MacOS/$name"
+  cp "$manifest" "$contents/Info.plist"
+done
+
+# SwiftPM leaves absolute rpaths into this machine's build and toolchain folders; a library
+# dropped there could be loaded instead of the bundled SDK. Keep only relative and /usr/lib ones.
+strip_rpaths() {
+  local rpath
+  while IFS= read -r rpath; do
+    install_name_tool -delete_rpath "$rpath" "$1"
+  done < <(otool -l "$1" | awk '$1 == "path" && $2 ~ /^\// && $2 !~ /^\/usr\/lib\// {print $2}' |
+           sort -u)
+}
+strip_rpaths "$APP/Contents/MacOS/MercuryControl"
+strip_rpaths "$APP/Contents/Frameworks/libMercuryPluginKit.dylib"
+for binary in "$APP"/Contents/PlugIns/*.mercuryplugin/Contents/MacOS/*; do
+  strip_rpaths "$binary"
+done
+
 # Sign with a stable identity when available so Accessibility/Microphone grants survive
 # rebuilds; ad-hoc signatures change every build and macOS forgets the grant.
 IDENTITY="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development|Developer ID Application/ {print $2; exit}')"
-codesign --force --sign "${IDENTITY:--}" "$APP"
+if [[ -n "$IDENTITY" ]]; then
+  # Hardened runtime, as a release will have: Library Validation then loads only plugins
+  # signed by this same team.
+  SIGN=(--force --sign "$IDENTITY" --options runtime)
+  ENTITLEMENTS=(--entitlements Resources/MercuryControl.entitlements)
+else
+  # Ad hoc: no hardened runtime, which would refuse the app's own ad-hoc-signed plugins.
+  SIGN=(--force --sign -)
+  ENTITLEMENTS=()
+fi
+# Inside out: nested code first, the app last.
+codesign "${SIGN[@]}" "$APP/Contents/Frameworks/libMercuryPluginKit.dylib"
+for bundle in "$APP"/Contents/PlugIns/*.mercuryplugin; do
+  codesign "${SIGN[@]}" "$bundle"
+done
+# (The odd expansion keeps an empty array legal under `set -u` in macOS's bash 3.2.)
+codesign "${SIGN[@]}" ${ENTITLEMENTS[@]+"${ENTITLEMENTS[@]}"} "$APP"
 echo "Built $APP (signed: ${IDENTITY:-ad-hoc})"
 
 if [[ " $* " == *" --run "* ]]; then
   pkill -x MercuryControl 2>/dev/null || true
+  for _ in {1..30}; do pgrep -x MercuryControl >/dev/null || break; sleep 0.1; done
   open "$APP"
 fi
