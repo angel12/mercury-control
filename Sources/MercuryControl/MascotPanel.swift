@@ -251,6 +251,11 @@ private final class MascotMouseView: NSView {
     }
 
     override func mouseDown(with event: NSEvent) {
+        // ⌃-click is a right-click on the Mac; it opens the menu rather than running the action.
+        if event.modifierFlags.contains(.control) {
+            if let menu = makeMenu() { NSMenu.popUpContextMenu(menu, with: event, for: self) }
+            return
+        }
         guard let window else { return }
         press = (NSEvent.mouseLocation, window.frame.origin)
         dragging = false
