@@ -82,7 +82,7 @@ public protocol MercuryPlugin: Sendable {
 
 public struct Utterance: Sendable {
     public let transcript: String
-    public let rawWords: [String]   // CommandParser.normalizedWords: lowercased, no punctuation, keeps "a"
+    public let rawWords: [String]   // lowercased, no punctuation, leading fillers dropped; keeps articles ("a")
     public let words: [String]      // CommandParser.coreWords: fillers and articles removed
 }
 
@@ -115,7 +115,7 @@ Decisions:
   - `.refused(text)` → failure feedback, `.actionFinished` (matches today's "No workspace X" path)
   - `.failed(text)` → failure feedback, `.failed(text)`
   `.actionStarted` is sent before `perform` is awaited, as today.
-- **Timeout:** the host races `perform` against 5 s; on timeout it reports `.failed("<displayName>
+- **Timeout:** `MercuryCore.PluginRunner` (testable) races `perform` against 5 s; on timeout it reports `.failed("<displayName>
   didn't respond")` and logs it.
 - **No `isAvailable`:** with no `aerospace` binary the plugin still parses its phrases and returns
   `.refused("Workspaces need AeroSpace")`, preserving today's behaviour (better than falling through
@@ -167,8 +167,8 @@ Within one parse pass (`parseExactly`):
 3. **Plugins** — build one `Utterance`; ask each plugin whose `triggerWords` intersect
    `rawWords ∪ words`. Collect every non-nil claim. First claim (priority order) wins; if more than
    one plugin claimed, log `Plugin conflict on “<phrase>”: <winner> (used), <others>`.
-   (The log goes through a `conflictLog` closure parameter or return value — MercuryCore has no
-   logger; the plan chooses the mechanism.)
+   (Reported through an `onConflict: (phrase, pluginIDs) -> Void` parameter, defaulting to a
+   no-op — MercuryCore has no logger; the app logs it.)
 4. The remaining core parsers in their current order (other window, quit, deictic, agent, typing,
    key, URL, tab, scroll, switch, …), then `.other`.
 
