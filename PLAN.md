@@ -87,8 +87,15 @@ Overlay (screen border, gaze dot, mascot) ◄── status
    workspace control — "switch to workspace 3 / C / charlie", next/previous/last workspace,
    "move this window to workspace 2 (and follow it)", "join with left/right/up/down", "move window left/right" (or "unjoin right") to move a window out of its container, layouts (tiles/accordion, tiling/floating, horizontal/vertical, with toggles); unknown names are refused rather than
    creating a stray workspace. Limit: sessions must be visible (sidebar open).
-7. **Safety and polish** — confirm risky clicks (send, delete, buy, post), "stop" word, recent
-   actions log, settings window.
+7. 🧪 **Safety and polish** — risky clicks (a button/link/menu item of ≤6 words naming delete,
+   remove, trash, send, post, publish, submit, buy, pay, check out, place order, sign/log out,
+   unsubscribe, block, leave…) are outlined and wait 8 s for "yes"/"no" (`RiskPolicy`;
+   Settings → Safety). One- or two-word noise doesn't cancel the wait; a real command does. A stray
+   "yes"/"no" with nothing pending does nothing. "Stop" / "cancel" / "never mind" decline a
+   pending click, drop an unsent draft, end typing, or press a visible Stop/Cancel button —
+   never a fuzzy match. Optional wake word (always-on only): "Mercury, …", or "Mercury" then the
+   command within 6 s; everything else is ignored. Settings window (General / Eyes / Recent
+   Actions, ⌘,), open at login. Recent actions are kept in memory only (last 200).
 
 ## Deferred: Cua Driver for input delivery
 
@@ -120,7 +127,8 @@ alternative for WebKit/AppKit only: port the minimal SkyLight post-to-pid path t
 - **Webcam gaze accuracy** — ~2–4 cm error; use for regions, not pixels.
 - **Accessibility coverage** — good in Safari/Chrome, thin in some Electron/canvas apps. Later
   fallback: screenshots (S1 image mode or OCR).
-- **Always-on false triggers** — voice detection + short command grammar + confidence threshold.
+- **Always-on false triggers** — voice detection, a 14-word cap on on-screen targets, risky-click
+  confirmation, and the optional "Mercury" wake word (or hold-to-talk).
 - **Bluetooth mics** — AirPods switch profile (48 → 24 kHz) when the mic opens, which stops
   `AVAudioEngine`; `MicrophoneCapture` rebuilds the engine once the device settles.
 - **Main-thread pacing** — a background menu-bar app is App Napped, and full-screen SwiftUI

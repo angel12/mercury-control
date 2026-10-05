@@ -24,6 +24,22 @@ final class AppModel {
         var succeeded: Bool
     }
 
+    /// One line of the Recent Actions list.
+    struct HistoryEntry: Identifiable {
+        let id = UUID()
+        let date: Date
+        let heard: String
+        let result: String
+        let succeeded: Bool
+    }
+
+    /// A risky click waiting for "yes".
+    private struct PendingConfirmation {
+        let label: String
+        let heard: String
+        let run: @MainActor () async -> Void
+    }
+
     private(set) var status: AssistantStatus = .listening
     private(set) var engineState: EngineState = .loading
     private(set) var feedback: Feedback?
@@ -36,6 +52,27 @@ final class AppModel {
     private(set) var highlight: CGRect?
     /// End of speech → action done, for the most recent command.
     private(set) var lastLatency: TimeInterval?
+    /// Everything heard and done this session, newest first (in memory only).
+    private(set) var history: [HistoryEntry] = []
+    /// "Click “Delete”? Say yes or no", shown by the mascot while a risky click waits.
+    private(set) var confirmationPrompt: String?
+    private var pendingConfirmation: PendingConfirmation?
+    private var confirmationTask: Task<Void, Never>?
+    /// "Mercury" said on its own: the next utterance is a command even without the wake word.
+    private var wakeArmedUntil: Date?
+
+    /// Ask "yes or no" before clicking controls that delete, send, post, buy or sign out.
+    var confirmRiskyClicks: Bool = UserDefaults.standard.object(forKey: "confirmRiskyClicks") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(confirmRiskyClicks, forKey: "confirmRiskyClicks") }
+    }
+    /// Always-on only: act on utterances that start with "Mercury"; ignore the rest of the room.
+    var requireWakeWord: Bool = UserDefaults.standard.bool(forKey: "requireWakeWord") {
+        didSet {
+            UserDefaults.standard.set(requireWakeWord, forKey: "requireWakeWord")
+            wakeArmedUntil = nil
+            log.info("Wake word \(requireWakeWord ? "required" : "off")")
+        }
+    }
     let permissions = PermissionsModel()
     let s1 = S1Service()
     private let holdKey = HoldKeyMonitor()
@@ -86,6 +123,7 @@ final class AppModel {
         let previous = status
         status = status.applying(event)
         if previous.isMuted != status.isMuted { updateMicrophone() }
+        if status.isMuted, pendingConfirmation != nil { endConfirmation() }
 
         recoveryTask?.cancel()
         if case .error = status {
@@ -230,12 +268,15 @@ final class AppModel {
         }
     }
 
-    private func perform(_ text: String) async {
-        guard !text.isEmpty else {
+    private func perform(_ heard: String) async {
+        guard !heard.isEmpty else {
             send(.actionFinished) // noise, a cough, etc.
             return
         }
+        if pendingConfirmation != nil, await answerConfirmation(heard) { return }
+        guard let text = applyWakeWord(heard) else { return }
         let command = CommandParser.parse(text)
+        let hadDraft = pendingSend != nil
         if let pending = pendingSend {
             pendingSend = nil
             let spoken = CommandParser.normalizedWords(text).joined(separator: " ")
@@ -258,6 +299,8 @@ final class AppModel {
             show(Feedback(heard: text, result: "Muted", succeeded: true))
             send(.actionFinished)
             send(.toggleMute)
+        case .cancel:
+            await cancel(heard: text, hadDraft: hadDraft)
         case .dictate(let body, let thenStop):
             dictating = !thenStop
             dictatedSinceStart = false
@@ -305,6 +348,11 @@ final class AppModel {
                 show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
                 send(.failed(error.localizedDescription))
             }
+        case .other where CommandParser.confirmationReply(text) != nil:
+            // A stray "yes" / "no" (nothing to confirm) is conversation, not a click target.
+            log.info("Nothing to confirm; ignoring “\(text)”")
+            snapshotTask = nil
+            send(.actionFinished)
         case .other:
             await performOnScreen(text)
         case .clickGaze:
@@ -682,7 +730,7 @@ final class AppModel {
     private func dictate(_ text: String, command: Command) async {
         let spoken = CommandParser.normalizedWords(text).joined(separator: " ")
         switch (command, spoken) {
-        case (.stopDictation, _), (.mute, _):
+        case (.stopDictation, _), (.mute, _), (.cancel, _):
             dictating = false
             log.info("Dictation off")
             show(Feedback(heard: text, result: "Stopped typing", succeeded: true))
@@ -790,12 +838,27 @@ final class AppModel {
         }
 
         guard let target = await chooseTarget(text, candidates: candidates, snapshot: snapshot) else { return }
+        await act(on: target, handle: snapshot.handles[target.id], heard: text)
+    }
+
+    /// Clicks the element, or asks first if it looks risky.
+    private func act(on target: ScreenElement, handle: AXHandle?, heard text: String) async {
+        if confirmRiskyClicks, let risk = RiskPolicy.risk(label: target.label, role: target.role) {
+            askToConfirm(target, risk: risk, heard: text) { [weak self] in
+                await self?.press(target, handle: handle, heard: text)
+            }
+            return
+        }
+        await press(target, handle: handle, heard: text)
+    }
+
+    private func press(_ target: ScreenElement, handle: AXHandle?, heard text: String) async {
         send(.actionStarted)
         flashHighlight(target.frame)
         try? await Task.sleep(for: .milliseconds(150)) // let the outline register before the page changes
         let actionStarted = Date()
         do {
-            let result = try await executor.press(target, handle: snapshot.handles[target.id])
+            let result = try await executor.press(target, handle: handle)
             log.info("Action took \(Int(Date().timeIntervalSince(actionStarted) * 1000)) ms: \(result)")
             recordLatency()
             show(Feedback(heard: text, result: result, succeeded: true))
@@ -805,6 +868,115 @@ final class AppModel {
             show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
             send(.failed(error.localizedDescription))
         }
+    }
+
+    // MARK: - Safety
+
+    /// Outlines the control and waits up to 8 s for "yes" (or "no").
+    private func askToConfirm(_ target: ScreenElement, risk: String, heard text: String, run: @escaping @MainActor () async -> Void) {
+        endConfirmation()
+        log.info("Risky (“\(risk)”): asking before pressing \(target.role) “\(target.label)”")
+        highlightTask?.cancel()
+        highlight = target.frame
+        let label = target.label.count > 40 ? String(target.label.prefix(40)) + "…" : target.label
+        pendingConfirmation = PendingConfirmation(label: label, heard: text, run: run)
+        confirmationPrompt = "Click “\(label)”? Say “yes” or “no”."
+        confirmationTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            guard !Task.isCancelled, let self, let pending = self.pendingConfirmation else { return }
+            self.log.info("No answer; didn't press “\(pending.label)”")
+            self.endConfirmation()
+            self.show(Feedback(heard: pending.heard, result: "Didn't click “\(pending.label)” (no answer)", succeeded: false))
+        }
+        recordLatency()
+        send(.actionFinished)
+    }
+
+    private func endConfirmation() {
+        pendingConfirmation = nil
+        confirmationPrompt = nil
+        confirmationTask?.cancel()
+        highlight = nil
+    }
+
+    /// Handles the reply to a pending confirmation. Returns false when the utterance is
+    /// something else, to be run as a normal command (which drops the confirmation).
+    private func answerConfirmation(_ text: String) async -> Bool {
+        guard let pending = pendingConfirmation else { return false }
+        switch CommandParser.confirmationReply(text) {
+        case .yes:
+            log.info("Confirmed: pressing “\(pending.label)”")
+            endConfirmation()
+            await pending.run()
+            return true
+        case .no:
+            log.info("Declined: not pressing “\(pending.label)”")
+            endConfirmation()
+            show(Feedback(heard: text, result: "Cancelled — didn't click “\(pending.label)”", succeeded: true))
+            send(.actionFinished)
+            return true
+        case nil:
+            // A word or two that isn't a command is most likely noise ("Oh.", "Hmm"): keep waiting.
+            if case .other = CommandParser.parse(text), CommandParser.normalizedWords(text).count <= 2 {
+                log.info("Still waiting for yes/no (heard “\(text)”)")
+                send(.actionFinished)
+                return true
+            }
+            log.info("Left “\(pending.label)” unclicked; running “\(text)” instead")
+            endConfirmation()
+            return false
+        }
+    }
+
+    /// With the wake word required (always-on only), returns the command after "Mercury", or
+    /// nil if the utterance wasn't addressed to Mercury (or was just "Mercury").
+    private func applyWakeWord(_ text: String) -> String? {
+        guard requireWakeWord, listeningMode == .alwaysOn, !dictating, pendingSend == nil else { return text }
+        switch WakeWord.match(text) {
+        case .command(let rest):
+            wakeArmedUntil = nil
+            return rest
+        case .alone:
+            wakeArmedUntil = Date().addingTimeInterval(6)
+            log.info("Wake word: listening for a command")
+            show(Feedback(heard: text, result: "Go ahead…", succeeded: true))
+            snapshotTask = nil
+            send(.actionFinished)
+            return nil
+        case .absent:
+            if let until = wakeArmedUntil, Date() < until {
+                wakeArmedUntil = nil
+                return text
+            }
+            log.info("Ignored (no wake word): “\(text)”")
+            snapshotTask = nil
+            send(.actionFinished)
+            return nil
+        }
+    }
+
+    /// "Stop" / "cancel" / "never mind" with no confirmation pending (that case is handled as
+    /// a "no"): drop a pending draft, or press a visible Stop/Cancel button; never anything else.
+    private func cancel(heard text: String, hadDraft: Bool) async {
+        if hadDraft {
+            show(Feedback(heard: text, result: "Draft left unsent", succeeded: true))
+            send(.actionFinished)
+            return
+        }
+        let words = CommandParser.normalizedWords(text)
+        if let word = words.first, ["stop", "cancel"].contains(word), AXIsProcessTrusted(),
+           let snapshot = await ElementCollector.snapshot(),
+           let button = snapshot.elements.first(where: { element in
+               CommandParser.normalizedWords(element.label).first == word
+                   && CommandParser.normalizedWords(element.label).count <= 3
+                   && ["AXButton", "AXMenuItem", "AXLink"].contains(element.role)
+           }) {
+            log.info("“\(word)”: pressing the on-screen “\(button.label)”")
+            await press(button, handle: snapshot.handles[button.id], heard: text)
+            return
+        }
+        show(Feedback(heard: text, result: "Nothing to stop", succeeded: true))
+        send(.actionFinished)
     }
 
     /// The matcher's pick when it's clear; otherwise Cua S1 breaks the tie (if installed and
@@ -835,18 +1007,7 @@ final class AppModel {
             return
         }
         log.info("Gaze click: \(target.role) “\(target.label)” near \(gazePoint.point)")
-        send(.actionStarted)
-        flashHighlight(target.frame)
-        try? await Task.sleep(for: .milliseconds(150))
-        do {
-            let result = try await executor.press(target, handle: snapshot.handles[target.id])
-            recordLatency()
-            show(Feedback(heard: text, result: result, succeeded: true))
-            send(.actionFinished)
-        } catch {
-            show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
-            send(.failed(error.localizedDescription))
-        }
+        await act(on: target, handle: snapshot.handles[target.id], heard: text)
     }
 
     private func chooseTarget(_ text: String, candidates: [Resolution], snapshot: ScreenSnapshot) async -> ScreenElement? {
@@ -947,8 +1108,14 @@ final class AppModel {
         log.info("End of speech → action: \(Int(latency * 1000)) ms")
     }
 
+    func clearHistory() {
+        history.removeAll()
+    }
+
     private func show(_ feedback: Feedback) {
         self.feedback = feedback
+        history.insert(HistoryEntry(date: Date(), heard: feedback.heard, result: feedback.result, succeeded: feedback.succeeded), at: 0)
+        if history.count > 200 { history.removeLast(history.count - 200) }
         feedbackTask?.cancel()
         feedbackTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2.5))

@@ -1,0 +1,85 @@
+import Testing
+@testable import MercuryCore
+
+@Suite struct RiskPolicyTests {
+    @Test func destructiveAndSendingButtonsAreRisky() {
+        #expect(RiskPolicy.risk(label: "Delete", role: "AXButton") == "delete")
+        #expect(RiskPolicy.risk(label: "Move to Trash", role: "AXMenuItem") == "trash")
+        #expect(RiskPolicy.risk(label: "Send message", role: "AXButton") == "send")
+        #expect(RiskPolicy.risk(label: "Post", role: "AXButton") == "post")
+        #expect(RiskPolicy.risk(label: "Buy now", role: "AXLink") == "buy")
+        #expect(RiskPolicy.risk(label: "Place order", role: "AXButton") == "place order")
+        #expect(RiskPolicy.risk(label: "Sign Out", role: "AXMenuItem") == "sign out")
+        #expect(RiskPolicy.risk(label: "Proceed to check out", role: "AXButton") == "check out")
+    }
+
+    @Test func everydayControlsAreNot() {
+        // The demo's commands must not ask for confirmation.
+        for label in ["Follow", "Profile", "Explore", "Posts", "Sent", "Sort order", "Reply", "Home", "Subscribe"] {
+            #expect(RiskPolicy.risk(label: label, role: "AXButton") == nil, "\(label)")
+        }
+    }
+
+    @Test func contentIsNotAControl() {
+        // A headline or post that happens to mention a risky word.
+        #expect(RiskPolicy.risk(label: "How to delete your old accounts and buy back your time", role: "AXLink") == nil)
+        #expect(RiskPolicy.risk(label: "Delete", role: "AXStaticText") == nil)
+        #expect(RiskPolicy.risk(label: "Send", role: "AXHeading") == nil)
+    }
+}
+
+@Suite struct ConfirmationReplyTests {
+    @Test func yes() {
+        for text in ["Yes.", "Yeah", "Do it.", "Go ahead", "Okay.", "Yes, please.", "Uh, yes."] {
+            #expect(CommandParser.confirmationReply(text) == .yes, "\(text)")
+        }
+    }
+
+    @Test func no() {
+        for text in ["No.", "Cancel.", "Never mind.", "Stop!", "Don't.", "Nope"] {
+            #expect(CommandParser.confirmationReply(text) == .no, "\(text)")
+        }
+    }
+
+    @Test func otherSpeechIsNeither() {
+        #expect(CommandParser.confirmationReply("Scroll down") == nil)
+        #expect(CommandParser.confirmationReply("Yes I think we should go to lunch") == nil)
+    }
+}
+
+@Suite struct CancelCommandTests {
+    @Test func stopWords() {
+        for text in ["Stop.", "Cancel.", "Cancel that.", "Never mind.", "Forget it", "Stop that."] {
+            #expect(CommandParser.parse(text) == .cancel, "\(text)")
+        }
+    }
+
+    @Test func longerStopsKeepTheirMeaning() {
+        #expect(CommandParser.parse("Stop listening") == .mute)
+        #expect(CommandParser.parse("Stop typing") == .stopDictation)
+        #expect(CommandParser.parse("Stop floating") == .layout(["tiling"]))
+    }
+}
+
+@Suite struct WakeWordTests {
+    @Test func commandAfterWakeWord() {
+        #expect(WakeWord.match("Mercury, scroll down.") == .command("scroll down."))
+        #expect(WakeWord.match("Hey Mercury, click Profile") == .command("click Profile"))
+        #expect(WakeWord.match("Merkury switch to Safari") == .command("switch to Safari"))
+    }
+
+    @Test func wakeWordAlone() {
+        #expect(WakeWord.match("Mercury.") == .alone)
+        #expect(WakeWord.match("Hey, Mercury?") == .alone)
+    }
+
+    @Test func notAddressed() {
+        #expect(WakeWord.match("Scroll down") == .absent)
+        #expect(WakeWord.match("Have mercy on me") == .absent)
+        #expect(WakeWord.match("The planet Mercury is small") == .absent)
+    }
+
+    @Test func agentNamedMercuryStillWorks() {
+        #expect(WakeWord.match("Mercury, switch to mercury chat") == .command("switch to mercury chat"))
+    }
+}

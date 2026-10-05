@@ -9,7 +9,8 @@ struct MercuryControlApp: App {
     var body: some Scene {
         MenuBarExtra {
             MenuContent(model: appDelegate.model, gazeDot: appDelegate.gazeDot,
-                        showOnboarding: appDelegate.showOnboarding, calibrate: appDelegate.calibrate)
+                        showOnboarding: appDelegate.showOnboarding, calibrate: appDelegate.calibrate,
+                        showSettings: appDelegate.showSettings)
         } label: {
             Image(systemName: appDelegate.model.status.symbolName)
         }
@@ -21,6 +22,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let model = AppModel()
     lazy var gazeDot = GazeDot(tracker: model.gaze)
     private lazy var calibration = CalibrationController(tracker: model.gaze)
+    private lazy var settings = SettingsWindowController(
+        model: model, gazeDot: gazeDot,
+        calibrate: { [weak self] in self?.calibrate() },
+        showPermissions: { [weak self] in self?.showOnboarding() }
+    )
     private var overlay: OverlayController?
     private var hotkey: GlobalHotkey?
     private var onboardingWindow: NSWindow?
@@ -56,11 +62,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await model.dryRunResolve(phrase)
             }
         } else if let i = args.firstIndex(of: "--say"), i + 1 < args.count {
-            // Dev aid: run a phrase through the command path as if it were spoken.
-            let phrase = args[i + 1]
+            // Dev aid: run phrases ("a|b|c", 3 s apart) through the command path as if spoken.
+            let phrases = args[i + 1].split(separator: "|").map(String.init)
             Task { [model] in
-                try? await Task.sleep(for: .seconds(1))
-                model.simulateTranscript(phrase)
+                for phrase in phrases {
+                    try? await Task.sleep(for: .seconds(phrases.count > 1 ? 3 : 1))
+                    model.simulateTranscript(phrase)
+                }
             }
         } else if args.contains("--simulate") {
             // Dev aid: preview every overlay state without opening the menu.
@@ -70,6 +78,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     try? await Task.sleep(for: .seconds(4))
                 }
             }
+        } else if args.contains("--settings") {
+            showSettings(.general)
         } else if !model.permissions.allGranted {
             showOnboarding()
         }
@@ -77,6 +87,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func calibrate() {
         calibration.run()
+    }
+
+    func showSettings(_ tab: SettingsWindowController.Tab) {
+        settings.show(tab)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -105,6 +119,7 @@ private struct MenuContent: View {
     let gazeDot: GazeDot
     let showOnboarding: () -> Void
     let calibrate: () -> Void
+    let showSettings: (SettingsWindowController.Tab) -> Void
 
     var body: some View {
         Text(model.status.title)
@@ -146,6 +161,9 @@ private struct MenuContent: View {
             Toggle("Show Gaze Dot", isOn: Binding(get: { gazeDot.visible }, set: { gazeDot.visible = $0 }))
         }
         Divider()
+        Button("Recent Actions…") { showSettings(.history) }
+        Button("Settings…") { showSettings(.general) }
+            .keyboardShortcut(",")
         Button("Permissions…", action: showOnboarding)
         if model.s1.isInstalled {
             Picker("Cua S1 tie-breaker", selection: Binding(get: { model.s1.mode }, set: { model.s1.mode = $0 })) {

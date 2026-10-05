@@ -32,7 +32,10 @@ struct OverlayView: View {
 
             if showsMascot && status.showsMascot {
                 VStack(alignment: .trailing, spacing: 6) {
-                    if let feedback = model.feedback {
+                    if let prompt = model.confirmationPrompt {
+                        ConfirmBubble(prompt: prompt)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    } else if let feedback = model.feedback {
                         FeedbackBubble(feedback: feedback)
                             .transition(.move(edge: .bottom).combined(with: .opacity))
                     }
@@ -56,6 +59,7 @@ struct OverlayView: View {
         }
         .animation(.spring(duration: 0.35), value: status)
         .animation(.spring(duration: 0.35), value: model.feedback)
+        .animation(.spring(duration: 0.35), value: model.confirmationPrompt)
         .animation(.easeOut(duration: 0.15), value: model.highlight)
         // Pin to the corner: without the border, the stack is only as big as the mascot.
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
@@ -100,3 +104,23 @@ private struct FeedbackBubble: View {
     }
 }
 
+
+/// "Click “Delete”? Say yes or no": stays up until answered or timed out.
+private struct ConfirmBubble: View {
+    let prompt: String
+
+    var body: some View {
+        Label {
+            Text(prompt)
+        } icon: {
+            Image(systemName: "exclamationmark.shield.fill").foregroundStyle(.orange)
+        }
+            .font(.callout.weight(.medium))
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: 320, alignment: .leading)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.orange, lineWidth: 2))
+            .shadow(color: .black.opacity(0.15), radius: 8, y: 2)
+    }
+}

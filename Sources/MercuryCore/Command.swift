@@ -68,6 +68,9 @@ public enum Command: Equatable, Sendable {
     case dictate(String, thenStop: Bool)
     /// "Stop listening" and friends.
     case mute
+    /// "Stop", "cancel", "never mind": drop whatever is pending (a confirmation, a draft,
+    /// typing mode). With nothing pending, "stop"/"cancel" may be an on-screen button.
+    case cancel
     /// Anything else — handled by on-screen element matching in Phase 3. Carries the transcript.
     case other(String)
 }
@@ -188,6 +191,7 @@ public enum CommandParser {
         add(.minimizeWindow, "minimize window", "minimize", "minimise window", "minimise", "minimize this window", "minimise this window")
         add(.scrollToTop, "scroll to top", "go to top", "back to top", "scroll up to top", "top of page", "go to top of page")
         add(.scrollToBottom, "scroll to bottom", "go to bottom", "scroll down to bottom", "bottom of page", "go to bottom of page")
+        add(.cancel, "stop", "cancel", "cancel that", "never mind", "nevermind", "forget it", "abort", "stop that", "stop it")
         add(.mute, "mute", "stop listening", "go to sleep", "be quiet", "pause listening")
         add(.startDictation, "start typing", "begin typing", "typing mode",
             "start dictation", "start dictating", "dictate", "dictation mode", "take dictation", "begin dictation")
