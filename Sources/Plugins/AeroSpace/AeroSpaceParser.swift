@@ -6,7 +6,8 @@ enum AeroSpaceParser {
     static func parse(_ utterance: Utterance) -> AeroCommand? {
         let phrase = utterance.words.joined(separator: " ")
         if phrase == "back and forth" || phrase == "go back and forth" { return .lastWorkspace }
-        return parseWorkspace(utterance.rawWords)
+        return parseEnable(utterance.words)
+            ?? parseWorkspace(utterance.rawWords)
             ?? parseJoin(utterance.words)
             ?? parseMoveWindow(utterance.words)
             ?? parseLayout(utterance.rawWords)
@@ -14,6 +15,34 @@ enum AeroSpaceParser {
 
     /// The core's trailing fillers, for parsers that work on raw words.
     private static let trailingFillers: Set<String> = ["please", "now", "thanks", "thank", "you"]
+
+    // MARK: - Enable
+
+    /// "enable aerospace", "turn aerospace off", "turn off aero space", "toggle aerospace",
+    /// "aerospace on". The name is required: a bare "disable" or "turn off" isn't ours.
+    private static func parseEnable(_ words: [String]) -> AeroCommand? {
+        var rest: [String] = []
+        var named = false
+        var index = words.startIndex
+        while index < words.endIndex {
+            if words[index] == "aerospace" {
+                named = true
+            } else if words[index] == "aero", index + 1 < words.endIndex, words[index + 1] == "space" {
+                named = true
+                index += 1
+            } else {
+                rest.append(words[index])
+            }
+            index += 1
+        }
+        guard named else { return nil }
+        switch rest {
+        case ["enable"], ["turn", "on"], ["switch", "on"], ["on"], ["resume"], ["start"]: return .enable(true)
+        case ["disable"], ["turn", "off"], ["switch", "off"], ["off"], ["pause"], ["stop"]: return .enable(false)
+        case ["toggle"]: return .enable(nil)
+        default: return nil
+        }
+    }
 
     // MARK: - Workspaces
 

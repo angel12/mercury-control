@@ -19,6 +19,8 @@ enum AeroCommand: Equatable, Sendable {
     case moveWindow(String)
     /// `layout` targets; several toggle (the first that differs from the current applies).
     case layout([String])
+    /// Turn AeroSpace's window management on or off; nil toggles.
+    case enable(Bool?)
 
     var pluginCommand: PluginCommand {
         switch self {
@@ -31,6 +33,7 @@ enum AeroCommand: Equatable, Sendable {
         case .joinWith(let direction): PluginCommand(action: "join", arguments: [direction])
         case .moveWindow(let direction): PluginCommand(action: "move", arguments: [direction])
         case .layout(let targets): PluginCommand(action: "layout", arguments: targets)
+        case .enable(let on): PluginCommand(action: "enable", arguments: [on.map { $0 ? "on" : "off" } ?? "toggle"])
         }
     }
 
@@ -47,6 +50,8 @@ enum AeroCommand: Equatable, Sendable {
         case ("join", 1): self = .joinWith(args[0])
         case ("move", 1): self = .moveWindow(args[0])
         case ("layout", 1...): self = .layout(args)
+        case ("enable", 1) where ["on", "off", "toggle"].contains(args[0]):
+            self = .enable(args[0] == "toggle" ? nil : args[0] == "on")
         default: return nil
         }
     }

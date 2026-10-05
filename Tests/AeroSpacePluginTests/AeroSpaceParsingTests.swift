@@ -122,12 +122,34 @@ private func aero(_ command: AeroCommand) -> Command { .plugin(id: "aerospace", 
     }
 }
 
+@Suite struct EnableCommandTests {
+    @Test(arguments: [
+        ("Enable AeroSpace.", AeroCommand.enable(true)),
+        ("turn aerospace on", .enable(true)),
+        ("Turn on Aero Space.", .enable(true)),
+        ("aerospace on please", .enable(true)),
+        ("Disable AeroSpace.", .enable(false)),
+        ("turn off aerospace", .enable(false)),
+        ("pause aerospace", .enable(false)),
+        ("Toggle AeroSpace.", .enable(nil)),
+    ])
+    func enables(_ input: String, _ expected: AeroCommand) {
+        #expect(parse(input) == aero(expected))
+    }
+
+    @Test func notEnables() {
+        #expect(parse("disable the wifi") == .other("disable the wifi"))
+        #expect(parse("open aerospace settings") == .other("open aerospace settings"))
+    }
+}
+
 @Suite struct AeroCommandEncodingTests {
     @Test(arguments: [
         AeroCommand.workspace("C"), .nextWorkspace, .previousWorkspace, .lastWorkspace,
         .moveToWorkspace("2", follow: false), .moveToWorkspace("next", follow: true),
         .moveToMonitor(next: true), .moveToMonitor(next: false),
         .joinWith("up"), .moveWindow("left"), .layout(["tiles", "accordion"]),
+        .enable(true), .enable(false), .enable(nil),
     ])
     func roundTrips(_ command: AeroCommand) {
         #expect(AeroCommand(command.pluginCommand) == command)
