@@ -187,6 +187,8 @@ import Testing
     @Test(arguments: [
         ("Switch to workspace one.", Command.workspace("1")),
         ("go to workspace 3", .workspace("3")),
+        ("to workspace too.", .workspace("2")),
+        ("Switch to workspace for.", .workspace("4")),
         ("Workspace ten.", .workspace("10")),
         ("switch to workspace A", .workspace("A")),
         ("Switch to workspace C.", .workspace("C")),
@@ -381,6 +383,10 @@ import Testing
         ("Toggle orientation.", .layout(["horizontal", "vertical"])),
         ("rotate layout", .layout(["horizontal", "vertical"])),
         ("flip layout", .layout(["horizontal", "vertical"])),
+        ("Horizontal tiling.", .layout(["h_tiles"])),
+        ("vertical tiles", .layout(["v_tiles"])),
+        ("Vertical accordion layout.", .layout(["v_accordion"])),
+        ("switch to horizontal accordion", .layout(["h_accordion"])),
     ])
     func layouts(_ input: String, _ expected: Command) {
         #expect(CommandParser.parse(input) == expected)

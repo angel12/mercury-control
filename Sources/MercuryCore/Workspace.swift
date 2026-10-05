@@ -12,6 +12,8 @@ public enum WorkspaceName {
             let w = words[0]
             if w.count == 1, let c = w.first, c.isLetter { return w.uppercased() }
             if let letter = letterNames[w] { return letter }
+            // Sound-alike numbers, safe here because they follow "workspace".
+            if let number = ["to": "2", "too": "2", "tu": "2", "won": "1", "for": "4", "fore": "4", "ate": "8"][w] { return number }
         }
         let numbers = NumberNormalizer.normalize(words)
         if numbers.count == 1, let n = Int(numbers[0]), n >= 0 { return String(n) }

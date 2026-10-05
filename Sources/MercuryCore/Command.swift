@@ -377,6 +377,11 @@ public enum CommandParser {
             guard toggle || (words.contains("layout") && words.contains("switch")) else { return nil }
             return .layout(["tiles", "accordion"])
         }
+        // "Horizontal tiling", "vertical accordion": AeroSpace's combined h_/v_ layouts.
+        if targets.count == 2, let axis = targets.first(where: { $0 == "horizontal" || $0 == "vertical" }),
+           let kind = targets.first(where: { ["tiles", "tiling", "accordion"].contains($0) }) {
+            return .layout(["\(axis == "horizontal" ? "h" : "v")_\(kind == "accordion" ? "accordion" : "tiles")"])
+        }
         guard targets.count == 1, let target = targets.first else { return nil }
         // A layout word alone or with layout glue, but not one-word glue like "it" or "go".
         guard words.count == 1 || words.contains(where: { ["layout", "mode", "make", "set", "use", "switch", "change", "toggle", "flip", "rotate", "put", "stop", "unfloat"].contains($0) }) || words.contains("window")
