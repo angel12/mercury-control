@@ -386,11 +386,7 @@ public enum CommandParser {
         // A layout word alone or with layout glue, but not one-word glue like "it" or "go".
         guard words.count == 1 || words.contains(where: { ["layout", "mode", "make", "set", "use", "switch", "change", "toggle", "flip", "rotate", "put", "stop", "unfloat"].contains($0) }) || words.contains("window")
         else { return nil }
-        if toggle { return .layout([target, opposite[target] ?? target]) }
-        // "Tiling" out of accordion means tiles: AeroSpace applies the first target that isn't
-        // already true, so a floating window is tiled and a tiled one leaves accordion.
-        if target == "tiling", !words.contains("unfloat"), !words.contains("stop") { return .layout(["tiling", "tiles"]) }
-        return .layout([target])
+        return .layout(toggle ? [target, opposite[target] ?? target] : [target])
     }
 
     // MARK: - Quitting apps
