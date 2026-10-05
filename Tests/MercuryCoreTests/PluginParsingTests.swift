@@ -98,3 +98,35 @@ final class FakePlugin: MercuryPlugin, @unchecked Sendable {
         #expect(CommandParser.parse("frobnicate the widgets", plugins: []) == .other("frobnicate the widgets"))
     }
 }
+
+/// Never finishes in time, and ignores cancellation like a stuck subprocess would.
+struct HangingPlugin: MercuryPlugin {
+    let id = "hang"
+    let displayName = "Hanger"
+    let triggerWords: Set<String> = []
+    func parse(_ utterance: Utterance) -> PluginCommand? { nil }
+    func perform(_ command: PluginCommand, host: any PluginHost) async -> PluginResult {
+        let until = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < until { try? await Task.sleep(for: .milliseconds(20)) }
+        return .done("late")
+    }
+}
+
+struct QuietHost: PluginHost {
+    func log(_ message: String) {}
+    func logError(_ message: String) {}
+}
+
+@Suite struct PluginRunnerTests {
+    @Test func returnsThePluginsResult() async {
+        let plugin = FakePlugin("fake", triggers: []) { _ in nil }
+        #expect(await PluginRunner.perform(plugin, PluginCommand(action: "frob"), host: QuietHost(), timeout: .seconds(5)) == .done("frob"))
+    }
+
+    @Test func aHungPluginTimesOut() async {
+        let start = ContinuousClock.now
+        let result = await PluginRunner.perform(HangingPlugin(), PluginCommand(action: "x"), host: QuietHost(), timeout: .milliseconds(100))
+        #expect(result == .failed("Hanger didn't respond"))
+        #expect(ContinuousClock.now - start < .seconds(1))
+    }
+}

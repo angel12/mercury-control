@@ -21,6 +21,7 @@ let package = Package(
             dependencies: [
                 "MercuryCore",
                 "MercuryPluginKit",
+                "AeroSpacePlugin",
                 .product(name: "FluidAudio", package: "FluidAudio"),
             ]
         ),

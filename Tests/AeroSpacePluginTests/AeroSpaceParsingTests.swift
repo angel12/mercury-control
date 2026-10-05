@@ -2,7 +2,6 @@ import MercuryCore
 import MercuryPluginKit
 import Testing
 @testable import AeroSpacePlugin
-@testable import enum AeroSpacePlugin.WorkspaceName
 
 private let plugins: [any MercuryPlugin] = [AeroSpacePlugin(cli: nil)]
 private func parse(_ text: String) -> Command { CommandParser.parse(text, plugins: plugins) }

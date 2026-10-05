@@ -36,23 +36,6 @@ public enum Command: Equatable, Sendable {
     case quitApp(String)
     case closeWindow
     case minimizeWindow
-    /// AeroSpace: put the focused window and its neighbour in that direction under one container.
-    case joinWith(String)
-    /// AeroSpace `layout` targets; several toggle (the first that differs from the current applies).
-    case layout([String])
-    /// AeroSpace: move the focused window in a direction — out of its container at the edge,
-    /// which is how a joined window is separated again.
-    case moveWindow(String)
-    /// AeroSpace: move the focused window to the next/previous monitor.
-    case moveToMonitor(next: Bool)
-    /// AeroSpace: focus a workspace by name ("3", "C").
-    case workspace(String)
-    case nextWorkspace
-    case previousWorkspace
-    /// The workspace you were on before this one.
-    case lastWorkspace
-    /// Move the focused window to a workspace, optionally following it there.
-    case moveToWorkspace(String, follow: Bool)
     /// "Another Safari", "the other Safari window", "next window": the next window (of that app, or
     /// any) on the current workspace.
     case otherWindow(app: String?)
@@ -115,7 +98,7 @@ public enum CommandParser {
         let wholePhrases = ["presenter": "press enter", "press center": "press enter", "press inter": "press enter",
                             "scrolled down": "scroll down", "scrolled up": "scroll up"]
         if let fixed = wholePhrases[phrase] { return fixed }
-        let coreVerbs = ["join", "move", "scroll", "switch", "close", "quit", "click", "press", "focus", "float", "tile"]
+        let coreVerbs = ["move", "scroll", "switch", "close", "quit", "click", "press", "focus"]
         let verbs = coreVerbs + extraVerbs.filter { !coreVerbs.contains($0) }
         let directionSlips = ["laughed": "left", "lift": "left", "loft": "left", "write": "right", "rite": "right", "doubt": "down"]
         guard let first = words.first, !verbs.contains(first),
@@ -134,12 +117,8 @@ public enum CommandParser {
         if let command = exactPhrases[phrase] { return command }
         if let (body, stop) = dictationRequest(transcript) { return .dictate(body, thenStop: stop) }
         if let command = parsePlugins(transcript, words: words, plugins: plugins, onConflict: onConflict) { return command }
-        if let command = parseWorkspace(normalizedWords(transcript)) { return command }
         if let command = parseOtherWindow(normalizedWords(transcript)) { return command }
         if let command = parseQuit(words) { return command }
-        if let command = parseJoin(words) { return command }
-        if let command = parseMoveWindow(words) { return command }
-        if let command = parseLayout(normalizedWords(transcript)) { return command }
         if let command = parseDeictic(normalizedWords(transcript)) { return command }
         if let command = parseAgent(transcript, words: words) { return command }
         if let command = parseTyping(transcript, words: words) { return command }
@@ -287,137 +266,6 @@ public enum CommandParser {
         ]
         if focusPhrases.contains(phrase) { return .focusGazeWindow }
         return nil
-    }
-
-    // MARK: - AeroSpace workspaces
-
-    /// Runs on raw words: "workspace a" needs its "a", which the article filter would drop.
-    private static func parseWorkspace(_ raw: [String]) -> Command? {
-        var words = Array(raw.drop { leadingFillers.contains($0) })
-        // Not the general trailing fillers: "you" ends "double you" (W).
-        while let last = words.last, ["please", "now", "thanks"].contains(last) { words.removeLast() }
-        for tail in [["in", "aerospace"], ["using", "aerospace"], ["with", "aerospace"], ["on", "aerospace"]]
-            where words.count > tail.count && Array(words.suffix(tail.count)) == tail { words.removeLast(tail.count) }
-        // "move (this) window to the next screen/monitor/display"
-        if let verb = words.first, ["move", "send", "put", "throw"].contains(verb),
-           let last = words.last, ["screen", "monitor", "display"].contains(last), words.count >= 3 {
-            let direction = words[words.count - 2]
-            if ["next", "other", "second"].contains(direction) { return .moveToMonitor(next: true) }
-            if ["previous", "prior", "first", "last"].contains(direction) { return .moveToMonitor(next: false) }
-        }
-        guard let index = words.firstIndex(where: { $0 == "workspace" || $0 == "desktop" }) else { return nil }
-        let before = Array(words[..<index]).filter { !["the", "to", "my"].contains($0) }
-        var after = Array(words[(index + 1)...])
-
-        // "move this window to workspace 3 (and follow it)" / "send this to workspace C"
-        if let verb = before.first, ["move", "send", "put", "throw"].contains(verb) {
-            var follow = false
-            for tail in [["and", "follow", "it"], ["and", "follow"], ["and", "go", "there"], ["and", "follow", "me"]]
-                where after.count >= tail.count && Array(after.suffix(tail.count)) == tail {
-                follow = true
-                after.removeLast(tail.count)
-                break
-            }
-            // "… to the next/previous workspace": AeroSpace's own next/prev.
-            if after.isEmpty, let direction = before.last, ["next", "previous", "prior"].contains(direction) {
-                return .moveToWorkspace(direction == "next" ? "next" : "prev", follow: follow)
-            }
-            guard let name = WorkspaceName.parse(after) else { return nil }
-            return .moveToWorkspace(name, follow: follow)
-        }
-
-        if after.isEmpty {
-            switch before {
-            case ["next"], ["go", "next"], ["switch", "next"]: return .nextWorkspace
-            case ["previous"], ["go", "previous"], ["switch", "previous"], ["prior"]: return .previousWorkspace
-            case ["last"], ["go", "back"], ["back"], ["go", "last"], ["switch", "last"], ["go", "back", "last"]: return .lastWorkspace
-            default: return nil
-            }
-        }
-
-        // "switch to workspace 3", "go to workspace C", "workspace two", "show workspace B"
-        let leads: Set<[String]> = [[], ["switch"], ["go"], ["show"], ["open"], ["jump"], ["focus"], ["change"]]
-        guard leads.contains(before), let name = WorkspaceName.parse(after) else { return nil }
-        return .workspace(name)
-    }
-
-    // MARK: - AeroSpace join-with
-
-    /// "join with left", "join with the window on the right", "join the window above", "join down".
-    private static func parseJoin(_ words: [String]) -> Command? {
-        guard words.first == "join", words.count >= 2 else { return nil }
-        let directions: [String: String] = [
-            "left": "left", "right": "right", "up": "up", "down": "down", "above": "up", "below": "down",
-            "top": "up", "bottom": "down",
-        ]
-        let rest = words.dropFirst().filter { !["with", "on", "to", "window", "one", "next"].contains($0) }
-        guard rest.count == 1, let direction = directions[rest[0]] else { return nil }
-        return .joinWith(direction)
-    }
-
-    /// "move window left", "move this window right", "move left", "unjoin right", "separate up".
-    /// Only a bare direction: "move window to the next screen" and "scroll left" are elsewhere.
-    private static func parseMoveWindow(_ words: [String]) -> Command? {
-        guard let verb = words.first, ["move", "unjoin", "separate", "detach"].contains(verb), words.count >= 2 else { return nil }
-        let directions: [String: String] = [
-            "left": "left", "right": "right", "up": "up", "down": "down", "above": "up", "below": "down",
-        ]
-        let rest = words.dropFirst().filter { !["window", "it", "out", "to", "the", "over"].contains($0) }
-        guard rest.count == 1, let direction = directions[rest[0]] else { return nil }
-        return .moveWindow(direction)
-    }
-
-    // MARK: - AeroSpace layouts
-
-    /// "tiles", "switch to accordion layout", "make this window float", "toggle floating",
-    /// "vertical layout", "rotate layout". Every word must belong to a layout phrase, so
-    /// "scroll horizontal" or "open the accordion" don't qualify.
-    private static func parseLayout(_ raw: [String]) -> Command? {
-        var words = Array(raw.drop { leadingFillers.contains($0) })
-        while let last = words.last, trailingFillers.contains(last) { words.removeLast() }
-        let toggle = words.contains("toggle") || words.contains("flip") || words.contains("rotate")
-        let glue: Set<String> = [
-            "layout", "mode", "the", "a", "this", "that", "window", "it", "make", "set", "use", "switch", "change",
-            "go", "to", "toggle", "flip", "rotate", "put", "in", "into", "back", "stop", "unfloat", "between",
-        ]
-        let opposite: [String: String] = [
-            "tiles": "accordion", "accordion": "tiles", "floating": "tiling", "tiling": "floating",
-            "horizontal": "vertical", "vertical": "horizontal",
-        ]
-        var targets: [String] = []
-        for word in words {
-            switch word {
-            case "tiles": targets.append("tiles")
-            // "Vertical files": only with an orientation, so "files" alone stays an on-screen target.
-            case "files" where words.contains(where: { ["horizontal", "vertical", "horizontally", "vertically"].contains($0) }):
-                targets.append("tiles")
-            case "accordion": targets.append("accordion")
-            case "float", "floating", "floaty": targets.append("floating")
-            case "tiling", "tile", "tiled", "tyling", "tilling", "tyle": targets.append("tiling")
-            case "horizontal", "horizontally": targets.append("horizontal")
-            case "vertical", "vertically": targets.append("vertical")
-            case "orientation": targets.append("horizontal")
-            default: if !glue.contains(word) { return nil }
-            }
-        }
-        // "stop floating" / "unfloat" mean tiling.
-        if words.contains("unfloat") || (words.contains("stop") && targets == ["floating"]) { targets = ["tiling"] }
-        if targets.isEmpty {
-            // "rotate/flip layout": orientation. "toggle/switch layout": tiles ↔ accordion.
-            if words.contains("rotate") || words.contains("flip") { return .layout(["horizontal", "vertical"]) }
-            guard toggle || (words.contains("layout") && words.contains("switch")) else { return nil }
-            return .layout(["tiles", "accordion"])
-        }
-        // "Horizontal tiling", "vertical accordion": AeroSpace's combined h_/v_ layouts.
-        if targets.count == 2, let axis = targets.first(where: { $0 == "horizontal" || $0 == "vertical" }),
-           let kind = targets.first(where: { ["tiles", "tiling", "accordion"].contains($0) }) {
-            return .layout(["\(axis == "horizontal" ? "h" : "v")_\(kind == "accordion" ? "accordion" : "tiles")"])
-        }
-        guard targets.count == 1, let target = targets.first else { return nil }
-        // A layout word alone or with layout glue, but not one-word glue like "it" or "go".
-        guard words.count == 1 || words.contains(where: { ["layout", "mode", "make", "set", "use", "switch", "change", "toggle", "flip", "rotate", "put", "stop", "unfloat"].contains($0) }) || words.contains("window")
-        else { return nil }
-        return .layout(toggle ? [target, opposite[target] ?? target] : [target])
     }
 
     // MARK: - Quitting apps

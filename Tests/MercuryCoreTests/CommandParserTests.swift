@@ -183,37 +183,6 @@ import Testing
     }
 }
 
-@Suite struct WorkspaceCommandTests {
-    @Test(arguments: [
-        ("Switch to workspace one.", Command.workspace("1")),
-        ("go to workspace 3", .workspace("3")),
-        ("to workspace too.", .workspace("2")),
-        ("Switch to workspace for.", .workspace("4")),
-        ("Workspace ten.", .workspace("10")),
-        ("switch to workspace A", .workspace("A")),
-        ("Switch to workspace C.", .workspace("C")),
-        ("go to workspace see", .workspace("C")),
-        ("switch to workspace bee", .workspace("B")),
-        ("workspace charlie", .workspace("C")),
-        ("Switch to workspace R.", .workspace("R")),
-        ("switch to workspace double you", .workspace("W")),
-        ("Next workspace.", .nextWorkspace),
-        ("previous workspace", .previousWorkspace),
-        ("Go back to the last workspace.", .lastWorkspace),
-        ("Move this window to workspace two.", .moveToWorkspace("2", follow: false)),
-        ("send this window to workspace C and follow it", .moveToWorkspace("C", follow: true)),
-    ])
-    func workspaces(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input, plugins: []) == expected)
-    }
-
-    @Test func notWorkspaceCommands() {
-        #expect(CommandParser.parse("Switch to Safari.", plugins: []) == .switchToApp("safari"))
-        #expect(CommandParser.parse("open the workspace settings", plugins: []) == .other("open the workspace settings"))
-        #expect(WorkspaceName.parse(["banana"]) == nil)
-    }
-}
-
 @Suite struct OtherWindowTests {
     @Test(arguments: [
         ("Switch to another Safari.", Command.otherWindow(app: "safari")),
@@ -229,7 +198,6 @@ import Testing
 
     @Test func nextThingsThatAreNotWindows() {
         #expect(CommandParser.parse("next tab", plugins: []) == .nextTab)
-        #expect(CommandParser.parse("next workspace", plugins: []) == .nextWorkspace)
         #expect(CommandParser.parse("next page", plugins: []) == .goForward)
     }
 
@@ -285,12 +253,6 @@ import Testing
         ("Close this window.", .closeWindow),
         ("Close this tab.", .closeTab),
         ("Minimize this window.", .minimizeWindow),
-        ("Move window to the next screen in aerospace.", .moveToMonitor(next: true)),
-        ("move this window to the previous monitor", .moveToMonitor(next: false)),
-        ("Move this window to the next workspace.", .moveToWorkspace("next", follow: false)),
-        ("move window to previous workspace and follow it", .moveToWorkspace("prev", follow: true)),
-        ("Move this window to workspace two.", .moveToWorkspace("2", follow: false)),
-        ("Next workspace.", .nextWorkspace),
     ])
     func commands(_ input: String, _ expected: Command) {
         #expect(CommandParser.parse(input, plugins: []) == expected)
@@ -325,86 +287,9 @@ import Testing
     }
 }
 
-@Suite struct JoinWithTests {
-    @Test(arguments: [
-        ("Join with left.", Command.joinWith("left")),
-        ("join with the window on the right", .joinWith("right")),
-        ("Join the window above.", .joinWith("up")),
-        ("join down", .joinWith("down")),
-        ("join with the one below", .joinWith("down")),
-    ])
-    func joins(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input, plugins: []) == expected)
-    }
-
-    @Test func notJoins() {
-        #expect(CommandParser.parse("join the meeting", plugins: []) == .other("join the meeting"))
-    }
-}
-
-@Suite struct MoveWindowTests {
-    @Test(arguments: [
-        ("Move window left.", Command.moveWindow("left")),
-        ("move this window right", .moveWindow("right")),
-        ("Move left.", .moveWindow("left")),
-        ("move window out to the right", .moveWindow("right")),
-        ("Unjoin right.", .moveWindow("right")),
-        ("separate the window up", .moveWindow("up")),
-    ])
-    func moves(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input, plugins: []) == expected)
-    }
-
-    @Test func otherMovesUnchanged() {
-        #expect(CommandParser.parse("Move window to the next screen.", plugins: []) == .moveToMonitor(next: true))
-        #expect(CommandParser.parse("Move this window to workspace two.", plugins: []) == .moveToWorkspace("2", follow: false))
-        #expect(CommandParser.parse("scroll left", plugins: []) == .scroll(.left, .normal))
-    }
-}
-
-@Suite struct LayoutCommandTests {
-    @Test(arguments: [
-        ("Tiles.", Command.layout(["tiles"])),
-        ("switch to tiles", .layout(["tiles"])),
-        ("Accordion layout.", .layout(["accordion"])),
-        ("use accordion", .layout(["accordion"])),
-        ("Toggle accordion.", .layout(["accordion", "tiles"])),
-        ("toggle layout", .layout(["tiles", "accordion"])),
-        ("Floating.", .layout(["floating"])),
-        ("make this window float", .layout(["floating"])),
-        ("Make it float.", .layout(["floating"])),
-        ("Tiling.", .layout(["tiling"])),
-        ("Tyling", .layout(["tiling"])),
-        ("Tile.", .layout(["tiling"])),
-        ("tile this window", .layout(["tiling"])),
-        ("Stop floating.", .layout(["tiling"])),
-        ("toggle floating", .layout(["floating", "tiling"])),
-        ("Horizontal layout.", .layout(["horizontal"])),
-        ("vertical", .layout(["vertical"])),
-        ("Toggle orientation.", .layout(["horizontal", "vertical"])),
-        ("rotate layout", .layout(["horizontal", "vertical"])),
-        ("flip layout", .layout(["horizontal", "vertical"])),
-        ("Horizontal tiling.", .layout(["h_tiles"])),
-        ("vertical tiles", .layout(["v_tiles"])),
-        ("Vertical files.", .layout(["v_tiles"])),
-        ("Vertical accordion layout.", .layout(["v_accordion"])),
-        ("switch to horizontal accordion", .layout(["h_accordion"])),
-    ])
-    func layouts(_ input: String, _ expected: Command) {
-        #expect(CommandParser.parse(input, plugins: []) == expected)
-    }
-
-    @Test func notLayouts() {
-        #expect(CommandParser.parse("scroll horizontal", plugins: []) != .layout(["horizontal"]))
-        #expect(CommandParser.parse("open the accordion menu", plugins: []) == .other("open the accordion menu"))
-        #expect(CommandParser.parse("Move window left.", plugins: []) == .moveWindow("left"))
-    }
-}
-
 @Suite struct MishearingTests {
     @Test(arguments: [
-        ("Joan laughed.", Command.joinWith("left")),
-        ("Presenter.", .pressKey(.enter)),
+        ("Presenter.", Command.pressKey(.enter)),
     ])
     func corrected(_ input: String, _ expected: Command) {
         #expect(CommandParser.parse(input, plugins: []) == expected)

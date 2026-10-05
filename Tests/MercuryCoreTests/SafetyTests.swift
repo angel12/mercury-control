@@ -57,7 +57,6 @@ import Testing
     @Test func longerStopsKeepTheirMeaning() {
         #expect(CommandParser.parse("Stop listening", plugins: []) == .mute)
         #expect(CommandParser.parse("Stop typing", plugins: []) == .stopDictation)
-        #expect(CommandParser.parse("Stop floating", plugins: []) == .layout(["tiling"]))
     }
 }
 
