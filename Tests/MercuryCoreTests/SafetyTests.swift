@@ -50,14 +50,14 @@ import Testing
 @Suite struct CancelCommandTests {
     @Test func stopWords() {
         for text in ["Stop.", "Cancel.", "Cancel that.", "Never mind.", "Forget it", "Stop that."] {
-            #expect(CommandParser.parse(text) == .cancel, "\(text)")
+            #expect(CommandParser.parse(text, plugins: []) == .cancel, "\(text)")
         }
     }
 
     @Test func longerStopsKeepTheirMeaning() {
-        #expect(CommandParser.parse("Stop listening") == .mute)
-        #expect(CommandParser.parse("Stop typing") == .stopDictation)
-        #expect(CommandParser.parse("Stop floating") == .layout(["tiling"]))
+        #expect(CommandParser.parse("Stop listening", plugins: []) == .mute)
+        #expect(CommandParser.parse("Stop typing", plugins: []) == .stopDictation)
+        #expect(CommandParser.parse("Stop floating", plugins: []) == .layout(["tiling"]))
     }
 }
 

@@ -275,7 +275,7 @@ final class AppModel {
         }
         if pendingConfirmation != nil, await answerConfirmation(heard) { return }
         guard let text = applyWakeWord(heard) else { return }
-        let command = CommandParser.parse(text)
+        let command = CommandParser.parse(text, plugins: [])
         let hadDraft = pendingSend != nil
         if let pending = pendingSend {
             pendingSend = nil
@@ -918,7 +918,7 @@ final class AppModel {
             return true
         case nil:
             // A word or two that isn't a command is most likely noise ("Oh.", "Hmm"): keep waiting.
-            if case .other = CommandParser.parse(text), CommandParser.normalizedWords(text).count <= 2 {
+            if case .other = CommandParser.parse(text, plugins: []), CommandParser.normalizedWords(text).count <= 2 {
                 log.info("Still waiting for yes/no (heard “\(text)”)")
                 send(.actionFinished)
                 return true

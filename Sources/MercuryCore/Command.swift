@@ -1,4 +1,5 @@
 import Foundation
+import MercuryPluginKit
 
 /// A spoken instruction, parsed from a transcript.
 public enum Command: Equatable, Sendable {
@@ -71,6 +72,8 @@ public enum Command: Equatable, Sendable {
     /// "Stop", "cancel", "never mind": drop whatever is pending (a confirmation, a draft,
     /// typing mode). With nothing pending, "stop"/"cancel" may be an on-screen button.
     case cancel
+    /// A plugin's command, performed by the plugin with that id.
+    case plugin(id: String, PluginCommand)
     /// Anything else — handled by on-screen element matching in Phase 3. Carries the transcript.
     case other(String)
 }
@@ -89,11 +92,15 @@ public enum Key: Equatable, Sendable {
 
 public enum CommandParser {
     /// Parses a transcript into a command. Only fixed phrasings are recognised here; everything
-    /// else becomes `.other` so the element matcher can try it.
-    public static func parse(_ transcript: String) -> Command {
-        let command = parseExactly(transcript)
-        guard case .other = command, let corrected = correctedMishearing(transcript) else { return command }
-        let retry = parseExactly(corrected)
+    /// else becomes `.other` so the element matcher can try it. `plugins` are in priority order;
+    /// `onConflict` hears when more than one claimed the phrase (the first wins).
+    public static func parse(_ transcript: String, plugins: [any MercuryPlugin],
+                             onConflict: (_ phrase: String, _ pluginIDs: [String]) -> Void = { _, _ in }) -> Command {
+        let command = parseExactly(transcript, plugins: plugins, onConflict: onConflict)
+        guard case .other = command,
+              let corrected = correctedMishearing(transcript, extraVerbs: plugins.flatMap { $0.verbs })
+        else { return command }
+        let retry = parseExactly(corrected, plugins: plugins, onConflict: onConflict)
         if case .other = retry { return command }
         return retry
     }
@@ -101,14 +108,15 @@ public enum CommandParser {
     /// Short commands Parakeet has misheard in real use ("Joan laughed" for "join left",
     /// "Presenter" for "press enter"): whole-phrase fixes, then a sound-alike first word.
     /// Only used when the original isn't a command and the fix is one.
-    static func correctedMishearing(_ transcript: String) -> String? {
+    static func correctedMishearing(_ transcript: String, extraVerbs: [String] = []) -> String? {
         let words = normalizedWords(transcript)
         guard (1...4).contains(words.count) else { return nil }
         let phrase = words.joined(separator: " ")
         let wholePhrases = ["presenter": "press enter", "press center": "press enter", "press inter": "press enter",
                             "scrolled down": "scroll down", "scrolled up": "scroll up"]
         if let fixed = wholePhrases[phrase] { return fixed }
-        let verbs = ["join", "move", "scroll", "switch", "close", "quit", "click", "press", "focus", "float", "tile"]
+        let coreVerbs = ["join", "move", "scroll", "switch", "close", "quit", "click", "press", "focus", "float", "tile"]
+        let verbs = coreVerbs + extraVerbs.filter { !coreVerbs.contains($0) }
         let directionSlips = ["laughed": "left", "lift": "left", "loft": "left", "write": "right", "rite": "right", "doubt": "down"]
         guard let first = words.first, !verbs.contains(first),
               let verb = verbs.first(where: { FuzzyMatcher.soundex($0) == FuzzyMatcher.soundex(first) })
@@ -117,13 +125,15 @@ public enum CommandParser {
         return ([verb] + rest).joined(separator: " ")
     }
 
-    static func parseExactly(_ transcript: String) -> Command {
+    static func parseExactly(_ transcript: String, plugins: [any MercuryPlugin],
+                             onConflict: (_ phrase: String, _ pluginIDs: [String]) -> Void) -> Command {
         let words = coreWords(transcript)
         guard !words.isEmpty else { return .other(transcript) }
         let phrase = words.joined(separator: " ")
 
         if let command = exactPhrases[phrase] { return command }
         if let (body, stop) = dictationRequest(transcript) { return .dictate(body, thenStop: stop) }
+        if let command = parsePlugins(transcript, words: words, plugins: plugins, onConflict: onConflict) { return command }
         if let command = parseWorkspace(normalizedWords(transcript)) { return command }
         if let command = parseOtherWindow(normalizedWords(transcript)) { return command }
         if let command = parseQuit(words) { return command }
@@ -199,6 +209,25 @@ public enum CommandParser {
             "stop dictation", "stop dictating", "end dictation", "dictation off", "done dictating")
         return table
     }()
+
+    // MARK: - Plugins
+
+    /// After core exact phrases and dictation, before the catch-alls: every plugin whose trigger
+    /// words appear is asked; the first claim in priority order wins.
+    private static func parsePlugins(_ transcript: String, words: [String], plugins: [any MercuryPlugin],
+                                     onConflict: (_ phrase: String, _ pluginIDs: [String]) -> Void) -> Command? {
+        guard !plugins.isEmpty else { return nil }
+        let raw = Array(normalizedWords(transcript).drop { leadingFillers.contains($0) })
+        let spoken = Set(raw).union(words)
+        let utterance = Utterance(transcript: transcript, rawWords: raw, words: words)
+        var claims: [(id: String, command: PluginCommand)] = []
+        for plugin in plugins where !plugin.triggerWords.isDisjoint(with: spoken) {
+            if let command = plugin.parse(utterance) { claims.append((plugin.id, command)) }
+        }
+        guard let first = claims.first else { return nil }
+        if claims.count > 1 { onConflict(words.joined(separator: " "), claims.map(\.id)) }
+        return .plugin(id: first.id, first.command)
+    }
 
     private static func parseScroll(_ words: [String]) -> Command? {
         guard let verb = words.first, ["scroll", "page", "move"].contains(verb), words.count >= 2 else { return nil }
