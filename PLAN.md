@@ -47,6 +47,7 @@ Overlay (screen border, gaze dot, mascot) ◄── status
 | Screen reading | Accessibility API (`AXUIElement`) on the front window: visible, clickable items with labels and positions |
 | Target choice | Fuzzy-match the utterance against visible labels → top ≤25 → optionally [Cua S1](https://github.com/trycua/cua/tree/main/libs/cua-s1) (`cua-ai/cua-s1-4b-0.2`) in a local Python helper |
 | Actions | `AXPress` first → `CGEvent` click at the element's centre → scroll-wheel events → keyboard shortcuts (⌘W etc.) → `NSWorkspace` / AX for apps and windows |
+| Plugins | `MercuryPluginKit` SDK; compiled-in plugins listed in `BuiltInPlugins.swift` (AeroSpace today), later runtime-loaded bundles. Plugins parse their own phrases (after core fixed phrases, before catch-alls) and may provide windows across workspaces. See `Sources/MercuryPluginKit/README.md` |
 | Overlay | Transparent, click-through, full-screen `NSPanel` per display: glow border, mascot, (later) gaze dot |
 | Eyes (later) | AVFoundation webcam + Vision face landmarks → 9-point calibration → regression → smoothing filter. Ref: [MacGaze](https://github.com/AACTools/MacGaze) |
 
@@ -83,7 +84,7 @@ Overlay (screen border, gaze dot, mascot) ◄── status
    sidebars (Claude, Hermes, Codex, terminals, editors); sub-action buttons ("…, rename session")
    are penalised. "tell" auto-sends only to agent apps; elsewhere (Messages, Teams…) it drafts and
    waits for "send it". "switch to X" / "go to X" / "open X" fall back from apps to windows/agents.
-   AeroSpace (when installed): windows listed and focused across all workspaces, plus voice
+   AeroSpace (the AeroSpacePlugin, when the CLI is installed): windows listed and focused across all workspaces, plus voice
    workspace control — "switch to workspace 3 / C / charlie", next/previous/last workspace,
    "move this window to workspace 2 (and follow it)", "join with left/right/up/down", "move window left/right" (or "unjoin right") to move a window out of its container, layouts (tiles/accordion, tiling/floating, horizontal/vertical, with toggles); unknown names are refused rather than
    creating a stray workspace. Limit: sessions must be visible (sidebar open).
