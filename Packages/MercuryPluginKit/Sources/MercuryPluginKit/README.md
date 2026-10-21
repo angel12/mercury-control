@@ -4,6 +4,10 @@ A plugin adds voice commands, and optionally windows on every workspace, to Merc
 ships inside the app as a signed bundle, `Contents/PlugIns/<Name>.mercuryplugin`, and is loaded at
 runtime only when switched on (automatically when its app is detected, or in Settings → Plugins).
 
+This is the API reference. For a walkthrough of the AeroSpace plugin and step-by-step
+instructions, see [docs/writing-a-plugin.md](../../../../docs/writing-a-plugin.md). Plugins are
+added by pull request: see [CONTRIBUTING.md](../../../../CONTRIBUTING.md).
+
 ## The code
 
 1. Add a target under `Sources/Plugins/<Name>/` that depends on the **`MercuryPluginKit` product

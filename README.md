@@ -102,19 +102,34 @@ Webcam → face landmarks → gaze estimate ────────────
 Cua S1 (optional) ─────────────────────────────────────────────────────────────────────┘ (when unsure)
 ```
 
-Actions try `AXPress` first, then fall back to a synthetic click at the element's centre. Keyboard shortcuts and scroll events are synthesized. Apps and windows are handled through `NSWorkspace`, Accessibility and AeroSpace.
+Actions try `AXPress` first, then fall back to a synthetic click at the element's centre. Keyboard shortcuts and scroll events are synthesized. Apps and windows are handled through `NSWorkspace`, Accessibility and plugins such as AeroSpace.
 
 [PLAN.md](PLAN.md) covers the design, phases, measurements and known risks in detail.
+
+### Plugins
+
+Commands for specific apps come from plugins. [AeroSpace](https://github.com/nikitabobko/AeroSpace)
+(workspaces, layouts and window moves) is the first. Plugins ship inside the app and load only
+when switched on: automatically the first time their app is detected, or in Settings → Plugins,
+which also sets which plugin wins when two understand the same phrase.
+
+New plugins are added to this repository by pull request. See
+[docs/writing-a-plugin.md](docs/writing-a-plugin.md) for a walkthrough of the AeroSpace plugin,
+and [CONTRIBUTING.md](CONTRIBUTING.md) for how plugins are reviewed.
 
 ### Project layout
 
 | Path | Contents |
 |---|---|
 | `Sources/MercuryCore` | Pure, testable logic: command parsing, fuzzy matching, element resolution, S1 arbitration, gaze math, safety policy, wake word |
-| `Sources/MercuryControl` | The menu-bar app: audio capture, speech engine, Accessibility, action execution, overlay, gaze tracking, settings, onboarding |
+| `Sources/MercuryControl` | The menu-bar app: audio capture, speech engine, Accessibility, action execution, overlay, gaze tracking, settings, onboarding, plugin loading |
+| `Packages/MercuryPluginKit` | The plugin SDK: the only module a plugin imports |
+| `Sources/Plugins/AeroSpace` | The AeroSpace plugin |
 | `Tests/MercuryCoreTests` | Unit tests for `MercuryCore` |
+| `Tests/MercuryControlTests` | Unit tests for the app's plugin registry |
+| `Tests/AeroSpacePluginTests` | Unit tests for the AeroSpace plugin |
 | `helpers/s1` | Local Cua S1 HTTP server and the LoRA merge script |
-| `scripts` | `build-app.sh` (build and bundle) and `install-s1.sh` (optional S1 setup) |
+| `scripts` | `build-app.sh` (build, bundle and sign), `test-plugin-loading.sh` (plugin loading check) and `install-s1.sh` (optional S1 setup) |
 
 ## Development
 
@@ -140,6 +155,7 @@ The app binary accepts a few developer flags, for example `build/MercuryControl.
 | `--resolve "<phrase>"` | Show what a phrase would click in the front window, without clicking |
 | `--locate "<a>,<b>"` | Dry-run locating agents or windows by name |
 | `--list-windows` | Log every window the app can see |
+| `--list-plugins` | Print each bundled plugin's state (loaded, failed, needs an update…) and quit |
 | `--transcribe <file>` | Transcribe an audio file |
 | `--simulate` | Cycle through the overlay states |
 | `--gaze-probe` | Log gaze features |
