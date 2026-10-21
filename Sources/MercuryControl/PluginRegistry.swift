@@ -83,7 +83,10 @@ final class PluginRegistry {
 
     private var manifests: [String: PluginManifest] = [:]
     private var loaded: [String: any MercuryPlugin] = [:]
+    /// Usable plugin IDs, highest priority first.
     private var order: [String] = []
+    /// What's saved: `order` plus the places of plugins that aren't usable right now.
+    private var savedOrder: [String] = []
     private var enabled: [String: Bool] = [:]
     private var detected: Set<String> = []
     private var defaults: UserDefaults = .standard
@@ -113,6 +116,7 @@ final class PluginRegistry {
                                               savedOrder: defaults.stringArray(forKey: Self.orderKey) ?? [])
         enabled = resolution.enabled
         order = resolution.order
+        savedOrder = resolution.savedOrder
         save()
 
         var rows: [Row] = []
@@ -164,6 +168,7 @@ final class PluginRegistry {
         var ids = orderedRows.map(\.pluginID)
         ids.move(fromOffsets: source, toOffset: destination)
         order = ids
+        savedOrder = PluginRoster.placing(ids, into: savedOrder)
         save()
         refreshActive()
     }
@@ -219,7 +224,7 @@ final class PluginRegistry {
 
     private func save() {
         defaults.set(enabled, forKey: Self.enabledKey)
-        defaults.set(order, forKey: Self.orderKey)
+        defaults.set(savedOrder, forKey: Self.orderKey)
     }
 
     private struct Scanned {
