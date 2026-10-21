@@ -1,3 +1,5 @@
+import Foundation
+
 /// The launch rules: which plugins are on, which are refused, and the priority order.
 public enum PluginRoster {
     public struct Entry: Equatable, Sendable {
@@ -72,9 +74,17 @@ public enum PluginRoster {
 
         var order: [String] = []
         for id in savedOrder where decided[id] != nil && !order.contains(id) { order.append(id) }
-        let new = usable.filter { !order.contains($0.manifest.id) }
-            .sorted { ($0.manifest.name, $0.manifest.id) < ($1.manifest.name, $1.manifest.id) }
+        let new = usable.filter { !order.contains($0.manifest.id) }.sorted(by: byName)
         order += new.map(\.manifest.id)
         return Resolution(decisions: order.compactMap { decided[$0] } + refused, enabled: enabled, order: order)
+    }
+
+    /// Name order as Finder sorts ("alpha" before "Zed", "Plugin 2" before "Plugin 10"), then ID.
+    private static func byName(_ a: Entry, _ b: Entry) -> Bool {
+        switch a.manifest.name.localizedStandardCompare(b.manifest.name) {
+        case .orderedAscending: true
+        case .orderedDescending: false
+        case .orderedSame: a.manifest.id < b.manifest.id
+        }
     }
 }

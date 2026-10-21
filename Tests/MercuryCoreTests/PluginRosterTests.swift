@@ -169,6 +169,12 @@ private func withPlugin(_ change: (inout [String: Any]) -> Void) -> [String: Any
                                      savedEnabled: [:], savedOrder: [])
         #expect(states(r) == ["a:needsUpdate", "a:duplicate"])
     }
+
+    @Test func newPluginsSortByNameIgnoringCase() {
+        let r = PluginRoster.resolve([entry("z", name: "Zed"), entry("b", name: "bravo"), entry("a", name: "Alpha")],
+                                     hostSDKVersion: 1, savedEnabled: [:], savedOrder: [])
+        #expect(r.order == ["a", "b", "z"])
+    }
 }
 
 @Suite struct PluginLoadErrorTests {
