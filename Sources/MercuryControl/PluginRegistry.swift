@@ -90,8 +90,14 @@ final class PluginRegistry {
     private var enabled: [String: Bool] = [:]
     private var detected: Set<String> = []
     private var defaults: UserDefaults = .standard
-    private let loader: any PluginLoader = InProcessPluginLoader()
-    private let log = Log("plugins")
+    private let loader: any PluginLoader
+    private let log: Log
+
+    /// Tests pass a fake loader and a log that skips the log file.
+    init(loader: any PluginLoader = InProcessPluginLoader(), log: Log = Log("plugins")) {
+        self.loader = loader
+        self.log = log
+    }
 
     private static let enabledKey = "plugins.enabled"
     private static let orderKey = "plugins.order"

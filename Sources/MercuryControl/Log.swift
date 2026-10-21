@@ -6,20 +6,24 @@ import os
 struct Log: Sendable {
     private let logger: Logger
     private let category: String
+    private let toFile: Bool
 
-    init(_ category: String) {
+    /// `toFile: false` keeps to the unified log; tests use it, as the log file is emptied at
+    /// first write and would lose the running app's log.
+    init(_ category: String, toFile: Bool = true) {
         self.category = category
+        self.toFile = toFile
         logger = Logger(subsystem: "com.mercurycontrol", category: category)
     }
 
     func info(_ message: String) {
         logger.info("\(message, privacy: .public)")
-        LogFile.shared.write("[\(category)] \(message)")
+        if toFile { LogFile.shared.write("[\(category)] \(message)") }
     }
 
     func error(_ message: String) {
         logger.error("\(message, privacy: .public)")
-        LogFile.shared.write("[\(category)] ERROR \(message)")
+        if toFile { LogFile.shared.write("[\(category)] ERROR \(message)") }
     }
 }
 

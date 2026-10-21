@@ -40,6 +40,11 @@ let package = Package(
             name: "MercuryCoreTests",
             dependencies: ["MercuryCore", .product(name: "MercuryPluginKit", package: "MercuryPluginKit")]
         ),
+        // The app target's own logic (the plugin registry), tested with fake plugins.
+        .testTarget(
+            name: "MercuryControlTests",
+            dependencies: ["MercuryControl", "MercuryCore", .product(name: "MercuryPluginKit", package: "MercuryPluginKit")]
+        ),
         .testTarget(
             name: "AeroSpacePluginTests",
             dependencies: ["AeroSpacePlugin", "MercuryCore", .product(name: "MercuryPluginKit", package: "MercuryPluginKit")]
