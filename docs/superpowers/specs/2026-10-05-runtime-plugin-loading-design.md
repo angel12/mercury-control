@@ -157,8 +157,10 @@ Launch sequence:
 Persistence (`UserDefaults`):
 
 - `plugins.enabled: [String: Bool]` — explicit choices only.
-- `plugins.order: [String]` — priority order. Resolve keeps saved order for known IDs, drops IDs
-  no longer present, appends new IDs sorted by `Name`.
+- `plugins.order: [String]` — priority order. Every ID ever placed is kept (amended 2026-10-21),
+  so a plugin that is outdated or uninstalled for now gets its old place back; the usable order
+  is this list filtered to usable plugins. New IDs are appended sorted by `Name` (Finder order,
+  case-insensitive). Reordering in Settings refills only the usable plugins' slots.
 
 Replaces `BuiltInPlugins.all`:
 

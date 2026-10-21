@@ -169,6 +169,25 @@ private func withPlugin(_ change: (inout [String: Any]) -> Void) -> [String: Any
                                      savedEnabled: [:], savedOrder: [])
         #expect(states(r) == ["a:needsUpdate", "a:duplicate"])
     }
+
+    @Test func newPluginsSortByNameIgnoringCase() {
+        let r = PluginRoster.resolve([entry("z", name: "Zed"), entry("b", name: "bravo"), entry("a", name: "Alpha")],
+                                     hostSDKVersion: 1, savedEnabled: [:], savedOrder: [])
+        #expect(r.order == ["a", "b", "z"])
+    }
+
+    @Test func savedOrderRemembersPluginsThatAreNotUsableNow() {
+        // "x" needs an update and "gone" isn't installed: both keep their saved places.
+        let r = PluginRoster.resolve([entry("a"), entry("x", sdk: 2), entry("c")], hostSDKVersion: 1,
+                                     savedEnabled: [:], savedOrder: ["gone", "x", "a"])
+        #expect(r.order == ["a", "c"])
+        #expect(r.savedOrder == ["gone", "x", "a", "c"])
+    }
+
+    @Test func reorderingKeepsOtherPluginsInTheirSlots() {
+        #expect(PluginRoster.placing(["a", "b"], into: ["b", "x", "a"]) == ["a", "x", "b"])
+        #expect(PluginRoster.placing(["c", "a"], into: ["gone", "a", "c"]) == ["gone", "c", "a"])
+    }
 }
 
 @Suite struct PluginLoadErrorTests {

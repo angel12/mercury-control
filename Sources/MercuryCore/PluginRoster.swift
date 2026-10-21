@@ -1,3 +1,5 @@
+import Foundation
+
 /// The launch rules: which plugins are on, which are refused, and the priority order.
 public enum PluginRoster {
     public struct Entry: Equatable, Sendable {
@@ -31,8 +33,11 @@ public enum PluginRoster {
         public let decisions: [Decision]
         /// The choices to save: the saved ones plus any made automatically now.
         public let enabled: [String: Bool]
-        /// The priority order to save: usable plugin IDs only.
+        /// The priority order of the usable plugins: what the app asks, highest first.
         public let order: [String]
+        /// The priority order to save: every ID ever placed, so a plugin that is outdated or
+        /// uninstalled for now gets its old place back when it returns.
+        public let savedOrder: [String]
     }
 
     /// `entries` in the order found (bundle path order). A saved choice wins; otherwise a detected
@@ -70,11 +75,29 @@ public enum PluginRoster {
             decided[id] = Decision(entry: entry, state: state)
         }
 
-        var order: [String] = []
-        for id in savedOrder where decided[id] != nil && !order.contains(id) { order.append(id) }
-        let new = usable.filter { !order.contains($0.manifest.id) }
-            .sorted { ($0.manifest.name, $0.manifest.id) < ($1.manifest.name, $1.manifest.id) }
-        order += new.map(\.manifest.id)
-        return Resolution(decisions: order.compactMap { decided[$0] } + refused, enabled: enabled, order: order)
+        var saved: [String] = []
+        for id in savedOrder where !saved.contains(id) { saved.append(id) }
+        let new = usable.filter { !saved.contains($0.manifest.id) }.sorted(by: byName).map(\.manifest.id)
+        saved += new
+        let order = saved.filter { decided[$0] != nil }
+        return Resolution(decisions: order.compactMap { decided[$0] } + refused, enabled: enabled, order: order,
+                          savedOrder: saved)
+    }
+
+    /// The saved order after the user reorders the usable plugins: their slots are refilled in
+    /// `usableOrder`, and every other ID keeps its slot.
+    public static func placing(_ usableOrder: [String], into savedOrder: [String]) -> [String] {
+        let usable = Set(usableOrder)
+        var next = usableOrder.makeIterator()
+        return savedOrder.compactMap { usable.contains($0) ? next.next() : $0 }
+    }
+
+    /// Name order as Finder sorts ("alpha" before "Zed", "Plugin 2" before "Plugin 10"), then ID.
+    private static func byName(_ a: Entry, _ b: Entry) -> Bool {
+        switch a.manifest.name.localizedStandardCompare(b.manifest.name) {
+        case .orderedAscending: true
+        case .orderedDescending: false
+        case .orderedSame: a.manifest.id < b.manifest.id
+        }
     }
 }
