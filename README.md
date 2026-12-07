@@ -176,5 +176,3 @@ Speech recognition, screen reading, gaze tracking and the optional S1 model all 
 ## License
 
 [MIT](LICENSE). Downloaded models and dependencies (Parakeet, Silero, Qwen3.5-4B, Cua S1) have their own licenses.
-
-When S1 runs, its helper writes a separate diagnostic log at `~/Library/Logs/MercuryControl-s1.log` even without `--log-to-file`.
