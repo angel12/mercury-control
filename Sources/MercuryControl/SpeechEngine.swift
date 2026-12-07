@@ -36,7 +36,11 @@ actor SpeechEngine {
     private var debugPeak: Float = 0
     private var debugMaxProbability: Float = 0
 
-    init() {
+    private let recognizer: (@Sendable ([Float]) async throws -> String)?
+    private var previousRecognition: Task<Void, Never>?
+
+    init(recognizer: (@Sendable ([Float]) async throws -> String)? = nil) {
+        self.recognizer = recognizer
         (events, continuation) = AsyncStream.makeStream()
     }
 
@@ -135,6 +139,7 @@ actor SpeechEngine {
 
     /// Drops any half-heard utterance, e.g. when muting.
     func reset() async {
+        currentHold = nil
         speaking = false
         utterance = []
         preRoll = []
@@ -146,38 +151,43 @@ actor SpeechEngine {
     /// In hold-to-talk mode the voice detector is bypassed: the key decides when speech
     /// starts and ends, so pauses mid-sentence and background noise don't matter.
     private var holdMode = false
-    private var holding = false
+    private var currentHold: UUID?
 
     func setHoldMode(_ on: Bool) {
         holdMode = on
-        holding = false
+        currentHold = nil
         speaking = false
         utterance = []
     }
 
-    func beginHold() {
+    func beginHold(_ id: UUID) async {
         guard holdMode else { return }
-        holding = true
-        // Keep the moment just before the press: people start talking as they press.
-        utterance = preRoll.flatMap { $0 }
+        let interrupted = currentHold != nil
+        let previous = utterance
+        currentHold = id
+        utterance = interrupted ? [] : preRoll.flatMap { $0 }
+        preRoll = []
+        if interrupted { await recognize(previous) }
     }
 
-    func endHold() async {
-        guard holdMode, holding else { return }
-        holding = false
+    func endHold(_ id: UUID) async {
+        guard holdMode, currentHold == id else { return }
+        currentHold = nil
         await finishUtterance()
     }
 
-    func cancelHold() {
-        holding = false
+    func cancelHold(_ id: UUID) {
+        guard currentHold == id else { return }
+        currentHold = nil
         utterance = []
     }
 
     func process(_ chunk: [Float]) async {
         if holdMode {
-            if holding {
+            if let currentHold {
                 utterance.append(contentsOf: chunk)
-                if utterance.count > 30 * VadManager.sampleRate { await endHold() } // held far too long
+                if utterance.count > 30 * VadManager.sampleRate { await endHold(currentHold) } // held far too long
+                return
             }
             preRoll.append(chunk)
             if preRoll.count > preRollChunks { preRoll.removeFirst() }
@@ -243,18 +253,30 @@ actor SpeechEngine {
 
     private func finishUtterance() async {
         speaking = false
-        let endedAt = Date()
-        continuation.yield(.speechEnded)
         let samples = utterance
         utterance = []
-        guard asr != nil else { return }
+        await recognize(samples)
+    }
 
-        let started = Date()
-        do {
-            let text = try await transcribe(samples)
-            continuation.yield(.transcript(text, seconds: Date().timeIntervalSince(started), speechEndedAt: endedAt))
-        } catch {
-            continuation.yield(.failed("Transcription: \(error.localizedDescription)"))
+    private func recognize(_ samples: [Float]) async {
+        let endedAt = Date()
+        continuation.yield(.speechEnded)
+        guard !samples.isEmpty, asr != nil || recognizer != nil else { return }
+
+        let previous = previousRecognition
+        let task = Task {
+            await previous?.value
+            let started = Date()
+            do {
+                let text: String
+                if let recognizer { text = try await recognizer(samples) }
+                else { text = try await transcribe(samples) }
+                continuation.yield(.transcript(text, seconds: Date().timeIntervalSince(started), speechEndedAt: endedAt))
+            } catch {
+                continuation.yield(.failed("Transcription: \(error.localizedDescription)"))
+            }
         }
+        previousRecognition = task
+        await task.value
     }
 }

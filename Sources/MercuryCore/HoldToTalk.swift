@@ -30,6 +30,8 @@ public struct HoldToTalkTracker: Sendable {
 
     public var isHolding: Bool { pressedAt != nil && !interrupted }
 
+    /// Repeated downs within two seconds are treated as modifier noise. After a lost
+    /// release, a fresh down outside that window starts a new utterance.
     /// The hold key's state changed (from a modifier-flags event).
     public mutating func holdKey(isDown: Bool, at time: TimeInterval) -> Event? {
         if isDown {
@@ -50,4 +52,16 @@ public struct HoldToTalkTracker: Sendable {
         interrupted = true
         return .cancelled
     }
+}
+
+/// A recognition result belongs to the unmuted interval in which speech ended.
+public struct ListeningSession {
+    private var since = Date.distantPast
+    private var muted = false
+    public init() {}
+    public mutating func changedMute(to muted: Bool, at time: Date) {
+        self.muted = muted
+        since = time
+    }
+    public func accepts(endedAt: Date) -> Bool { !muted && endedAt >= since }
 }

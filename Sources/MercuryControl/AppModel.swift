@@ -80,9 +80,10 @@ final class AppModel {
     private let holdKey = HoldKeyMonitor()
     /// Hold-to-talk opens the microphone only while the key is held (and until the last words
     /// are transcribed).
+    private var holdID = UUID()
     private var holdActive = false
     private var releaseTask: Task<Void, Never>?
-    private var listeningSince = Date.distantPast
+    private var session = ListeningSession()
 
     /// Input device UID, or nil for the system default.
     var microphoneUID: String? = UserDefaults.standard.string(forKey: "microphoneUID") {
@@ -140,7 +141,7 @@ final class AppModel {
         let previous = status
         status = status.applying(event)
         if previous.isMuted != status.isMuted {
-            listeningSince = Date()
+            session.changedMute(to: status.isMuted, at: Date())
             releaseTask?.cancel()
             holdActive = false
             updateMicrophone()
@@ -177,22 +178,26 @@ final class AppModel {
         case .began:
             holdActive = true
             updateMicrophone() // opens the mic now; Bluetooth headsets take ~0.5 s to switch
-            Task { await speech.beginHold() }
+            let id = UUID()
+            holdID = id
+            Task { await speech.beginHold(id) }
             send(.speechStarted)
             prefetchSnapshot()
         case .ended:
+            let id = holdID
             releaseTask = Task {
                 // Audio arrives in 256 ms chunks; wait for the one covering the release.
                 try? await Task.sleep(for: .milliseconds(300))
                 guard !Task.isCancelled else { return }
-                await speech.endHold() // emits speechEnded + the transcript, as always-on does
+                await speech.endHold(id) // emits speechEnded + the transcript, as always-on does
                 guard !Task.isCancelled else { return }
                 holdActive = false
                 updateMicrophone()
             }
         case .cancelled:
+            let id = holdID
             releaseTask = Task {
-                await speech.cancelHold()
+                await speech.cancelHold(id)
                 guard !Task.isCancelled else { return }
                 holdActive = false
                 updateMicrophone()
@@ -325,7 +330,7 @@ final class AppModel {
             speechEndedAt = Date()
             await perform(text)
         case .transcript(let text, let seconds, let endedAt):
-            guard !status.isMuted, endedAt >= listeningSince else { return }
+            guard session.accepts(endedAt: endedAt) else { return }
             speechEndedAt = endedAt
             log.info("Heard “\(text)” (ASR \(Int(seconds * 1000)) ms)")
             await perform(text)
