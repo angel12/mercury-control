@@ -27,6 +27,7 @@ cp "$BIN_DIR/libMercuryPluginKit.dylib" "$APP/Contents/Frameworks/"
 # Each plugin library becomes Contents/PlugIns/<Name>.mercuryplugin, with its manifest.
 # Format: <bundle name>:<SwiftPM product>:<manifest>
 PLUGINS=("AeroSpace:AeroSpacePlugin:Sources/Plugins/AeroSpace/Info.plist")
+# Packaging guard for the product list above. PluginRosterTests cover duplicate IDs at runtime.
 ids=()
 for plugin in "${PLUGINS[@]}"; do
   IFS=: read -r name product manifest <<<"$plugin"

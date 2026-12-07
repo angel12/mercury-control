@@ -46,7 +46,8 @@ A plugin is accepted when:
 - **Privacy:** no network access or telemetry unless the plugin's purpose needs it and the pull
   request says why. Mercury runs entirely on the user's Mac.
 - **The build is clean:** `swift build` has no warnings, and `swift test` and
-  `scripts/test-plugin-loading.sh` pass.
+  `scripts/test-plugin-loading.sh` pass. Without a signing identity, the script may report
+  `SKIPPED` and exit 77 after checking the bundled plugin loads. This is acceptable for local builds.
 - **License:** contributions are released under the repository's [MIT license](LICENSE).
 
 ## Development basics
