@@ -125,12 +125,20 @@ def main() -> None:
         while line := sys.stdin.buffer.readline(65537):
             if len(line) > 65536 or not line.endswith(b"\n"):
                 return
-            envelope = json.loads(line)
+            try:
+                envelope = json.loads(line)
+                request_id = envelope["id"]
+                if not isinstance(request_id, str):
+                    raise ValueError("invalid request id")
+            except (ValueError, TypeError, KeyError):
+                log("Discarded malformed request envelope")
+                continue
             try:
                 response = choose(envelope["request"])
             except Exception as error:
+                traceback.print_exc(file=sys.stderr)
                 response = {"error": type(error).__name__}
-            print(json.dumps({"id": envelope["id"], **response}), file=replies)
+            print(json.dumps({"id": request_id, **response}), file=replies)
 
 
 if __name__ == "__main__":

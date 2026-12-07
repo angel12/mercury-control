@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import MercuryCore
 import Observation
@@ -51,8 +52,8 @@ final class S1Service {
     func start() {
         guard !CommandLine.arguments.contains("--no-s1") else { state = .disabled; return }
         guard isInstalled else { state = .notInstalled; return }
-        state = .starting
         guard process == nil else { return }
+        state = .starting
         launch()
     }
 
@@ -87,17 +88,10 @@ final class S1Service {
         process.standardInput = requests
         process.standardOutput = replies
         process.standardError = output
-        process.terminationHandler = { [weak self] proc in
-            Task { @MainActor in
-                guard let self, self.process === proc else { return }
-                self.process = nil
-                self.input = nil
-                self.failPending()
-                self.state = .failed("S1 server exited (\(proc.terminationStatus))")
-                self.log.error("S1 server exited with status \(proc.terminationStatus); see ~/Library/Logs/MercuryControl-s1.log")
-            }
-        }
         do {
+            guard fcntl(requests.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
             try process.run()
             self.process = process
             self.input = requests.fileHandleForWriting
@@ -108,10 +102,20 @@ final class S1Service {
                         let reply = try JSONDecoder().decode(Reply.self, from: Data(line.utf8))
                         if let id = reply.id {
                             self.pending.removeValue(forKey: id)?.resume(returning: reply)
+                        } else if reply.ready == true {
+                            self.state = .ready
                         } else {
-                            self.state = reply.ready == true ? .ready : .failed(reply.error ?? "Failed to load S1")
+                            let reason = reply.error ?? "Failed to load S1"
+                            self.state = .failed(reason)
+                            self.log.error("S1 model load failed: \(reason)")
                         }
                     }
+                    // Drain the final ready/error response before reporting EOF.
+                    guard let self, self.process === process else { return }
+                    self.stop()
+                    if case .failed = self.state { return }
+                    self.state = .failed("S1 helper disconnected")
+                    self.log.error("S1 helper disconnected; see ~/Library/Logs/MercuryControl-s1.log")
                 } catch {
                     guard let self, self.process === process else { return }
                     self.stop()

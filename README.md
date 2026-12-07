@@ -57,7 +57,7 @@ This builds with SwiftPM, wraps the binary in `build/MercuryControl.app`, signs 
 scripts/install-s1.sh
 ```
 
-This sets up a Python 3.12 environment, downloads Qwen3.5-4B and the `cua-s1-4b-0.2` adapter (about 10 GB), merges the adapter and converts the result to 8-bit MLX. Everything goes under `~/Library/Application Support/MercuryControl/s1`; delete that folder to uninstall. The app starts and stops the local server itself.
+This sets up a Python 3.12 environment, downloads Qwen3.5-4B and the `cua-s1-4b-0.2` adapter (about 10 GB), merges the adapter and converts the result to 8-bit MLX. Everything goes under `~/Library/Application Support/MercuryControl/s1`; delete that folder to uninstall. The app starts and stops the helper process and exchanges requests through private pipes.
 
 S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choice and logs what S1 would have picked. To let S1 make the decision, switch it to **Decide** in the menu or in Settings.
 
@@ -128,7 +128,7 @@ and [CONTRIBUTING.md](CONTRIBUTING.md) for how plugins are reviewed.
 | `Tests/MercuryCoreTests` | Unit tests for `MercuryCore` |
 | `Tests/MercuryControlTests` | Unit tests for the app's plugin registry |
 | `Tests/AeroSpacePluginTests` | Unit tests for the AeroSpace plugin |
-| `helpers/s1` | Local Cua S1 HTTP server and the LoRA merge script |
+| `helpers/s1` | Cua S1 child-process helper and the LoRA merge script |
 | `scripts` | `build-app.sh` (build, bundle and sign), `test-plugin-loading.sh` (plugin loading check) and `install-s1.sh` (optional S1 setup) |
 
 ## Development
