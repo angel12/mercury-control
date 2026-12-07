@@ -18,7 +18,7 @@ It's an open reimplementation of the idea shown in [@AxelMtbr's demo](https://x.
 - **[AeroSpace](https://github.com/nikitabobko/AeroSpace) integration** (when installed). Switch workspaces, move windows between workspaces and monitors, join and split windows, and change layouts by voice.
 - **Optional Cua S1 tie-breaker.** A local [Cua S1](https://github.com/trycua/cua/tree/main/libs/cua-s1) model on MLX picks the target when the fuzzy matcher is unsure. It decides in about 160–320 ms on an M4 Max.
 - **Optional eye tracking.** Webcam gaze via Apple Vision with 9-point calibration. It powers *"click this"*, *"focus this window"*, scrolling the window you're looking at, and breaking ties between identical buttons.
-- **Safety.** Clicks on risky buttons (delete, send, buy, sign out…) are outlined and wait for a spoken "yes". *"Stop"*, *"cancel"* or *"never mind"* drops anything pending.
+- **Safety.** Clicks on risky buttons (delete, send, buy, sign out…) are outlined and wait for a spoken "yes". *"Stop"*, *"cancel"* or *"never mind"* drops anything pending. With the wake word enabled, say “Mercury, yes” to confirm a risky click. When nothing is pending, “stop” and “cancel” can press a control with that exact label.
 - **Status overlay.** A glowing screen border while listening, an animated mascot, and an optional gaze dot. The border and dot are click-through. Drag the mascot anywhere; clicking it mutes/unmutes by default, or opens Settings, shows Recent Actions or runs a command of your choice (Settings → General → Mascot, or right-click it).
 
 ## Requirements

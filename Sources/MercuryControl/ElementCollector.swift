@@ -198,7 +198,7 @@ enum ElementCollector {
         return attrs
     }
 
-    private static func frame(of element: AXUIElement) -> CGRect? {
+    static func frame(of element: AXUIElement) -> CGRect? {
         attributes(element).frame
     }
 

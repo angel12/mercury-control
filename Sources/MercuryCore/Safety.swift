@@ -15,19 +15,18 @@ public enum RiskPolicy {
         "delete", "remove", "erase", "discard", "trash", "destroy", "wipe", "uninstall",
         "send", "post", "publish", "submit", "tweet", "repost", "retweet",
         "buy", "purchase", "pay", "checkout", "transfer",
-        "unsubscribe", "block", "leave",
+        "unsubscribe", "block", "leave", "replace", "archive", "revert", "merge", "restart",
     ]
     /// Phrases that are risky only together ("place order", but not a "Sort order" menu).
     static let riskyPhrases: [[String]] = [
         ["check", "out"], ["place", "order"], ["order", "now"], ["sign", "out"], ["log", "out"],
-        ["empty", "trash"], ["reset", "all"], ["factory", "reset"], ["end", "call"],
+        ["don't", "save"], ["shut", "down"], ["clear", "history"], ["empty", "trash"], ["reset", "all"], ["factory", "reset"], ["end", "call"],
     ]
 
     /// The risky word or phrase in the control's label, or nil if it's safe to just click.
     public static func risk(label: String, role: String) -> String? {
-        guard actionRoles.contains(role) else { return nil }
         let words = CommandParser.normalizedWords(label)
-        guard !words.isEmpty, words.count <= maxWords else { return nil }
+        guard !words.isEmpty, (words.count <= maxWords || (actionRoles.contains(role) && role != "AXLink")) else { return nil }
         if let word = words.first(where: riskyWords.contains) { return word }
         for phrase in riskyPhrases {
             for start in 0...max(0, words.count - phrase.count) where Array(words.dropFirst(start).prefix(phrase.count)) == phrase {

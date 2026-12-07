@@ -148,7 +148,8 @@ public enum CommandParser {
 
     public static func normalizedWords(_ text: String) -> [String] {
         let cleaned = text.lowercased().map { ch -> Character in
-            ch.isLetter || ch.isNumber || ch == "'" ? ch : " "
+            if ch == "’" { return "'" }
+            return ch.isLetter || ch.isNumber || ch == "'" ? ch : " "
         }
         return String(cleaned).split(separator: " ").map(String.init)
     }

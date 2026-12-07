@@ -21,10 +21,15 @@ import Testing
     }
 
     @Test func contentIsNotAControl() {
+        #expect(RiskPolicy.risk(label: "Delete", role: "AXImage") == "delete")
+        #expect(RiskPolicy.risk(label: "Don’t Save", role: "AXButton") == "don't save")
+        for label in ["Delete all local files and preferences", "Delete all local files and preferences permanently"] {
+            #expect(RiskPolicy.risk(label: label, role: "AXButton") == "delete")
+        }
         // A headline or post that happens to mention a risky word.
         #expect(RiskPolicy.risk(label: "How to delete your old accounts and buy back your time", role: "AXLink") == nil)
-        #expect(RiskPolicy.risk(label: "Delete", role: "AXStaticText") == nil)
-        #expect(RiskPolicy.risk(label: "Send", role: "AXHeading") == nil)
+        #expect(RiskPolicy.risk(label: "Delete", role: "AXStaticText") == "delete")
+        #expect(RiskPolicy.risk(label: "Send", role: "AXHeading") == "send")
     }
 }
 
