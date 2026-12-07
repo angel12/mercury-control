@@ -190,7 +190,7 @@ public enum CommandParser {
 
     // MARK: - Plugins
 
-    /// After core exact phrases and dictation, before the catch-alls: every plugin whose trigger
+    /// After fixed, dictation, window, quit, gaze, agent, typing, key, URL, tab and scroll commands: every plugin whose trigger
     /// words appear is asked; the first claim in priority order wins.
     private static func parsePlugins(_ transcript: String, words: [String], plugins: [any MercuryPlugin],
                                      onConflict: (_ phrase: String, _ pluginIDs: [String]) -> Void) -> Command? {
@@ -269,6 +269,11 @@ public enum CommandParser {
     }
 
     // MARK: - Quitting apps
+
+    public static func matchesQuitTarget(_ target: String, appName: String) -> Bool {
+        let spoken = normalizedWords(target).filter { !articles.contains($0) }.joined()
+        return !spoken.isEmpty && spoken == normalizedWords(appName).filter { !articles.contains($0) }.joined()
+    }
 
     private static func parseQuit(_ words: [String]) -> Command? {
         guard let verb = words.first, ["quit", "close", "exit"].contains(verb), words.count >= 2 else { return nil }

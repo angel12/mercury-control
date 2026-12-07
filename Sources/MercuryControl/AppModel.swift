@@ -397,8 +397,8 @@ final class AppModel {
     /// normal ⌘Q quit, not a force quit). Not a running app → maybe an on-screen "close" control.
     private func quitApp(_ name: String, heard text: String) async {
         let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
-        let target = name.lowercased().filter { !$0.isWhitespace }
-        guard let app = running.first(where: { $0.localizedName?.lowercased().filter { !$0.isWhitespace } == target }) else {
+        let matches = running.filter { CommandParser.matchesQuitTarget(name, appName: $0.localizedName ?? "") }
+        guard matches.count == 1, let app = matches.first else {
             await performOnScreen(text)
             return
         }

@@ -67,7 +67,6 @@ private func aero(_ command: AeroCommand) -> Command { .plugin(id: "aerospace", 
     @Test(arguments: [
         ("Move window left.", AeroCommand.moveWindow("left")),
         ("move this window right", .moveWindow("right")),
-        ("Move window left.", .moveWindow("left")),
         ("move window out to the right", .moveWindow("right")),
         ("Unjoin right.", .moveWindow("right")),
         ("separate the window up", .moveWindow("up")),

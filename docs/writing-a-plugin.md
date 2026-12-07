@@ -15,7 +15,8 @@ Say "switch to workspace 3":
 
 1. **Speech:** Parakeet turns the audio into a transcript.
 2. **The parse order:** Mercury tries the core's fixed phrases ("stop", "scroll down", "go back"),
-   then dictation, then **plugins**, then the core's catch-alls ("switch to <app>", clicking an
+   then dictation and recognized window, quit/close/exit, gaze, tell/talk, type/write, key, URL, tab
+   and scroll/page/move commands. It then tries **plugins**, followed by the core's catch-alls ("switch to <app>", clicking an
    on-screen label). The core's fixed phrases always win, and the catch-alls only see what no
    plugin claimed.
 3. **Trigger words:** a plugin is only asked if the phrase contains one of its `triggerWords`.

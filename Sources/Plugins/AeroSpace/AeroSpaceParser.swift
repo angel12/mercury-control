@@ -110,7 +110,7 @@ enum AeroSpaceParser {
         return .joinWith(direction)
     }
 
-    /// "move window left", "move this window right", "move left", "unjoin right", "separate up".
+    /// "move window left", "move this window right", "unjoin right", "separate up".
     /// Only a bare direction: "move window to the next screen" and "scroll left" are elsewhere.
     private static func parseMoveWindow(_ words: [String]) -> AeroCommand? {
         guard let verb = words.first, ["move", "unjoin", "separate", "detach"].contains(verb), words.count >= 2 else { return nil }
