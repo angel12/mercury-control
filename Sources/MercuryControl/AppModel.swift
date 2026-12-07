@@ -999,8 +999,6 @@ final class AppModel {
         send(.actionFinished)
     }
 
-    /// The matcher's pick when it's clear; otherwise Cua S1 breaks the tie (if installed and
-    /// ready), falling back to the matcher if S1 is slow or fails. Nil means "don't act".
     private var gazeUnavailableReason: String {
         switch gaze.state {
         case .off: "Eye tracking is off"
@@ -1031,6 +1029,8 @@ final class AppModel {
         await act(on: target, handle: snapshot.handles[target.id], heard: text)
     }
 
+    /// The matcher's pick when it's clear; otherwise Cua S1 breaks the tie (if installed and
+    /// ready), falling back to the matcher if S1 is slow or fails. Nil means "don't act".
     private func chooseTarget(_ text: String, candidates: [Resolution], snapshot: ScreenSnapshot) async -> ScreenElement? {
         if let top = candidates.first, Arbiter.isLooseGuess(text, topScore: top.score) {
             log.info(String(format: "Not clicking: “%@” is short, has no verb, and only loosely matches “%@” (%.2f)", text, top.element.label, top.score))

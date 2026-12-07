@@ -161,9 +161,14 @@ public enum ElementResolver {
 
     /// `window` (global coordinates) lets spatial phrases like "on the bottom left" count.
     public static func resolve(_ utterance: String, in elements: [ScreenElement], window: CGRect? = nil) -> [Resolution] {
-        let (spoken, region) = Region.strip(from: words(utterance))
-        let full = spoken.filter { !descriptors.contains($0) } // colours and sizes aren't in labels
-        let target = stripLeadingVerb(full)
+        let raw = words(utterance)
+        let literal = stripLeadingVerb(raw)
+        let (spoken, strippedRegion) = Region.strip(from: raw)
+        let full = spoken.filter { !descriptors.contains($0) }
+        let stripped = stripLeadingVerb(full)
+        let useLiteral = stripped.isEmpty || (literal != stripped && elements.contains { words($0.label) == literal })
+        let target = useLiteral ? literal : stripped
+        let region = useLiteral ? nil : strippedRegion
         guard !target.isEmpty else { return [] }
         let regionWeight: (ScreenElement) -> Double = { element in
             guard let region, let window else { return 1 }
@@ -192,11 +197,12 @@ public enum ElementResolver {
             let label = labelWords.joined(separator: " ")
             if let initial {
                 let small = max(element.frame.width, element.frame.height) <= 64
-                guard small, label.hasPrefix(initial) else { continue }
-                offer(Resolution(element: element, score: 0.8 * element.roleWeight * regionWeight(element), anchor: nil))
-                continue
+                if small, label.hasPrefix(initial) {
+                    offer(Resolution(element: element, score: 0.8 * element.roleWeight * regionWeight(element), anchor: nil))
+                }
+                if iconQueries.isEmpty { continue }
             }
-            var score = FuzzyMatcher.score(targetText, label)
+            var score = initial == nil ? FuzzyMatcher.score(targetText, label) : 0
             for query in iconQueries { score = max(score, FuzzyMatcher.score(query, label) * 0.9) }
             if target.count != full.count {
                 // "Follow Vision IA" might also be a single button labelled "Follow @VisionIA".
@@ -233,10 +239,11 @@ public enum ElementResolver {
         return best.values
             .filter { $0.score >= minimumScore }
             .sorted { a, b in
-                if abs(a.score - b.score) > 0.0001 { return a.score > b.score }
+                if a.score != b.score { return a.score > b.score }
                 // Ties: prefer what's higher on screen, then further left (reading order).
                 if a.element.frame.minY != b.element.frame.minY { return a.element.frame.minY < b.element.frame.minY }
-                return a.element.frame.minX < b.element.frame.minX
+                if a.element.frame.minX != b.element.frame.minX { return a.element.frame.minX < b.element.frame.minX }
+                return a.element.id < b.element.id
             }
     }
 

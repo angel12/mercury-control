@@ -24,7 +24,11 @@ public enum WindowCycle {
             return first
         }
         // Nothing else here: another workspace's window, if any.
-        return ordered(candidates.map(\.id)).first { $0 != focusedID }
+        let all = ordered(candidates.map(\.id))
+        if let focusedID, let index = all.firstIndex(of: focusedID) {
+            return all.count > 1 ? all[(index + 1) % all.count] : nil
+        }
+        return all.first
     }
 
     /// Numeric ids in number order ("604" before "13465"), so cycling is stable.

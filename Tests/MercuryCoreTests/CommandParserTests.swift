@@ -224,8 +224,15 @@ import Testing
     }
 
     @Test func goesElsewhereOnlyWhenAlone() {
-        #expect(WindowCycle.next(after: "779", among: safari, focusedWorkspace: "1") == "604")
+        #expect(WindowCycle.next(after: "779", among: safari, focusedWorkspace: "1") == "13465")
         #expect(WindowCycle.next(after: nil, among: [], focusedWorkspace: "2") == nil)
+    }
+
+    @Test func visitsEveryWorkspace() {
+        let windows = ["5", "10", "20"].map { WindowCycle.Candidate(id: $0, workspace: $0) }
+        for (id, next) in [("5", "10"), ("10", "20"), ("20", "5")] {
+            #expect(WindowCycle.next(after: id, among: windows, focusedWorkspace: id) == next)
+        }
     }
 
     @Test func ordersIdsAsNumbers() {

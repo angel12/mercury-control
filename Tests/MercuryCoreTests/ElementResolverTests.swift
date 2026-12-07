@@ -42,6 +42,14 @@ import Testing
         ElementResolver.resolve(utterance, in: elements).first?.element
     }
 
+    @Test mutating func preservesLiteralControlLabels() {
+        for label in ["Top", "Center", "Small", "Large", "Black", "Back to top"] {
+            let target = el(label)
+            #expect(top("click " + label, [el("Back"), target]) == target)
+        }
+        #expect(top("click x", [el("Close")])?.label == "Close")
+    }
+
     // The demo's YouTube home page.
     @Test mutating func youtubeVideoTitleWithSpokenYear() {
         let target = el("What Manuel Neuer did in 2014 should be illegal", y: 600)
