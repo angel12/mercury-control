@@ -88,11 +88,11 @@ final class AppModel {
             UserDefaults.standard.set(microphoneUID, forKey: "microphoneUID")
             microphone.preferredDeviceUID = microphoneUID
             log.info("Microphone: \(microphoneUID.flatMap { uid in AudioDevices.inputs().first { $0.uid == uid }?.name } ?? "system default")")
-            // Reopen on the new device if it's open now.
+            // Apply the selected input even when the previous device failed.
             if microphone.isRunning {
-                microphone.stop()
-                updateMicrophone()
+                stopMicrophone()
             }
+            updateMicrophone()
         }
     }
 
@@ -121,14 +121,28 @@ final class AppModel {
     /// app's short sleeps (smooth scrolling, debounces) stretch into seconds.
     private var listeningActivity: NSObjectProtocol?
 
+    private(set) var microphoneFailure: String?
+    private var deviceObserver: NSObjectProtocol?
+
+    private func microphoneFailed(_ reason: String) {
+        microphoneFailure = reason
+        if !status.isMuted { send(.failed(reason)) }
+    }
+
+    func retryMicrophone() {
+        guard microphoneFailure != nil, !status.isMuted else { return }
+        updateMicrophone()
+    }
+
     func send(_ event: AssistantEvent) {
         let previous = status
         status = status.applying(event)
         if previous.isMuted != status.isMuted { updateMicrophone() }
+        if let microphoneFailure, !status.isMuted { status = .error(microphoneFailure) }
         if status.isMuted, pendingConfirmation != nil { endConfirmation() }
 
         recoveryTask?.cancel()
-        if case .error = status {
+        if case .error = status, microphoneFailure == nil {
             recoveryTask = Task { [weak self] in
                 try? await Task.sleep(for: .seconds(3))
                 guard !Task.isCancelled else { return }
@@ -178,6 +192,17 @@ final class AppModel {
     }
 
     func start() {
+        deviceObserver = NotificationCenter.default.addObserver(forName: AVCaptureDevice.wasConnectedNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.retryMicrophone() }
+        }
+        microphone.recoveryChanged = { [weak self] recovering in
+            if recovering { self?.microphoneFailed("Reconnecting microphone") }
+            else { self?.microphoneFailure = nil; self?.send(.recovered) }
+        }
+        microphone.recoveryFailed = { [weak self] in
+            self?.stopMicrophone()
+            self?.microphoneFailed("Microphone unavailable")
+        }
         microphone.preferredDeviceUID = microphoneUID
         log.info("Microphones: \(AudioDevices.inputs().map { "\($0.name) [\($0.uid)]" }.joined(separator: ", ")); using \(microphoneUID ?? "system default")")
         holdKey.onEvent = { [weak self] event in self?.handleHold(event) }
@@ -193,6 +218,18 @@ final class AppModel {
         Task { [weak self] in
             for await event in speech.events { await self?.handle(event) }
         }
+        loadModels()
+    }
+
+    func retryLoadingModels() {
+        guard case .failed(let reason) = engineState else { return }
+        log.info("Retrying model load after: \(reason)")
+        engineState = .loading
+        loadModels()
+    }
+
+    private func loadModels() {
+        let speech = speech
         Task { [weak self] in
             do {
                 try await speech.load()
@@ -223,13 +260,14 @@ final class AppModel {
             case .authorized:
                 do {
                     try microphone.start()
+                    if microphoneFailure != nil { microphoneFailure = nil; send(.recovered) }
                     listeningActivity = ProcessInfo.processInfo.beginActivity(
                         options: [.userInitiatedAllowingIdleSystemSleep, .latencyCritical],
                         reason: "Listening for voice commands"
                     )
                     log.info("Microphone started")
                 } catch {
-                    send(.failed("Microphone: \(error.localizedDescription)"))
+                    microphoneFailed("Microphone: \(error.localizedDescription)")
                 }
             case .notDetermined:
                 AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in
@@ -239,15 +277,19 @@ final class AppModel {
                     }
                 }
             default:
-                send(.failed("Needs Microphone permission"))
+                microphoneFailed("Needs Microphone permission")
             }
         } else if !shouldRun && microphone.isRunning {
-            microphone.stop()
-            if let listeningActivity { ProcessInfo.processInfo.endActivity(listeningActivity) }
-            listeningActivity = nil
-            log.info("Microphone stopped")
-            Task { await speech.reset() }
+            stopMicrophone()
         }
+    }
+
+    private func stopMicrophone() {
+        microphone.stop()
+        if let listeningActivity { ProcessInfo.processInfo.endActivity(listeningActivity) }
+        listeningActivity = nil
+        log.info("Microphone stopped")
+        Task { await speech.reset() }
     }
 
     // MARK: - Speech → action

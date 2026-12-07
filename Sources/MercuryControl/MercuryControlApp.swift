@@ -151,7 +151,9 @@ private struct MenuContent: View {
         switch model.engineState {
         case .loading: Text("Loading speech models…")
         case .ready: EmptyView()
-        case .failed(let message): Text("Speech models failed: \(message)")
+        case .failed(let message):
+            Button("Retry loading models", action: model.retryLoadingModels)
+            Text("Speech models failed: \(message)")
         }
         switch model.s1.state {
         case .notInstalled: Text("Cua S1: not installed (scripts/install-s1.sh)")
@@ -166,6 +168,10 @@ private struct MenuContent: View {
         Picker("Listening", selection: Binding(get: { model.listeningMode }, set: { model.listeningMode = $0 })) {
             Text("Always On").tag(ListeningMode.alwaysOn)
             Text("Hold Right Option ⌥").tag(ListeningMode.holdToTalk)
+        }
+        if let reason = model.microphoneFailure {
+            Text(reason)
+            Button("Retry microphone", action: model.retryMicrophone)
         }
         Picker("Microphone", selection: Binding(get: { model.microphoneUID }, set: { model.microphoneUID = $0 })) {
             Text("System Default").tag(String?.none)
