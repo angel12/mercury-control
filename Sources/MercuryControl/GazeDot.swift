@@ -12,7 +12,7 @@ final class GazeDot {
     var visible: Bool = UserDefaults.standard.bool(forKey: "gazeDotVisible") {
         didSet {
             UserDefaults.standard.set(visible, forKey: "gazeDotVisible")
-            update()
+            updateTimer()
         }
     }
 
@@ -34,6 +34,23 @@ final class GazeDot {
         dot.layer?.borderWidth = 1.5
         panel.contentView = dot
 
+        observeState()
+    }
+
+    private func observeState() {
+        withObservationTracking {
+            _ = tracker.state
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeState() }
+        }
+        updateTimer()
+    }
+
+    private func updateTimer() {
+        timer?.invalidate()
+        timer = nil
+        update()
+        guard visible, tracker.state == .tracking else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.update() }
         }

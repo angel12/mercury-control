@@ -7,7 +7,7 @@ struct MascotView: View {
     let status: AssistantStatus
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { context in
+        TimelineView(.animation(minimumInterval: status == .listening ? 1 / 8 : 1 / 30, paused: status.isMuted)) { context in
             let t = context.date.timeIntervalSinceReferenceDate
             Canvas { gc, size in
                 draw(in: &gc, size: size, time: t)

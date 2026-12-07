@@ -45,10 +45,16 @@ final class GazeTracker {
 
     init() {
         model = Self.loadModel()
-        camera.onFeatures = { [weak self] features, time in
-            Task { @MainActor in self?.receive(features, at: time) }
+        let (frames, sink) = AsyncStream<([Double]?, TimeInterval)>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        camera.onFeatures = { features, time in sink.yield((features, time)) }
+        frameTask = Task { [weak self] in
+            for await (features, time) in frames { self?.receive(features, at: time) }
         }
     }
+
+    @ObservationIgnored nonisolated(unsafe) private var frameTask: Task<Void, Never>?
+
+    deinit { frameTask?.cancel() }
 
     // MARK: - Lifecycle
 
@@ -95,7 +101,16 @@ final class GazeTracker {
         guard let features else { return } // no face / eyes closed: keep the last estimate until it ages out
         if collecting != nil { collecting?.append(features) }
         guard state == .tracking, let model else { return }
-        let raw = model.predict(features)
+        guard let raw = model.predict(features) else {
+            if !model.supports(featureCount: features.count) {
+                log.error("Calibration is incompatible with the camera’s \(features.count) features")
+                self.model = nil
+                latest = nil
+                filter.reset()
+                state = .needsCalibration
+            }
+            return
+        }
         let smoothed = filter.filter(raw)
         // Clamp to the calibrated display; the regression extrapolates badly past its edges.
         let s = model.screen
@@ -143,7 +158,8 @@ final class GazeTracker {
         }
         var errors: [Double] = []
         for (target, frames) in validation where !frames.isEmpty {
-            let predictions = frames.map(fitted.predict)
+            let predictions = frames.compactMap(fitted.predict)
+            guard !predictions.isEmpty else { continue }
             // Median per axis: robust to blinks and glances mid-collection.
             let median = CGPoint(x: predictions.map(\.x).sorted()[predictions.count / 2],
                                  y: predictions.map(\.y).sorted()[predictions.count / 2])
@@ -255,7 +271,8 @@ final class GazeTracker {
 
     private static func loadModel() -> GazeModel? {
         guard let data = try? Data(contentsOf: modelURL) else { return nil }
-        return try? JSONDecoder().decode(GazeModel.self, from: data)
+        do { return try JSONDecoder().decode(GazeModel.self, from: data) }
+        catch { Log("gaze").error("Could not read calibration: \(error.localizedDescription)"); return nil }
     }
 
     private static func save(_ model: GazeModel) {
