@@ -27,7 +27,7 @@ added by pull request: see [CONTRIBUTING.md](../../../../CONTRIBUTING.md).
 
        @_cdecl("mercury_plugin_entry")
        public func mercuryPluginEntry(_ hostSDKVersion: Int32) -> UnsafeMutableRawPointer? {
-           PluginEntry.export(MyPlugin(), hostSDKVersion: hostSDKVersion)
+           PluginEntry.export(MyPlugin(), hostSDKVersion: hostSDKVersion, builtAgainst: PluginSDK.builtAgainst)
        }
 
 ## The manifest

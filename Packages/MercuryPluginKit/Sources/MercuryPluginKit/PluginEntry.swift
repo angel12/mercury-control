@@ -1,7 +1,8 @@
 /// The plugin SDK's major version. Additions keep it; removals or changes bump it, and the app
 /// refuses plugins built for another major version.
 public enum PluginSDK {
-    public static let version: Int32 = 1
+    @_alwaysEmitIntoClient public static var builtAgainst: Int32 { 1 }
+    public static let version = builtAgainst
 }
 
 /// How a plugin bundle hands its plugin to the app: one C function, `mercury_plugin_entry`, that
@@ -9,7 +10,7 @@ public enum PluginSDK {
 ///
 ///     @_cdecl("mercury_plugin_entry")
 ///     public func mercuryPluginEntry(_ hostSDKVersion: Int32) -> UnsafeMutableRawPointer? {
-///         PluginEntry.export(MyPlugin(), hostSDKVersion: hostSDKVersion)
+///         PluginEntry.export(MyPlugin(), hostSDKVersion: hostSDKVersion, builtAgainst: PluginSDK.builtAgainst)
 ///     }
 public enum PluginEntry {
     /// The C symbol the app looks up in a plugin's library.
@@ -17,7 +18,12 @@ public enum PluginEntry {
 
     /// A retained, opaque handle to the plugin, or nil if the app speaks another SDK version.
     public static func export(_ plugin: any MercuryPlugin, hostSDKVersion: Int32) -> UnsafeMutableRawPointer? {
-        guard hostSDKVersion == PluginSDK.version else { return nil }
+        // This entry point is part of the v1 binary ABI.
+        export(plugin, hostSDKVersion: hostSDKVersion, builtAgainst: 1)
+    }
+
+    public static func export(_ plugin: any MercuryPlugin, hostSDKVersion: Int32, builtAgainst: Int32) -> UnsafeMutableRawPointer? {
+        guard hostSDKVersion == builtAgainst else { return nil }
         return Unmanaged.passRetained(PluginBox(plugin)).toOpaque()
     }
 

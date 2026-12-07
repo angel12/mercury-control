@@ -112,11 +112,11 @@ Entry point (one per plugin; the SDK provides the wrapping):
 ```swift
 @_cdecl("mercury_plugin_entry")
 public func mercuryPluginEntry(_ hostSDKVersion: Int32) -> UnsafeMutableRawPointer? {
-    PluginEntry.export(AeroSpacePlugin(), hostSDKVersion: hostSDKVersion)
+    PluginEntry.export(AeroSpacePlugin(), hostSDKVersion: hostSDKVersion, builtAgainst: PluginSDK.builtAgainst)
 }
 ```
 
-- `PluginEntry.export` returns nil when `hostSDKVersion != PluginSDK.version`, else a
+- `PluginEntry.export` returns nil when `hostSDKVersion != builtAgainst`, else a
   retained opaque pointer to an SDK-defined box holding `any MercuryPlugin`.
 - `PluginEntry.unwrap(_:) -> (any MercuryPlugin)?` (host side) takes the retained pointer back;
   nil if it isn't a plugin box.

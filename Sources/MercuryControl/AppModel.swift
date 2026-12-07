@@ -276,7 +276,7 @@ final class AppModel {
         }
         if pendingConfirmation != nil, await answerConfirmation(heard) { return }
         guard let text = applyWakeWord(heard) else { return }
-        let command = CommandParser.parse(text, plugins: PluginRegistry.shared.active) { [log] phrase, ids in
+        let command = CommandParser.parse(text, plugins: dictating ? [] : PluginRegistry.shared.active) { [log] phrase, ids in
             log.info("Plugin conflict on “\(phrase)”: \(ids[0]) (used), \(ids.dropFirst().joined(separator: ", "))")
         }
         let hadDraft = pendingSend != nil

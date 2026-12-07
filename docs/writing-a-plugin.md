@@ -157,7 +157,7 @@ returns nil or false.
 ```swift
 @_cdecl("mercury_plugin_entry")
 public func mercuryPluginEntry(_ hostSDKVersion: Int32) -> UnsafeMutableRawPointer? {
-    PluginEntry.export(AeroSpacePlugin(), hostSDKVersion: hostSDKVersion)
+    PluginEntry.export(AeroSpacePlugin(), hostSDKVersion: hostSDKVersion, builtAgainst: PluginSDK.builtAgainst)
 }
 ```
 
@@ -262,3 +262,5 @@ Say you're adding a plugin called **Example**.
    ```
    Watch `~/Library/Logs/MercuryControl.log` for `[plugin.example]` lines.
 6. **Open a pull request,** following [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+Plugin parsing runs synchronously inside Mercury. If a parser hangs, the watchdog logs the plugin ID, but the app can only recover by relaunching.
