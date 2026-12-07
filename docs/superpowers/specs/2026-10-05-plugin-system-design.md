@@ -229,3 +229,5 @@ Each step builds, passes tests and is its own commit.
    with timeout and `PluginResult` mapping; add `BuiltInPlugins.swift`.
 5. Window provider: generic `WindowDirectory`, `WindowCycle` string ids.
 6. Docs: PLAN.md update; short "writing a plugin" README in `Sources/MercuryPluginKit/`.
+
+AeroSpace resolves the installed CLI path for each command. Mercury spawns the child suspended, checks the running process against the pinned AeroSpace signing requirement and resumes it only after validation. A rejected child is killed and reaped.

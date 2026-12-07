@@ -30,6 +30,10 @@ public struct AeroSpacePlugin: MercuryPlugin {
 
     public func perform(_ command: PluginCommand, host: any PluginHost) async -> PluginResult {
         guard let command = AeroCommand(command) else { return .failed("AeroSpace didn't understand “\(command.action)”") }
+        if var process = cli as? ProcessAeroSpaceCLI {
+            process.host = host
+            return await AeroSpaceActions(cli: process).perform(command, host: host)
+        }
         return await AeroSpaceActions(cli: cli).perform(command, host: host)
     }
 

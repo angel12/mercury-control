@@ -20,18 +20,18 @@ struct AeroSpaceActions {
             description = "Moved window to the \(next ? "next" : "previous") display"
         case .workspace(let name), .moveToWorkspace(let name, _):
             // Workspaces are AeroSpace config; a misheard name shouldn't create a stray one.
-            let existing = await cli.run(["list-workspaces", "--all"])?
-                .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces).uppercased() } ?? []
-            guard existing.isEmpty || existing.contains(name.uppercased()) else {
+            guard let listing = await cli.run(["list-workspaces", "--all"]) else { return .failed("Couldn't list workspaces") }
+            let existing = listing.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            guard let matched = existing.first(where: { $0 == name }) ?? existing.first(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) else {
                 host.log("No workspace “\(name)” (have \(existing.joined(separator: " ")))")
                 return .refused("No workspace \(name)")
             }
             if case .moveToWorkspace(_, let follow) = command {
-                arguments = ["move-node-to-workspace"] + (follow ? ["--focus-follows-window"] : []) + ["--", name]
-                description = follow ? "Moved window to workspace \(name) and followed" : "Moved window to workspace \(name)"
+                arguments = ["move-node-to-workspace"] + (follow ? ["--focus-follows-window"] : []) + ["--", matched]
+                description = follow ? "Moved window to workspace \(matched) and followed" : "Moved window to workspace \(matched)"
             } else {
-                arguments = ["workspace", "--", name]
-                description = "Workspace \(name)"
+                arguments = ["workspace", "--", matched]
+                description = "Workspace \(matched)"
             }
         case .layout(let targets):
             arguments = ["layout"] + targets
