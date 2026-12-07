@@ -333,7 +333,7 @@ final class AppModel {
         case .transcript(let text, let seconds, let endedAt):
             guard session.accepts(endedAt: endedAt) else { return }
             speechEndedAt = endedAt
-            log.info("Heard “\(text)” (ASR \(Int(seconds * 1000)) ms)")
+            log.info("Recognized \(text.count) characters (ASR \(Int(seconds * 1000)) ms)")
             await perform(text)
         }
     }
@@ -372,7 +372,6 @@ final class AppModel {
             await dictate(text, command: command)
             return
         }
-        log.info("Command: \(command)")
         switch command {
         case .mute:
             show(Feedback(heard: text, result: "Muted", succeeded: true))
@@ -719,11 +718,11 @@ final class AppModel {
                 guard await original.matchesCurrent() else { throw ActionExecutor.Failure.focusLost }
                 if autoSend { _ = try await executor.execute(.pressKey(.enter)) }
                 if autoSend {
-                    log.info("Sent to \(target.name): “\(message)”")
+                    log.info("Sent message (\(message.count) characters)")
                     result = "Sent to \(target.name)"
                 } else {
                     pendingSend = (target.name, Date().addingTimeInterval(30), original)
-                    log.info("Drafted to \(target.name): “\(message)” (awaiting “send it”)")
+                    log.info("Draft awaiting confirmation (\(message.count) characters)")
                     result = "Drafted — say “send it” to send"
                 }
             }
@@ -989,7 +988,6 @@ final class AppModel {
                 wakeArmedUntil = nil
                 return text
             }
-            log.info("Ignored (no wake word): “\(text)”")
             snapshotTask = nil
             send(.actionFinished)
             return nil
@@ -1128,7 +1126,7 @@ final class AppModel {
             case .abstain: verdict = "DISAGREES: would not act"
             case .unsure: verdict = "unsure (\(Self.summarize(probabilities)))"
             }
-            log.info("S1 shadow for “\(request.goal)”: matcher “\(matcherPick.label)”; S1 \(verdict); \(ms) ms")
+            log.info("S1 shadow: \(verdict) (\(ms) ms)")
         }
     }
 

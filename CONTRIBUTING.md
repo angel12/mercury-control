@@ -72,7 +72,7 @@ Build a debug app bundle and relaunch it:
 scripts/build-app.sh debug --run
 ```
 
-Logs go to `~/Library/Logs/MercuryControl.log`, and plugins log under `[plugin.<id>]`. To try
+With `--log-to-file`, logs go to `~/Library/Logs/MercuryControl.log`, and plugins log under `[plugin.<id>]`. To try
 phrases without a microphone, quit Mercury and run the app binary with `--say "first phrase|second phrase"`.
 
 If an incremental build fails at link time with undefined `MercuryPluginKit` symbols, clear the

@@ -10,19 +10,19 @@ struct Log: Sendable {
 
     /// `toFile: false` keeps to the unified log; tests use it, as the log file is emptied at
     /// first write and would lose the running app's log.
-    init(_ category: String, toFile: Bool = true) {
+    init(_ category: String, toFile: Bool = CommandLine.arguments.contains("--log-to-file")) {
         self.category = category
         self.toFile = toFile
         logger = Logger(subsystem: "com.mercurycontrol", category: category)
     }
 
     func info(_ message: String) {
-        logger.info("\(message, privacy: .public)")
+        logger.info("\(message, privacy: .private)")
         if toFile { LogFile.shared.write("[\(category)] \(message)") }
     }
 
     func error(_ message: String) {
-        logger.error("\(message, privacy: .public)")
+        logger.error("\(message, privacy: .private)")
         if toFile { LogFile.shared.write("[\(category)] ERROR \(message)") }
     }
 }

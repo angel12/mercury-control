@@ -153,7 +153,7 @@ private struct GeneralSettings: View {
                 LabeledContent("Permissions") {
                     Button("Review…", action: showPermissions)
                 }
-                LabeledContent("Log") {
+                if CommandLine.arguments.contains("--log-to-file") {
                     Button("Show in Finder") {
                         let log = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Library/Logs/MercuryControl.log")
                         NSWorkspace.shared.activateFileViewerSelecting([log])

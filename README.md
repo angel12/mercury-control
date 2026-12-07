@@ -145,7 +145,7 @@ Build a debug bundle and relaunch it:
 scripts/build-app.sh debug --run
 ```
 
-Logs go to the unified log and to `~/Library/Logs/MercuryControl.log`.
+Log messages are private in the unified log. Launch with `--log-to-file` to enable diagnostic output at `~/Library/Logs/MercuryControl.log`.
 
 The app binary accepts a few developer flags, for example `build/MercuryControl.app/Contents/MacOS/MercuryControl --resolve "profile"`:
 
@@ -164,7 +164,7 @@ The app binary accepts a few developer flags, for example `build/MercuryControl.
 
 ## Privacy
 
-Speech recognition, screen reading, gaze tracking and the optional S1 model all run locally. S1 runs as a server bound to `127.0.0.1`. Recent actions are kept in memory only (the last 200) and are never written to disk. The only network access is downloading models.
+Speech recognition, screen reading, gaze tracking and the optional S1 model all run locally. S1 runs as a server bound to `127.0.0.1`. The Recent Actions list keeps the last 200 entries in memory. Optional file diagnostics can include screen labels, window titles and command details. The only network access is downloading models.
 
 ## Acknowledgements
 

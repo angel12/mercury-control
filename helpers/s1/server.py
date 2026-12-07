@@ -144,7 +144,7 @@ class Handler(BaseHTTPRequestHandler):
             ms = int((time.time() - started) * 1000)
             probabilities = {score.element_id: score.probability for score in scores}
             best = max(scores, key=lambda s: s.probability)
-            log(f"{ms} ms, {len(options)} options, goal {request['goal']!r} -> {best.label!r} ({best.probability:.2f})")
+            log(f"{ms} ms, {len(options)} options ({best.probability:.2f})")
             self.reply(200, {"probabilities": probabilities, "ms": ms})
         except Exception as error:
             log(traceback.format_exc())
