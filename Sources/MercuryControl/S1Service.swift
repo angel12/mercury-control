@@ -1,9 +1,10 @@
+import Darwin
 import Foundation
 import MercuryCore
 import Observation
 
 /// Runs the optional Cua S1 tie-breaker (helpers/s1/server.py, installed by
-/// scripts/install-s1.sh) as a child process and talks to it over localhost.
+/// scripts/install-s1.sh) as a child process and talks to it over inherited pipes.
 @MainActor
 @Observable
 final class S1Service {
@@ -32,7 +33,9 @@ final class S1Service {
         didSet { UserDefaults.standard.set(mode.rawValue, forKey: "s1Mode") }
     }
     private var process: Process?
-    private let port = 47811
+    private var input: FileHandle?
+    private let writer = DispatchQueue(label: "com.mercurycontrol.s1.requests")
+    private var pending: [UUID: CheckedContinuation<Reply, Error>] = [:]
     private let log = Log("s1")
 
     static let root = FileManager.default.homeDirectoryForCurrentUser
@@ -49,22 +52,22 @@ final class S1Service {
     func start() {
         guard !CommandLine.arguments.contains("--no-s1") else { state = .disabled; return }
         guard isInstalled else { state = .notInstalled; return }
+        guard process == nil else { return }
         state = .starting
-        Task {
-            // A server left over from a previous run (e.g. after a crash) is reused.
-            if await health()?.ready == true {
-                log.info("Reusing running S1 server")
-                state = .ready
-                return
-            }
-            if await health() == nil { launch() }
-            await waitUntilReady()
-        }
+        launch()
     }
 
     func stop() {
-        process?.terminate()
+        let child = process
         process = nil
+        input = nil
+        if let child, child.isRunning { child.terminate() }
+        failPending()
+    }
+
+    private func failPending() {
+        for reply in pending.values { reply.resume(throwing: URLError(.networkConnectionLost)) }
+        pending.removeAll()
     }
 
     private func launch() {
@@ -74,25 +77,57 @@ final class S1Service {
 
         let process = Process()
         process.executableURL = python
-        process.arguments = [server.path, "--port", String(port)]
+        process.arguments = [server.path, "--stdio"]
         process.currentDirectoryURL = Self.root
         var environment = ProcessInfo.processInfo.environment
         environment["PYTORCH_ENABLE_MPS_FALLBACK"] = "1" // ops MPS lacks fall back to CPU
         environment["TOKENIZERS_PARALLELISM"] = "false"
+        environment["MERCURY_PARENT_PID"] = String(ProcessInfo.processInfo.processIdentifier)
         process.environment = environment
-        process.standardOutput = output
+        let requests = Pipe(), replies = Pipe()
+        process.standardInput = requests
+        process.standardOutput = replies
         process.standardError = output
-        process.terminationHandler = { [weak self] proc in
-            Task { @MainActor in
-                guard let self, self.process === proc else { return }
-                self.process = nil
-                self.state = .failed("S1 server exited (\(proc.terminationStatus))")
-                self.log.error("S1 server exited with status \(proc.terminationStatus); see ~/Library/Logs/MercuryControl-s1.log")
-            }
-        }
         do {
+            guard fcntl(requests.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
             try process.run()
             self.process = process
+            self.input = requests.fileHandleForWriting
+            Task { [weak self] in
+                do {
+                    for try await line in replies.fileHandleForReading.bytes.lines {
+                        guard let self, self.process === process else { return }
+                        let reply = try JSONDecoder().decode(Reply.self, from: Data(line.utf8))
+                        if let id = reply.id {
+                            self.pending.removeValue(forKey: id)?.resume(returning: reply)
+                        } else if reply.ready == true {
+                            self.state = .ready
+                        } else {
+                            let reason = reply.error ?? "Failed to load S1"
+                            self.state = .failed(reason)
+                            self.log.error("S1 model load failed: \(reason)")
+                        }
+                    }
+                    // Drain the final ready/error response before reporting EOF.
+                    guard let self, self.process === process else { return }
+                    self.stop()
+                    if case .failed = self.state { return }
+                    self.state = .failed("S1 helper disconnected")
+                    self.log.error("S1 helper disconnected; see ~/Library/Logs/MercuryControl-s1.log")
+                } catch {
+                    guard let self, self.process === process else { return }
+                    self.stop()
+                    self.state = .failed("Invalid helper response. Reinstall S1.")
+                }
+            }
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(180))
+                guard let self, self.process === process, self.state == .starting else { return }
+                self.stop()
+                self.state = .failed("Timed out loading S1. Reinstall the helper.")
+            }
             log.info("Started S1 server (pid \(process.processIdentifier))")
         } catch {
             state = .failed(error.localizedDescription)
@@ -100,58 +135,39 @@ final class S1Service {
         }
     }
 
-    private func waitUntilReady() async {
-        let started = Date()
-        while Date().timeIntervalSince(started) < 180 {
-            if case .failed = state { return }
-            if let health = await health() {
-                if health.ready {
-                    state = .ready
-                    log.info("S1 ready after \(Int(Date().timeIntervalSince(started)))s")
-                    return
-                }
-                if let error = health.error {
-                    state = .failed(error)
-                    log.error("S1 failed to load: \(error)")
-                    return
-                }
-            }
-            try? await Task.sleep(for: .seconds(1))
-        }
-        state = .failed("Timed out loading S1")
-    }
-
-    // MARK: - HTTP
-
-    private struct Health: Decodable {
-        let ready: Bool
+    private struct Reply: Decodable {
+        let id: UUID?
+        let ready: Bool?
         let error: String?
+        let probabilities: [String: Double]?
+        let ms: Int?
     }
 
-    private struct ChooseResponse: Decodable {
-        let probabilities: [String: Double]
-        let ms: Int
+    private struct Envelope: Encodable {
+        let id: UUID
+        let request: Arbiter.Request
     }
 
-    private func health() async -> Health? {
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/health")!)
-        request.timeoutInterval = 0.5
-        guard let (data, _) = try? await URLSession.shared.data(for: request) else { return nil }
-        return try? JSONDecoder().decode(Health.self, from: data)
-    }
-
-    /// Scores the options. Throws on timeout so a slow model never holds up a command for long.
     func choose(_ body: Arbiter.Request, timeout: TimeInterval = 3) async throws -> (probabilities: [String: Double], ms: Int) {
-        var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/choose")!)
-        request.httpMethod = "POST"
-        request.timeoutInterval = timeout
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(body)
-        let (data, response) = try await URLSession.shared.data(for: request)
-        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-            throw URLError(.badServerResponse, userInfo: [NSLocalizedDescriptionKey: String(decoding: data, as: UTF8.self)])
+        guard state == .ready, let input else { throw URLError(.notConnectedToInternet) }
+        let id = UUID()
+        var data = try JSONEncoder().encode(Envelope(id: id, request: body))
+        data.append(10)
+        guard data.count <= 65536 else { throw URLError(.dataLengthExceedsMaximum) }
+        let packet = data
+        let deadline = Task {
+            try await Task.sleep(for: .seconds(timeout))
+            pending.removeValue(forKey: id)?.resume(throwing: URLError(.timedOut))
         }
-        let decoded = try JSONDecoder().decode(ChooseResponse.self, from: data)
-        return (decoded.probabilities, decoded.ms)
+        defer { deadline.cancel() }
+        let reply: Reply = try await withCheckedThrowingContinuation { done in
+            pending[id] = done
+            writer.async {
+                do { try input.write(contentsOf: packet) }
+                catch { Task { @MainActor in self.pending.removeValue(forKey: id)?.resume(throwing: error) } }
+            }
+        }
+        guard let probabilities = reply.probabilities, let ms = reply.ms else { throw URLError(.cannotParseResponse) }
+        return (probabilities, ms)
     }
 }

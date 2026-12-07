@@ -1,25 +1,13 @@
-"""Mercury Control's local Cua S1 tie-breaker.
-
-A single-threaded HTTP server on 127.0.0.1 that keeps cua-s1-4b-0.2 (text modality) loaded and
-scores a closed list of candidate elements against what the user said.
-
-  GET  /health  -> {"ready": bool, "error": str | null, "model": str, "backend": str}
-  POST /choose  {"goal", "app", "axTree", "options": [{"id", "role", "label", "action"}]}
-                -> {"probabilities": {id: p}, "ms": int}
-
-Started and stopped by the app; run by hand with:
-  venv/bin/python server.py --port 47811
-"""
+"""Mercury’s S1 helper reads JSON requests on stdin and writes replies on stdout."""
 
 from __future__ import annotations
 
-import argparse
+import sys
 import json
 import os
 import threading
 import time
 import traceback
-from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -37,7 +25,7 @@ state: dict = {"model": None, "error": None, "backend": None}
 
 
 def log(message: str) -> None:
-    print(f"{time.strftime('%H:%M:%S')} {message}", flush=True)
+    print(f"{time.strftime('%H:%M:%S')} {message}", file=sys.stderr, flush=True)
 
 
 def make_mlx_model(path: Path):
@@ -97,69 +85,60 @@ def load_model() -> None:
         )
         log(f"warmed up in {time.time() - started:.2f}s")
         state["model"] = model
-    except Exception as error:  # surfaced through /health
+    except Exception as error:  # reported in the startup reply
         state["error"] = f"{type(error).__name__}: {error}"
         log(traceback.format_exc())
 
 
-class Handler(BaseHTTPRequestHandler):
-    def log_message(self, *args) -> None:  # quiet default access log
-        pass
+def choose(request: dict) -> dict:
+    from cua_s1.four_b import Option
 
-    def reply(self, status: int, body: dict) -> None:
-        data = json.dumps(body).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(data)))
-        self.end_headers()
-        self.wfile.write(data)
-
-    def do_GET(self) -> None:
-        if self.path != "/health":
-            return self.reply(404, {"error": "not found"})
-        self.reply(200, {
-            "ready": state["model"] is not None, "error": state["error"],
-            "model": "cua-s1-4b-0.2:text", "backend": state["backend"],
-        })
-
-    def do_POST(self) -> None:
-        if self.path != "/choose":
-            return self.reply(404, {"error": "not found"})
-        model = state["model"]
-        if model is None:
-            return self.reply(503, {"error": state["error"] or "loading"})
-        try:
-            from cua_s1.four_b import Option
-
-            request = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-            options = [Option(o["id"], o["role"], o["label"], o["action"]) for o in request["options"]]
-            started = time.time()
-            scores = model.forward(
-                options,
-                app=request.get("app") or "macOS",
-                task_family="closed-candidate decision",
-                ax_tree=request["axTree"],
-                goal=request["goal"],
-            )
-            ms = int((time.time() - started) * 1000)
-            probabilities = {score.element_id: score.probability for score in scores}
-            best = max(scores, key=lambda s: s.probability)
-            log(f"{ms} ms, {len(options)} options ({best.probability:.2f})")
-            self.reply(200, {"probabilities": probabilities, "ms": ms})
-        except Exception as error:
-            log(traceback.format_exc())
-            self.reply(400, {"error": f"{type(error).__name__}: {error}"})
+    options = [Option(o["id"], o["role"], o["label"], o["action"]) for o in request["options"]]
+    if not options:
+        raise ValueError("empty option list")
+    started = time.monotonic()
+    scores = state["model"].forward(
+        options, app=request.get("app") or "macOS", task_family="closed-candidate decision",
+        ax_tree=request["axTree"], goal=request["goal"],
+    )
+    ms = int((time.monotonic() - started) * 1000)
+    log(f"{ms} ms, {len(options)} options")
+    return {"probabilities": {score.element_id: score.probability for score in scores}, "ms": ms}
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--port", type=int, default=47811)
-    args = parser.parse_args()
-    threading.Thread(target=load_model, daemon=True).start()
-    # Single-threaded on purpose: one model, one decision at a time.
-    server = HTTPServer(("127.0.0.1", args.port), Handler)
-    log(f"listening on 127.0.0.1:{args.port}")
-    server.serve_forever()
+    parent = int(os.environ["MERCURY_PARENT_PID"])
+
+    def monitor_parent():
+        while os.getppid() == parent:
+            time.sleep(1)
+        os._exit(0)
+
+    threading.Thread(target=monitor_parent, daemon=True).start()
+    # Keep native model-library chatter off the protocol stream.
+    with os.fdopen(os.dup(sys.stdout.fileno()), "w", buffering=1) as replies:
+        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+        load_model()
+        print(json.dumps({"ready": state["model"] is not None, "error": state["error"]}), file=replies)
+        if state["model"] is None:
+            return
+        while line := sys.stdin.buffer.readline(65537):
+            if len(line) > 65536 or not line.endswith(b"\n"):
+                return
+            try:
+                envelope = json.loads(line)
+                request_id = envelope["id"]
+                if not isinstance(request_id, str):
+                    raise ValueError("invalid request id")
+            except (ValueError, TypeError, KeyError):
+                log("Discarded malformed request envelope")
+                continue
+            try:
+                response = choose(envelope["request"])
+            except Exception as error:
+                traceback.print_exc(file=sys.stderr)
+                response = {"error": type(error).__name__}
+            print(json.dumps({"id": request_id, **response}), file=replies)
 
 
 if __name__ == "__main__":
