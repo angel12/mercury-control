@@ -39,6 +39,18 @@ struct SilentHost: PluginHost {
         #expect(await cli.calls == [["list-workspaces", "--all"]])
     }
 
+    @Test func failedListingPreventsAction() async {
+        let cli = FakeCLI(["list-workspaces": nil])
+        #expect(await perform(.workspace("A"), cli) == .failed("Couldn't list workspaces"))
+        #expect(await cli.calls.count == 1)
+    }
+
+    @Test func preservesWorkspaceCase() async {
+        let cli = FakeCLI(["list-workspaces": "a"])
+        #expect(await perform(.workspace("A"), cli) == .done("Workspace a"))
+        #expect(await cli.calls.last == ["workspace", "--", "a"])
+    }
+
     @Test func movesAndFollows() async {
         let cli = FakeCLI(["list-workspaces": "1\nC\n"])
         #expect(await perform(.moveToWorkspace("C", follow: true), cli) == .done("Moved window to workspace C and followed"))

@@ -6,6 +6,16 @@ import Testing
     /// A shell stands in for the aerospace binary: `sh -c <script>`.
     private let shell = ProcessAeroSpaceCLI(executable: URL(fileURLWithPath: "/bin/sh"))
 
+    @Test func deadlineStopsChild() async {
+        var cli = shell
+        cli.timeout = .milliseconds(200)
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        #expect(await cli.run(["-c", "echo $$ > \"$1\"; exec sleep 30", "sh", file.path]) == nil)
+        let pid = try? String(contentsOf: file, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        #expect(pid.flatMap(Int32.init).map { kill($0, 0) } == -1)
+    }
+
     @Test func returnsStdoutOnSuccess() async {
         #expect(await shell.run(["-c", "echo ok"]) == "ok\n")
         #expect(await shell.run(["-c", "exit 1"]) == nil)
