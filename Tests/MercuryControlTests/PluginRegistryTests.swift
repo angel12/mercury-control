@@ -35,17 +35,22 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
     }
 }
 
-/// A temporary PlugIns folder of manifest-only bundles, and a private defaults domain.
+private final class MemoryDefaults: UserDefaults {
+    private var values: [String: Any] = [:]
+    override func set(_ value: Any?, forKey key: String) { values[key] = value }
+    override func dictionary(forKey key: String) -> [String: Any]? { values[key] as? [String: Any] }
+    override func stringArray(forKey key: String) -> [String]? { values[key] as? [String] }
+}
+
+/// A temporary PlugIns folder with per-test in-memory preferences.
 @MainActor private final class Sandbox {
     let folder = FileManager.default.temporaryDirectory.appending(path: "plugins-\(UUID().uuidString)")
-    let suite = "mercury-tests-\(UUID().uuidString)"
-    var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
+    let defaults = MemoryDefaults()
 
     init() { try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
 
     func cleanUp() {
         try? FileManager.default.removeItem(at: folder)
-        UserDefaults().removePersistentDomain(forName: suite)
     }
 
     /// A bundle whose app counts as installed when `detected` (via an executable it creates).
