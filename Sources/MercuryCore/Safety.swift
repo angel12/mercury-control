@@ -105,3 +105,20 @@ public enum WakeWord {
         return remaining.drop { !($0.isLetter || $0.isNumber) }.trimmingCharacters(in: .whitespaces)
     }
 }
+
+/// Decides whether an utterance answers the outstanding risky-click prompt.
+public enum ConfirmationGate {
+    public enum Decision { case accept, decline, wait, dismiss, ignoreReply, continueCommand }
+
+    public static func decide(_ text: String, deadline: ContinuousClock.Instant?, now: ContinuousClock.Instant = .now,
+                              isUnrecognized: @autoclosure () -> Bool) -> Decision {
+        let reply = CommandParser.confirmationReply(text)
+        guard let deadline, now < deadline else { return reply == nil ? .continueCommand : .ignoreReply }
+        switch reply {
+        case .yes: return .accept
+        case .no: return .decline
+        case nil:
+            return CommandParser.normalizedWords(text).count <= 2 && isUnrecognized() ? .wait : .dismiss
+        }
+    }
+}

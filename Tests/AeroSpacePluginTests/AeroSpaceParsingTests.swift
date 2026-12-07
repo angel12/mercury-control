@@ -116,7 +116,7 @@ private func aero(_ command: AeroCommand) -> Command { .plugin(id: "aerospace", 
     }
 
     @Test func notLayouts() {
-        #expect(parse("scroll horizontal") != aero(.layout(["horizontal"])))
+        #expect(parse("scroll horizontal") == .other("scroll horizontal"))
         #expect(parse("open the accordion menu") == .other("open the accordion menu"))
         #expect(parse("Move window left.") == aero(.moveWindow("left")))
     }
@@ -156,6 +156,7 @@ private func aero(_ command: AeroCommand) -> Command { .plugin(id: "aerospace", 
     }
 
     @Test func unknownActionsAreRejected() {
+        #expect(AeroCommand(PluginCommand(action: "move-to-monitor", arguments: ["bad"])) == nil)
         #expect(AeroCommand(PluginCommand(action: "teleport")) == nil)
         #expect(AeroCommand(PluginCommand(action: "workspace")) == nil)
     }

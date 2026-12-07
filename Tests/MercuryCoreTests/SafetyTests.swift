@@ -82,3 +82,13 @@ import Testing
         #expect(WakeWord.match("Mercury, switch to mercury chat") == .command("switch to mercury chat"))
     }
 }
+
+@Test func confirmationDeadlineAndInterveningSpeech() {
+    let start = ContinuousClock.now
+    let end = start.advanced(by: .seconds(8))
+    #expect(ConfirmationGate.decide("yes", deadline: end, now: start, isUnrecognized: true) == .accept)
+    #expect(ConfirmationGate.decide("yes", deadline: end, now: end, isUnrecognized: true) == .ignoreReply)
+    #expect(ConfirmationGate.decide("background noise", deadline: end, now: start, isUnrecognized: true) == .wait)
+    #expect(ConfirmationGate.decide("scroll down", deadline: end, now: start, isUnrecognized: false) == .dismiss)
+    #expect(ConfirmationGate.decide("yes", deadline: nil, now: start, isUnrecognized: true) == .ignoreReply)
+}

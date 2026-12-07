@@ -43,7 +43,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 
     init() { try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
 
-    deinit {
+    func cleanUp() {
         try? FileManager.default.removeItem(at: folder)
         UserDefaults().removePersistentDomain(forName: suite)
     }
@@ -78,6 +78,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 @MainActor @Suite struct PluginRegistryTests {
     @Test func turnsADetectedPluginOnOnce() {
         let sandbox = Sandbox()
+        defer { sandbox.cleanUp() }
         sandbox.bundle("a", detected: true)
         let first = sandbox.registry(FakeLoader())
         #expect(first.rows.map(\.status) == [.on(automatically: true, detected: true)])
@@ -91,6 +92,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 
     @Test func leavesAnUndetectedPluginOffAndUnloaded() {
         let sandbox = Sandbox()
+        defer { sandbox.cleanUp() }
         sandbox.bundle("a")
         let loader = FakeLoader()
         let registry = sandbox.registry(loader)
@@ -101,6 +103,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 
     @Test func separatesUsableAndProblemRows() {
         let sandbox = Sandbox()
+        defer { sandbox.cleanUp() }
         sandbox.bundle("a", file: "a1")
         sandbox.bundle("a", file: "a2")
         sandbox.bundle("b", sdk: 2)
@@ -114,6 +117,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 
     @Test func switchingOnLoadsAndSwitchingOffStopsAsking() {
         let sandbox = Sandbox()
+        defer { sandbox.cleanUp() }
         sandbox.bundle("a")
         let registry = sandbox.registry(FakeLoader())
         registry.setEnabled("a", true)
@@ -126,6 +130,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 
     @Test func aPluginThatFailsToLoadCanBeSwitchedOff() {
         let sandbox = Sandbox()
+        defer { sandbox.cleanUp() }
         sandbox.bundle("a")
         sandbox.defaults.set(["a": true], forKey: "plugins.enabled")
         let loader = FakeLoader()
@@ -140,6 +145,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 
     @Test func reorderingChangesPriorityAndKeepsOtherSlots() {
         let sandbox = Sandbox()
+        defer { sandbox.cleanUp() }
         sandbox.bundle("a")
         sandbox.bundle("b")
         sandbox.bundle("x", sdk: 2)
@@ -154,6 +160,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 
     @Test func windowsComeFromTheFirstActivePluginThatHasThem() {
         let sandbox = Sandbox()
+        defer { sandbox.cleanUp() }
         sandbox.bundle("a")
         sandbox.bundle("b")
         sandbox.defaults.set(["a": true, "b": true], forKey: "plugins.enabled")
