@@ -39,4 +39,37 @@ assert_refused() {
 assert_refused
 codesign --remove-signature "$tmp/MercuryControl.app/Contents/PlugIns/AeroSpace.mercuryplugin/Contents/MacOS/AeroSpace"
 assert_refused
+# Each fixture changes one property of a private copy of the built app.
+fixture="$tmp/MercuryControl.app"
+plugin="$fixture/Contents/PlugIns/AeroSpace.mercuryplugin"
+binary="$plugin/Contents/MacOS/AeroSpace"
+identity="$(security find-identity -v -p codesigning | awk -F'"' '/Apple Development|Developer ID Application/ {print $2; exit}')"
+reset_fixture() {
+  rm -rf "$fixture"
+  cp -R "$APP" "$fixture"
+}
+expect_refusal() {
+  local report
+  report="$("$fixture/Contents/MacOS/MercuryControl" --list-plugins)"
+  echo "$report"
+  grep -Fq "failed to load: $1" <<<"$report" || exit 1
+}
+
+reset_fixture
+mv "$binary" "$binary.original"
+ln -s AeroSpace.original "$binary"
+expect_refusal "the plugin executable must be a regular file"
+
+reset_fixture
+codesign --force --sign "$identity" --identifier com.mercurycontrol.plugin.unrelated "$plugin"
+expect_refusal "the signed plugin identifier differs from its manifest"
+
+reset_fixture
+plutil -replace MercuryPlugin.Summary -string "Fixture summary" "$plugin/Contents/Info.plist"
+expect_refusal "the plugin signature or resource seal is broken"
+
+reset_fixture
+plutil -replace CFBundleShortVersionString -string 0.9.0 "$fixture/Contents/Resources/PluginManifests/AeroSpace.plist"
+expect_refusal "the host signature or resource seal is broken"
+
 echo "PASS"
