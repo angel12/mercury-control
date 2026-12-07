@@ -14,6 +14,18 @@ BASE_REV="851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a"
 ADAPTER_REV="16818868b0cc7813808aae4e87b417657046ab79"
 
 mkdir -p "$ROOT" "$MODELS"
+# Another conversion may own a staging directory. shlock recovers stale PID locks.
+if ! /usr/bin/shlock -p "$$" -f "$ROOT/install.lock"; then
+  echo "Another S1 installation is running" >&2
+  exit 1
+fi
+staging=""
+cleanup() {
+  if [[ -n "$staging" ]]; then rm -rf "$staging"; fi
+  rm -f "$ROOT/install.lock"
+}
+trap cleanup EXIT
+rm -rf "$MODELS/cua-s1-4b-0.2-merged" "$MODELS"/.conversion.*
 
 # uv, without touching the system Python or Homebrew.
 if [[ ! -x "$ROOT/bootstrap/bin/uv" ]]; then
@@ -26,8 +38,8 @@ if [[ ! -x "$ROOT/venv/bin/python" ]]; then
   "$UV" venv --python 3.12 "$ROOT/venv"
 fi
 # PyPI artifacts are locked against the working Python 3.12 Apple Silicon environment.
-"$UV" pip install --python "$ROOT/venv/bin/python" --require-hashes --only-binary=:all: -r helpers/s1/requirements.lock
-"$UV" pip install --python "$ROOT/venv/bin/python" --no-deps \
+"$UV" pip sync --python "$ROOT/venv/bin/python" --require-hashes --only-binary=:all: helpers/s1/requirements.lock
+"$UV" pip install --python "$ROOT/venv/bin/python" --no-deps --no-build-isolation \
   "cua-s1 @ git+https://github.com/trycua/cua.git@${CUA_REV}#subdirectory=libs/cua-s1/python"
 
 HF="$ROOT/venv/bin/hf"
@@ -60,7 +72,6 @@ PYTHON
 }
 if ! valid_model "$MLX_OUT"; then
   staging="$(mktemp -d "$MODELS/.conversion.XXXXXX")"
-  trap 'rm -rf "$staging"' EXIT
   "$ROOT/venv/bin/python" helpers/s1/merge_lora.py "$MODELS/Qwen3.5-4B" "$MODELS/cua-s1-4b-0.2/text" "$staging/merged"
   "$ROOT/venv/bin/python" -m mlx_vlm convert --hf-path "$staging/merged" --mlx-path "$staging/output" -q --q-bits 8 --dtype bfloat16
   valid_model "$staging/output"
