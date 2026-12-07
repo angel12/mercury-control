@@ -88,11 +88,11 @@ final class AppModel {
             UserDefaults.standard.set(microphoneUID, forKey: "microphoneUID")
             microphone.preferredDeviceUID = microphoneUID
             log.info("Microphone: \(microphoneUID.flatMap { uid in AudioDevices.inputs().first { $0.uid == uid }?.name } ?? "system default")")
-            // Reopen on the new device if it's open now.
+            // Apply the selected input even when the previous device failed.
             if microphone.isRunning {
                 stopMicrophone()
-                updateMicrophone()
             }
+            updateMicrophone()
         }
     }
 
