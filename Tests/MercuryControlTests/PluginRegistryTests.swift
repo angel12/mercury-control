@@ -106,9 +106,9 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
         sandbox.bundle("b", sdk: 2)
         sandbox.brokenBundle("zz")
         let registry = sandbox.registry(FakeLoader())
-        #expect(registry.orderedRows.map(\.id) == ["a1.mercuryplugin"])
-        #expect(registry.problemRows.map(\.id) == ["a2.mercuryplugin", "b.mercuryplugin", "zz.mercuryplugin"])
-        #expect(registry.problemRows.map(\.status) == [.duplicate, .needsUpdate(pluginSDK: 2), .broken("missing CFBundleExecutable")])
+        #expect(registry.orderedRows.isEmpty)
+        #expect(registry.problemRows.map(\.id) == ["a1.mercuryplugin", "a2.mercuryplugin", "b.mercuryplugin", "zz.mercuryplugin"])
+        #expect(registry.problemRows.map(\.status) == [.duplicate, .duplicate, .needsUpdate(pluginSDK: 2), .broken("missing CFBundleExecutable")])
         #expect(registry.problemRows.allSatisfy { !$0.canToggle && $0.hasProblem })
     }
 

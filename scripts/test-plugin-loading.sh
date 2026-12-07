@@ -21,15 +21,22 @@ grep -Eq '^aerospace [^ ]+ loaded$' <<<"$out" || { echo "FAIL: AeroSpace didn't 
 
 # Captured first: grep -q exiting early would SIGPIPE codesign and, with pipefail, fail the test.
 signed="$(codesign -dv "$APP" 2>&1)"
-if ! grep -q "flags=.*runtime" <<<"$signed"; then
-  echo "SKIP: no signing identity, so no hardened runtime to test the refusal"; echo "PASS"; exit 0
+if grep -q "Signature=adhoc" <<<"$signed"; then
+  echo "SKIPPED — refusal not tested (no signing identity)"; exit 77
 fi
 
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 cp -R "$APP" "$tmp/"
 codesign --force --sign - "$tmp/MercuryControl.app/Contents/PlugIns/AeroSpace.mercuryplugin" 2>/dev/null
-out="$("$tmp/MercuryControl.app/Contents/MacOS/MercuryControl" --list-plugins)"
-echo "$out"
-grep -Eq '^aerospace [^ ]+ failed to load: ' <<<"$out" || { echo "FAIL: a foreign-signed plugin was not refused"; exit 1; }
+assert_refused() {
+  local out
+  out="$("$tmp/MercuryControl.app/Contents/MacOS/MercuryControl" --list-plugins)"
+  echo "$out"
+  grep -Fq "failed to load: it isn't signed by the same developer as Mercury Control" <<<"$out" ||
+    { echo "FAIL: expected signature refusal"; exit 1; }
+}
+assert_refused
+codesign --remove-signature "$tmp/MercuryControl.app/Contents/PlugIns/AeroSpace.mercuryplugin/Contents/MacOS/AeroSpace"
+assert_refused
 echo "PASS"

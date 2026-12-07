@@ -27,6 +27,15 @@ cp "$BIN_DIR/libMercuryPluginKit.dylib" "$APP/Contents/Frameworks/"
 # Each plugin library becomes Contents/PlugIns/<Name>.mercuryplugin, with its manifest.
 # Format: <bundle name>:<SwiftPM product>:<manifest>
 PLUGINS=("AeroSpace:AeroSpacePlugin:Sources/Plugins/AeroSpace/Info.plist")
+ids=()
+for plugin in "${PLUGINS[@]}"; do
+  IFS=: read -r name product manifest <<<"$plugin"
+  id="$(plutil -extract MercuryPlugin.ID raw "$manifest")"
+  for existing in ${ids[@]+"${ids[@]}"}; do
+    if [[ "$id" == "$existing" ]]; then echo "Duplicate plugin ID: $id" >&2; exit 1; fi
+  done
+  ids+=("$id")
+done
 mkdir -p "$APP/Contents/PlugIns"
 for plugin in "${PLUGINS[@]}"; do
   IFS=: read -r name product manifest <<<"$plugin"
@@ -60,9 +69,9 @@ if [[ -n "$IDENTITY" ]]; then
   SIGN=(--force --sign "$IDENTITY" --options runtime)
   ENTITLEMENTS=(--entitlements Resources/MercuryControl.entitlements)
 else
-  # Ad hoc: no hardened runtime, which would refuse the app's own ad-hoc-signed plugins.
-  SIGN=(--force --sign -)
-  ENTITLEMENTS=()
+  echo "Ad-hoc build: plugin signatures are not enforced." >&2
+  SIGN=(--force --sign - --options runtime)
+  ENTITLEMENTS=(--entitlements Resources/MercuryControl-development.entitlements)
 fi
 # Inside out: nested code first, the app last.
 codesign "${SIGN[@]}" "$APP/Contents/Frameworks/libMercuryPluginKit.dylib"

@@ -152,8 +152,8 @@ private func withPlugin(_ change: (inout [String: Any]) -> Void) -> [String: Any
     @Test func refusesAnotherSDKVersionAndDuplicates() {
         let r = PluginRoster.resolve([entry("a", file: "a1"), entry("a", file: "a2"), entry("b", sdk: 2)], hostSDKVersion: 1,
                                      savedEnabled: ["a": true, "b": true], savedOrder: [])
-        #expect(states(r) == ["a:on", "a:duplicate", "b:needsUpdate"])
-        #expect(r.order == ["a"])
+        #expect(states(r) == ["a:duplicate", "a:duplicate", "b:needsUpdate"])
+        #expect(r.order.isEmpty)
         #expect(r.decisions[1].entry.manifest.bundleURL.lastPathComponent == "a2.mercuryplugin")
     }
 
@@ -167,7 +167,7 @@ private func withPlugin(_ change: (inout [String: Any]) -> Void) -> [String: Any
     @Test func firstFoundWrongSDKThenDuplicateCorrectSDK() {
         let r = PluginRoster.resolve([entry("a", sdk: 2, file: "a1"), entry("a", sdk: 1, file: "a2")], hostSDKVersion: 1,
                                      savedEnabled: [:], savedOrder: [])
-        #expect(states(r) == ["a:needsUpdate", "a:duplicate"])
+        #expect(states(r) == ["a:duplicate", "a:duplicate"])
     }
 
     @Test func newPluginsSortByNameIgnoringCase() {
