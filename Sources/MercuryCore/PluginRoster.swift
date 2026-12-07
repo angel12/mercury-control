@@ -43,12 +43,12 @@ public enum PluginRoster {
     /// `entries` in the order found (bundle path order). A saved choice wins; otherwise a detected
     /// plugin is switched on and that is saved, so it happens once; otherwise it's off.
     public static func resolve(_ entries: [Entry], hostSDKVersion: Int, savedEnabled: [String: Bool], savedOrder: [String]) -> Resolution {
-        var seen: Set<String> = []
+        let byID = Dictionary(grouping: entries) { $0.manifest.id }
         var usable: [Entry] = []
         var refused: [Decision] = []
         for entry in entries {
             let id = entry.manifest.id
-            guard seen.insert(id).inserted else {
+            guard byID[id]?.count == 1 else {
                 refused.append(Decision(entry: entry, state: .duplicate))
                 continue
             }

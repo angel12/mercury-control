@@ -185,14 +185,14 @@ final class PluginRegistry {
         let scanned = scan(pluginsURL)
         guard !scanned.isEmpty else { return "no plugins\n" }
         let loader = InProcessPluginLoader()
-        var seen: Set<String> = []
+        let byID = Dictionary(grouping: scanned.compactMap { try? $0.manifest.get() }) { $0.id }
         return scanned.map { item in
             switch item.manifest {
             case .failure(let error):
                 return "\(item.url.lastPathComponent) - broken: \(error)"
             case .success(let manifest):
                 let head = "\(manifest.id) \(manifest.version)"
-                guard seen.insert(manifest.id).inserted else { return "\(head) duplicate id" }
+                guard byID[manifest.id]?.count == 1 else { return "\(head) duplicate id" }
                 guard manifest.sdkVersion == Int(PluginSDK.version) else {
                     return "\(head) needs an update (plugin SDK \(manifest.sdkVersion), app \(PluginSDK.version))"
                 }
