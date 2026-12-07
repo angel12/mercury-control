@@ -319,3 +319,7 @@ import Testing
         #expect(CommandParser.parse("Click on Joan", plugins: []) == .other("Click on Joan"))
     }
 }
+
+@Test func tabZeroIsNotACommand() {
+    #expect(CommandParser.parse("tab 0", plugins: []) == .other("tab 0"))
+}

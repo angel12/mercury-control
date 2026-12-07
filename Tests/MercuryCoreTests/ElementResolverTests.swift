@@ -42,6 +42,17 @@ import Testing
         ElementResolver.resolve(utterance, in: elements).first?.element
     }
 
+    @Test mutating func modifierOnlyQueriesRejectSimilarLabels() {
+        for (query, wrong) in [("click black", "Back"), ("click top", "Stop"), ("click small", "Mall")] {
+            #expect(ElementResolver.resolve(query, in: [el(wrong)]).isEmpty)
+        }
+    }
+
+    @Test mutating func tiedElementsSortByID() {
+        let first = el("Open"), second = el("Open")
+        #expect(ElementResolver.resolve("click Open", in: [second, first]).map(\.element.id) == [first.id, second.id])
+    }
+
     @Test mutating func preservesLiteralControlLabels() {
         for label in ["Top", "Center", "Small", "Large", "Black", "Back to top"] {
             let target = el(label)

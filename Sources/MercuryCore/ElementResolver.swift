@@ -183,7 +183,7 @@ public enum ElementResolver {
         // icon, tried in place of the spoken word at a small discount.
         let iconQueries = IconVocabulary.alternatives(for: target).map { $0.joined(separator: " ") }
 
-        let labelled = elements.map { (element: $0, words: words($0.label)) }.filter { !$0.words.isEmpty }
+        let labelled = elements.map { (element: $0, words: words($0.label)) }.filter { !$0.words.isEmpty && (!stripped.isEmpty || $0.words == literal) }
         var best: [Int: Resolution] = [:]
         func offer(_ r: Resolution) {
             if r.score > (best[r.element.id]?.score ?? 0) { best[r.element.id] = r }
