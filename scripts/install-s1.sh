@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs the optional Cua S1 tie-breaker: a Python 3.12 venv with cua-s1 and mlx-vlm, the
 # Qwen3.5-4B base model and the cua-s1-4b-0.2 adapter (~10 GB download), an 8-bit MLX conversion
-# with the text LoRA merged in (~5 GB, vision tower kept), and Mercury's local server.
+# with the text LoRA merged in (~5 GB, vision tower kept), and Mercury's S1 helper.
 # Everything lives under ~/Library/Application Support/MercuryControl/s1; delete it to uninstall.
 set -euo pipefail
 
@@ -16,7 +16,7 @@ ADAPTER_REV="16818868b0cc7813808aae4e87b417657046ab79"
 mkdir -p "$ROOT" "$MODELS"
 # Another conversion may own a staging directory. shlock recovers stale PID locks.
 if ! /usr/bin/shlock -p "$$" -f "$ROOT/install.lock"; then
-  echo "Another S1 installation is running" >&2
+  echo "Another S1 installation is running (lock: $ROOT/install.lock)" >&2
   exit 1
 fi
 staging=""
