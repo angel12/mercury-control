@@ -101,7 +101,16 @@ final class GazeTracker {
         guard let features else { return } // no face / eyes closed: keep the last estimate until it ages out
         if collecting != nil { collecting?.append(features) }
         guard state == .tracking, let model else { return }
-        guard let raw = model.predict(features) else { return }
+        guard let raw = model.predict(features) else {
+            if !model.supports(featureCount: features.count) {
+                log.error("Calibration is incompatible with the camera’s \(features.count) features")
+                self.model = nil
+                latest = nil
+                filter.reset()
+                state = .needsCalibration
+            }
+            return
+        }
         let smoothed = filter.filter(raw)
         // Clamp to the calibrated display; the regression extrapolates badly past its edges.
         let s = model.screen
@@ -150,6 +159,7 @@ final class GazeTracker {
         var errors: [Double] = []
         for (target, frames) in validation where !frames.isEmpty {
             let predictions = frames.compactMap(fitted.predict)
+            guard !predictions.isEmpty else { continue }
             // Median per axis: robust to blinks and glances mid-collection.
             let median = CGPoint(x: predictions.map(\.x).sorted()[predictions.count / 2],
                                  y: predictions.map(\.y).sorted()[predictions.count / 2])

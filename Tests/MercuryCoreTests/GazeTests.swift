@@ -81,7 +81,15 @@ import Testing
         #expect(!model.quadratic)
     }
 
-    @Test mutating func refusesTooFewSamples() {
+    @Test func rejectsOutOfRangeInputColumns() {
+        let frames = Array(repeating: [1.0, 2.0], count: 8)
+        for column in [-1, 2] {
+            #expect(GazeModel.fit(features: frames, targets: Array(repeating: .zero, count: frames.count),
+                                  screen: screen, inputs: [column]) == nil)
+        }
+    }
+
+    @Test func refusesTooFewSamples() {
         let samples = [[0.1, 0.2], [0.3, 0.4]]
         #expect(GazeModel.fit(features: samples, targets: [.zero, .zero], screen: screen) == nil)
     }
@@ -94,6 +102,11 @@ import Testing
         let model = try #require(GazeModel.fit(features: samples, targets: targets, screen: screen))
         let decoded = try JSONDecoder().decode(GazeModel.self, from: JSONEncoder().encode(model))
         #expect(decoded == model)
+        var legacy = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(model)) as? [String: Any])
+        legacy.removeValue(forKey: "quadratic")
+        let restored = try JSONDecoder().decode(GazeModel.self, from: JSONSerialization.data(withJSONObject: legacy))
+        #expect(restored == model)
+        #expect(!restored.supports(featureCount: model.mean.count - 1))
     }
 
     @Test mutating func calibrationGridCoversTheScreen() {
@@ -105,6 +118,12 @@ import Testing
 }
 
 @Suite struct FixationFilterTests {
+    @Test func zeroWindowAndMemoryRetainOneSample() {
+        var filter = FixationFilter(window: 0, memory: 0)
+        #expect(filter.filter(.zero) == .zero)
+        #expect(filter.filter(CGPoint(x: 1, y: 2)) == CGPoint(x: 1, y: 2))
+    }
+
     @Test func holdsStillDuringAFixation() {
         var filter = FixationFilter()
         var outputs: [CGPoint] = []

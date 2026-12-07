@@ -83,6 +83,13 @@ public struct GazeModel: Codable, Equatable, Sendable {
         return model
     }
 
+    public func supports(featureCount: Int) -> Bool {
+        let width = inputs?.count ?? featureCount
+        let terms = 1 + width * (quadratic ? 2 : 1)
+        return mean.count == width && scale.count == width && weightsX.count == terms && weightsY.count == terms
+            && (inputs?.allSatisfy { (0..<featureCount).contains($0) } ?? true)
+    }
+
     public func predict(_ allFeatures: [Double]) -> CGPoint? {
         if let inputs, !inputs.allSatisfy(allFeatures.indices.contains) { return nil }
         let features = inputs.map { cols in cols.map { allFeatures[$0] } } ?? allFeatures
