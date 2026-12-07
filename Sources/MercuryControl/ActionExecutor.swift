@@ -13,6 +13,7 @@ struct ActionExecutor {
         case noSuchTab(String)
         case targetChanged
         case pressFailed(AXError)
+        case focusLost
         case notHandled
 
         var errorDescription: String? {
@@ -23,6 +24,7 @@ struct ActionExecutor {
             case .noSuchTab(let name): "No tab called “\(name)”"
             case .targetChanged: "The control moved or disappeared"
             case .pressFailed(let error): "Accessibility press failed (\(error.rawValue))"
+            case .focusLost: "The original window or input is no longer focused"
             case .notHandled: "Not a command I know yet"
             }
         }
@@ -72,21 +74,18 @@ struct ActionExecutor {
         case .nextAppWindow:
             key(kVK_ANSI_Grave, .maskCommand)
             return "Next window"
-        case .closeWindow:
-            // The window's own close button (in a browser ⌘W would only close a tab).
-            if let window = Self.focusedWindow(), let button: AXUIElement = Accessibility.attribute(window, kAXCloseButtonAttribute),
-               AXUIElementPerformAction(button, kAXPressAction as CFString) == .success {
-                return "Closed window"
-            }
-            key(kVK_ANSI_W, .maskCommand)
-            return "Closed window"
-        case .minimizeWindow:
-            if let window = Self.focusedWindow(),
-               AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success {
-                return "Minimised window"
-            }
-            key(kVK_ANSI_M, .maskCommand)
-            return "Minimised window"
+        case .closeWindow, .minimizeWindow:
+            let close = command == .closeWindow
+            try await Task.detached {
+                guard let window = Self.focusedWindow() else { throw Failure.focusLost }
+                if close {
+                    guard let button: AXUIElement = Accessibility.attribute(window, kAXCloseButtonAttribute),
+                          AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { throw Failure.focusLost }
+                } else {
+                    guard AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success else { throw Failure.focusLost }
+                }
+            }.value
+            return close ? "Closed window" : "Minimised window"
         case .selectTab(let position):
             return try await selectTab(at: position)
         case .switchToTab(let name):
@@ -192,7 +191,7 @@ struct ActionExecutor {
     private func scroll(_ direction: ScrollDirection, _ amount: ScrollAmount, at gazePoint: CGPoint?) async {
         // Scroll events go to the window under the pointer, so park it where the user is looking
         // (macOS scrolls background windows too), or else over the focused window.
-        let window = Accessibility.focusedWindowFrame()
+        let window = await Task.detached { Accessibility.focusedWindowFrame() }.value
         if let gazePoint, Self.windowOwner(at: gazePoint) != nil {
             CGWarpMouseCursorPosition(gazePoint)
         } else if let window, let pointer = CGEvent(source: nil)?.location, !window.contains(pointer) {
@@ -282,7 +281,7 @@ struct ActionExecutor {
         }
     }
 
-    private static func focusedWindow() -> AXUIElement? {
+    nonisolated private static func focusedWindow() -> AXUIElement? {
         guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
         return Accessibility.attribute(AXUIElementCreateApplication(app.processIdentifier), kAXFocusedWindowAttribute)
     }
@@ -316,21 +315,23 @@ struct ActionExecutor {
         configuration.activates = true
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         // Raise the specific window: an app's other window may have been in front.
-        let appElement = AXUIElementCreateApplication(target.pid)
-        if let windows: [AXUIElement] = Accessibility.attribute(appElement, kAXWindowsAttribute) {
-            for window in windows {
-                guard let p: AXValue = Accessibility.attribute(window, kAXPositionAttribute),
-                      let s: AXValue = Accessibility.attribute(window, kAXSizeAttribute) else { continue }
-                var origin = CGPoint.zero, size = CGSize.zero
-                AXValueGetValue(p, .cgPoint, &origin)
-                AXValueGetValue(s, .cgSize, &size)
-                if abs(origin.x - target.frame.minX) < 2, abs(origin.y - target.frame.minY) < 2, abs(size.width - target.frame.width) < 2 {
-                    AXUIElementPerformAction(window, kAXRaiseAction as CFString)
-                    AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
-                    break
+        try await Task.detached {
+            let appElement = AXUIElementCreateApplication(target.pid)
+            if let windows: [AXUIElement] = Accessibility.attribute(appElement, kAXWindowsAttribute) {
+                for window in windows {
+                    guard let p: AXValue = Accessibility.attribute(window, kAXPositionAttribute),
+                          let s: AXValue = Accessibility.attribute(window, kAXSizeAttribute) else { continue }
+                    var origin = CGPoint.zero, size = CGSize.zero
+                    AXValueGetValue(p, .cgPoint, &origin)
+                    AXValueGetValue(s, .cgSize, &size)
+                    if abs(origin.x - target.frame.minX) < 2, abs(origin.y - target.frame.minY) < 2, abs(size.width - target.frame.width) < 2 {
+                        guard AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success else { throw Failure.focusLost }
+                        return
+                    }
                 }
             }
-        }
+            throw Failure.focusLost
+        }.value
         return "Focused \(target.owner)"
     }
 
@@ -340,7 +341,7 @@ struct ActionExecutor {
         let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
         let candidates: [(name: String, url: URL)] =
             running.compactMap { app in app.bundleURL.map { (app.localizedName ?? $0.deletingPathExtension().lastPathComponent, $0) } }
-            + Self.installedApps()
+            + (await Self.installedApps())
 
         guard let match = Self.bestApp(for: name, in: candidates) else { throw Failure.noSuchApp(name) }
         // `openApplication` also brings an already-running app forward, and unlike
@@ -371,24 +372,29 @@ struct ActionExecutor {
 
     /// Apps with a user interface in the usual folders. Background helpers (URL handlers,
     /// agents) are skipped — "switch to Claude" shouldn't launch "Claude Code URL Handler".
-    private static func installedApps() -> [(name: String, url: URL)] {
+    private static func installedApps() async -> [(name: String, url: URL)] {
         if let cache = installedCache, Date().timeIntervalSince(cache.at) < 300 { return cache.apps }
+        let apps = await Task.detached { scanInstalledApps() }.value
+        installedCache = (apps, Date())
+        return apps
+    }
+
+    nonisolated private static func scanInstalledApps() -> [(name: String, url: URL)] {
         let fm = FileManager.default
         let dirs = [
             "/Applications", "/Applications/Utilities", "/System/Applications", "/System/Applications/Utilities",
             fm.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path,
         ]
-        let apps = dirs.flatMap { dir -> [(name: String, url: URL)] in
+        return dirs.flatMap { dir -> [(name: String, url: URL)] in
             let urls = (try? fm.contentsOfDirectory(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: nil)) ?? []
             return urls.filter { $0.pathExtension == "app" && !isBackgroundOnly($0) }
                 .map { ($0.deletingPathExtension().lastPathComponent, $0) }
         }
-        installedCache = (apps, Date())
-        return apps
     }
 
-    private static func isBackgroundOnly(_ app: URL) -> Bool {
-        guard let info = Bundle(url: app)?.infoDictionary else { return false }
+    nonisolated private static func isBackgroundOnly(_ app: URL) -> Bool {
+        guard let data = try? Data(contentsOf: app.appendingPathComponent("Contents/Info.plist")),
+              let info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any] else { return false }
         func flag(_ key: String) -> Bool {
             (info[key] as? Bool) ?? ((info[key] as? String).map { $0 == "1" || $0.lowercased() == "yes" } ?? false)
         }

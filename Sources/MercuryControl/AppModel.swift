@@ -49,7 +49,7 @@ final class AppModel {
     private(set) var dictating = false
     private var dictatedSinceStart = false
     /// A message typed into a non-agent app (Messages, Teams…) awaiting "send it".
-    private var pendingSend: (to: String, until: Date)?
+    private var pendingSend: (to: String, until: Date, focus: DraftFocus)?
     /// The element about to be acted on, outlined by the overlay (global top-left coordinates).
     private(set) var highlight: CGRect?
     /// End of speech → action done, for the most recent command.
@@ -354,7 +354,12 @@ final class AppModel {
             pendingSend = nil
             let spoken = CommandParser.normalizedWords(text).joined(separator: " ")
             if Date() < pending.until, WakeWord.draftSendReplies.contains(spoken) {
-                _ = try? await executor.execute(.pressKey(.enter))
+                guard await pending.focus.matchesCurrent() else {
+                    show(Feedback(heard: text, result: "Draft left unsent because focus changed", succeeded: false))
+                    send(.actionFinished)
+                    return
+                }
+                guard await execute(.pressKey(.enter), heard: text) else { return }
                 log.info("Sent draft to \(pending.to)")
                 show(Feedback(heard: text, result: "Sent to \(pending.to)", succeeded: true))
                 send(.actionFinished)
@@ -375,9 +380,8 @@ final class AppModel {
         case .cancel:
             await cancel(heard: text, hadDraft: hadDraft)
         case .dictate(let body, let thenStop):
+            guard await execute(.type(body, pressEnter: false), heard: text) else { return }
             dictating = !thenStop
-            dictatedSinceStart = false
-            _ = try? await executor.execute(.type(body, pressEnter: false))
             dictatedSinceStart = !thenStop
             log.info("Dictated \(body.count) characters\(thenStop ? "" : "; still dictating")")
             show(Feedback(heard: text, result: thenStop ? "Typed" : "Typed — still typing", succeeded: true))
@@ -494,8 +498,8 @@ final class AppModel {
     private func focusOtherWindow(app: String?, heard text: String) async {
         send(.actionStarted)
         guard WindowDirectory.provider != nil else {
-            if let app, let result = try? await executor.execute(.switchToApp(app)) { log.info(result) }
-            _ = try? await executor.execute(.nextAppWindow)
+            if let app, !(await execute(.switchToApp(app), heard: text)) { return }
+            guard await execute(.nextAppWindow, heard: text) else { return }
             recordLatency()
             show(Feedback(heard: text, result: "Next window", succeeded: true))
             send(.actionFinished)
@@ -709,12 +713,16 @@ final class AppModel {
                 // a misheard word shouldn't go out to someone without a second look.
                 let appName = NSRunningApplication(processIdentifier: target.pid)?.localizedName ?? ""
                 let autoSend = Self.agentApps.contains(appName)
-                _ = try await executor.execute(.type(message, pressEnter: autoSend))
+                guard let original = await DraftFocus.capture(pid: target.pid) else { throw ActionExecutor.Failure.focusLost }
+                _ = try await executor.execute(.type(message, pressEnter: false))
+                guard let typed = await DraftFocus.capture(pid: target.pid), original.sameInput(as: typed),
+                      typed.value?.hasSuffix(message) == true else { throw ActionExecutor.Failure.focusLost }
+                if autoSend { _ = try await executor.execute(.pressKey(.enter)) }
                 if autoSend {
                     log.info("Sent to \(target.name): “\(message)”")
                     result = "Sent to \(target.name)"
                 } else {
-                    pendingSend = (target.name, Date().addingTimeInterval(30))
+                    pendingSend = (target.name, Date().addingTimeInterval(30), typed)
                     log.info("Drafted to \(target.name): “\(message)” (awaiting “send it”)")
                     result = "Drafted — say “send it” to send"
                 }
@@ -733,13 +741,24 @@ final class AppModel {
     private func focusTextInput(pid: pid_t) async -> Bool {
         guard let input = await ElementCollector.textInput(pid: pid) else { return false }
         if input.focused { return true }
-        let status = AXUIElementSetAttributeValue(input.handle.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        let status = await Task.detached { AXUIElementSetAttributeValue(input.handle.element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }.value
         try? await Task.sleep(for: .milliseconds(80))
-        let nowFocused: Bool = Accessibility.attribute(input.handle.element, kAXFocusedAttribute) ?? false
+        let nowFocused = await Task.detached { Accessibility.attribute(input.handle.element, kAXFocusedAttribute) as Bool? ?? false }.value
         if status == .success && nowFocused { return true }
         let element = ScreenElement(id: 0, role: "AXTextArea", label: "text box", frame: input.frame)
-        _ = try? await executor.press(element, handle: nil) // clicks its centre
-        return true
+        guard (try? await executor.press(element, handle: nil)) != nil else { return false }
+        return await Task.detached { Accessibility.attribute(input.handle.element, kAXFocusedAttribute) as Bool? ?? false }.value
+    }
+
+    private func execute(_ command: Command, heard: String) async -> Bool {
+        do {
+            _ = try await executor.execute(command)
+            return true
+        } catch {
+            show(Feedback(heard: heard, result: error.localizedDescription, succeeded: false))
+            send(.failed(error.localizedDescription))
+            return false
+        }
     }
 
     /// In dictation, speech is text: typed as heard, except a few spoken controls.
@@ -754,20 +773,20 @@ final class AppModel {
             if command == .mute { send(.toggleMute) }
             return
         case (_, "send it"), (_, "send"), (_, "press enter"), (_, "submit"):
-            _ = try? await executor.execute(.pressKey(.enter))
+            guard await execute(.pressKey(.enter), heard: text) else { return }
             dictatedSinceStart = false
             show(Feedback(heard: text, result: "Sent", succeeded: true))
         case (_, "new line"), (_, "next line"), (_, "new paragraph"):
-            _ = try? await executor.execute(.type("\n", pressEnter: false))
+            guard await execute(.type("\n", pressEnter: false), heard: text) else { return }
             dictatedSinceStart = false
         case (_, "scratch that"), (_, "undo that"), (_, "delete that"):
-            _ = try? await executor.execute(.undo)
+            guard await execute(.undo, heard: text) else { return }
             show(Feedback(heard: text, result: "Undone", succeeded: true))
         default:
             // Parakeet punctuates and capitalises; just keep utterances apart.
             let (body, stops) = CommandParser.trailingDictationStop(text)
             if !body.isEmpty {
-                _ = try? await executor.execute(.type((dictatedSinceStart ? " " : "") + body, pressEnter: false))
+                guard await execute(.type((dictatedSinceStart ? " " : "") + body, pressEnter: false), heard: text) else { return }
                 dictatedSinceStart = true
             }
             if stops {
