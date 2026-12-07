@@ -18,16 +18,17 @@ mkdir -p "$ROOT" "$MODELS"
 # uv, without touching the system Python or Homebrew.
 if [[ ! -x "$ROOT/bootstrap/bin/uv" ]]; then
   python3 -m venv "$ROOT/bootstrap"
-  "$ROOT/bootstrap/bin/pip" install --quiet uv
 fi
+"$ROOT/bootstrap/bin/pip" install --quiet --only-binary=:all: --require-hashes -r helpers/s1/bootstrap.lock
 UV="$ROOT/bootstrap/bin/uv"
 
 if [[ ! -x "$ROOT/venv/bin/python" ]]; then
   "$UV" venv --python 3.12 "$ROOT/venv"
 fi
-"$UV" pip install --python "$ROOT/venv/bin/python" \
-  "cua-s1[four-b] @ git+https://github.com/trycua/cua.git@${CUA_REV}#subdirectory=libs/cua-s1/python" \
-  "huggingface_hub" mlx-vlm
+# PyPI artifacts are locked against the working Python 3.12 Apple Silicon environment.
+"$UV" pip install --python "$ROOT/venv/bin/python" --require-hashes --only-binary=:all: -r helpers/s1/requirements.lock
+"$UV" pip install --python "$ROOT/venv/bin/python" --no-deps \
+  "cua-s1 @ git+https://github.com/trycua/cua.git@${CUA_REV}#subdirectory=libs/cua-s1/python"
 
 HF="$ROOT/venv/bin/hf"
 "$HF" download Qwen/Qwen3.5-4B --revision "$BASE_REV" --local-dir "$MODELS/Qwen3.5-4B"
@@ -36,11 +37,35 @@ HF="$ROOT/venv/bin/hf"
 # MLX: fold the text LoRA into the base weights, then convert (8-bit: same picks as bf16 on our
 # checks, half the memory). The merged float checkpoint is only an intermediate.
 MLX_OUT="$MODELS/cua-s1-4b-0.2-mlx-8bit"
-if [[ ! -f "$MLX_OUT/config.json" ]]; then
-  MERGED="$MODELS/cua-s1-4b-0.2-merged"
-  "$ROOT/venv/bin/python" helpers/s1/merge_lora.py "$MODELS/Qwen3.5-4B" "$MODELS/cua-s1-4b-0.2/text" "$MERGED"
-  "$ROOT/venv/bin/python" -m mlx_vlm convert --hf-path "$MERGED" --mlx-path "$MLX_OUT" -q --q-bits 8 --dtype bfloat16
-  rm -rf "$MERGED"
+valid_model() {
+  "$ROOT/venv/bin/python" - "$1" <<'PYTHON'
+import json
+import sys
+from pathlib import Path
+from safetensors import safe_open
+
+root = Path(sys.argv[1])
+try:
+    json.loads((root / "config.json").read_text())
+    weights = json.loads((root / "model.safetensors.index.json").read_text())["weight_map"]
+    if not weights:
+        sys.exit(1)
+    for shard in set(weights.values()):
+        with safe_open(root / shard, framework="numpy") as f:
+            if not {key for key, value in weights.items() if value == shard}.issubset(f.keys()):
+                sys.exit(1)
+except (OSError, ValueError, KeyError, RuntimeError):
+    sys.exit(1)
+PYTHON
+}
+if ! valid_model "$MLX_OUT"; then
+  staging="$(mktemp -d "$MODELS/.conversion.XXXXXX")"
+  trap 'rm -rf "$staging"' EXIT
+  "$ROOT/venv/bin/python" helpers/s1/merge_lora.py "$MODELS/Qwen3.5-4B" "$MODELS/cua-s1-4b-0.2/text" "$staging/merged"
+  "$ROOT/venv/bin/python" -m mlx_vlm convert --hf-path "$staging/merged" --mlx-path "$staging/output" -q --q-bits 8 --dtype bfloat16
+  valid_model "$staging/output"
+  if [[ -e "$MLX_OUT" ]]; then mv "$MLX_OUT" "$staging/incomplete"; fi
+  mv "$staging/output" "$MLX_OUT"
 fi
 
 cp helpers/s1/server.py helpers/s1/merge_lora.py "$ROOT/"

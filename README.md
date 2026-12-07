@@ -26,7 +26,7 @@ It's an open reimplementation of the idea shown in [@AxelMtbr's demo](https://x.
 - macOS 15 or later on Apple Silicon
 - Xcode 16 / Swift 6 toolchain
 - Microphone and Accessibility permissions, plus Camera if you use eye tracking
-- *Optional:* about 15 GB of free disk space during the Cua S1 install (about 5 GB once done)
+- *Optional:* about 24 GB of free disk space during the Cua S1 install (about 16 GB once done)
 - *Optional:* [AeroSpace](https://github.com/nikitabobko/AeroSpace) for workspace commands
 
 The app runs outside the App Store sandbox, because the sandbox blocks driving other apps through Accessibility.
