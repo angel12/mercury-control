@@ -4,17 +4,26 @@ import Testing
 @testable import MercuryCore
 
 @Suite struct GazeModelTests {
+    private final class SeededNoise: RandomNumberGenerator {
+        var state: UInt64 = 42
+        func next() -> UInt64 {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return state
+        }
+    }
+
+    private var noiseGenerator = SeededNoise()
     private let screen = CGRect(x: 0, y: 0, width: 1800, height: 1100)
 
     /// Synthetic "eyes": features are a smooth nonlinear function of the screen point plus noise,
     /// like pupil offset and head pose are.
-    private func features(for p: CGPoint, noise: Double = 0) -> [Double] {
+    private mutating func features(for p: CGPoint, noise: Double = 0) -> [Double] {
         let u = Double(p.x / screen.width) - 0.5, v = Double(p.y / screen.height) - 0.5
-        func n() -> Double { noise == 0 ? 0 : Double.random(in: -noise...noise) }
+        func n() -> Double { noise == 0 ? 0 : Double.random(in: -noise...noise, using: &noiseGenerator) }
         return [0.2 * u + 0.05 * u * u + n(), 0.15 * v + n(), 0.3 * u + n(), -0.1 * v + 0.02 * v * v + n(), 1 + n()]
     }
 
-    @Test func recoversTheMappingFromNineTargets() throws {
+    @Test mutating func recoversTheMappingFromNineTargets() throws {
         var samples: [[Double]] = [], targets: [CGPoint] = []
         for target in CalibrationLayout.calibrationPoints(in: screen) {
             for _ in 0..<20 {
@@ -32,12 +41,12 @@ import Testing
 
     /// Like the failed real calibration: mostly noise, one feature nearly constant during
     /// calibration and then shifted at prediction time. Predictions must stay sane.
-    @Test func noisyFeaturesDoNotExplode() throws {
+    @Test mutating func noisyFeaturesDoNotExplode() throws {
         var samples: [[Double]] = [], targets: [CGPoint] = []
         for target in CalibrationLayout.calibrationPoints(in: screen) {
             for _ in 0..<37 {
                 var f = features(for: target, noise: 0.05)
-                f.append(0.3 + Double.random(in: -0.0005...0.0005)) // near-constant during calibration
+                f.append(0.3 + Double.random(in: -0.0005...0.0005, using: &noiseGenerator)) // near-constant during calibration
                 samples.append(f)
                 targets.append(target)
             }
@@ -52,7 +61,7 @@ import Testing
         #expect(model.lambda != nil)
     }
 
-    @Test func selectedInputsIgnoreTheRest() throws {
+    @Test mutating func selectedInputsIgnoreTheRest() throws {
         // The last feature tracks the target during calibration but not afterwards (like head
         // pose moving with the dots); a model told to ignore it is unaffected when it changes.
         var samples: [[Double]] = [], targets: [CGPoint] = []
@@ -70,12 +79,12 @@ import Testing
         #expect(!model.quadratic)
     }
 
-    @Test func refusesTooFewSamples() {
+    @Test mutating func refusesTooFewSamples() {
         let samples = [[0.1, 0.2], [0.3, 0.4]]
         #expect(GazeModel.fit(features: samples, targets: [.zero, .zero], screen: screen) == nil)
     }
 
-    @Test func roundTripsThroughJSON() throws {
+    @Test mutating func roundTripsThroughJSON() throws {
         var samples: [[Double]] = [], targets: [CGPoint] = []
         for target in CalibrationLayout.calibrationPoints(in: screen) {
             for _ in 0..<5 { samples.append(features(for: target, noise: 0.001)); targets.append(target) }
@@ -85,7 +94,7 @@ import Testing
         #expect(decoded == model)
     }
 
-    @Test func calibrationGridCoversTheScreen() {
+    @Test mutating func calibrationGridCoversTheScreen() {
         let points = CalibrationLayout.calibrationPoints(in: screen)
         #expect(points.count == 9)
         #expect(points.first == CGPoint(x: 180, y: 110))

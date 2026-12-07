@@ -38,6 +38,7 @@ final class AppModel {
     private struct PendingConfirmation {
         let label: String
         let heard: String
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
         let run: @MainActor () async -> Void
     }
 
@@ -349,7 +350,7 @@ final class AppModel {
                 show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
                 send(.failed(error.localizedDescription))
             }
-        case .other where CommandParser.confirmationReply(text) != nil:
+        case .other where ConfirmationGate.decide(text, deadline: nil, isUnrecognized: true) == .ignoreReply:
             // A stray "yes" / "no" (nothing to confirm) is conversation, not a click target.
             log.info("Nothing to confirm; ignoring “\(text)”")
             snapshotTask = nil
@@ -849,25 +850,28 @@ final class AppModel {
     /// something else, to be run as a normal command (which drops the confirmation).
     private func answerConfirmation(_ text: String) async -> Bool {
         guard let pending = pendingConfirmation else { return false }
-        switch CommandParser.confirmationReply(text) {
-        case .yes:
+        let decision = ConfirmationGate.decide(text, deadline: pending.deadline,
+                                               isUnrecognized: CommandParser.parse(text, plugins: PluginRegistry.shared.active) == .other(text))
+        switch decision {
+        case .ignoreReply:
+            endConfirmation()
+            send(.actionFinished)
+            return true
+        case .accept:
             log.info("Confirmed: pressing “\(pending.label)”")
             endConfirmation()
             await pending.run()
             return true
-        case .no:
+        case .decline:
             log.info("Declined: not pressing “\(pending.label)”")
             endConfirmation()
             show(Feedback(heard: text, result: "Cancelled — didn't click “\(pending.label)”", succeeded: true))
             send(.actionFinished)
             return true
-        case nil:
-            // A word or two that isn't a command is most likely noise ("Oh.", "Hmm"): keep waiting.
-            if case .other = CommandParser.parse(text, plugins: PluginRegistry.shared.active), CommandParser.normalizedWords(text).count <= 2 {
-                log.info("Still waiting for yes/no (heard “\(text)”)")
-                send(.actionFinished)
-                return true
-            }
+        case .wait:
+            send(.actionFinished)
+            return true
+        case .dismiss, .continueCommand:
             log.info("Left “\(pending.label)” unclicked; running “\(text)” instead")
             endConfirmation()
             return false

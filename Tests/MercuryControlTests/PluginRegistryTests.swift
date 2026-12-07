@@ -35,17 +35,22 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
     }
 }
 
-/// A temporary PlugIns folder of manifest-only bundles, and a private defaults domain.
+private final class MemoryDefaults: UserDefaults {
+    private var values: [String: Any] = [:]
+    override func set(_ value: Any?, forKey key: String) { values[key] = value }
+    override func dictionary(forKey key: String) -> [String: Any]? { values[key] as? [String: Any] }
+    override func stringArray(forKey key: String) -> [String]? { values[key] as? [String] }
+}
+
+/// A temporary PlugIns folder with per-test in-memory preferences.
 @MainActor private final class Sandbox {
     let folder = FileManager.default.temporaryDirectory.appending(path: "plugins-\(UUID().uuidString)")
-    let suite = "mercury-tests-\(UUID().uuidString)"
-    var defaults: UserDefaults { UserDefaults(suiteName: suite)! }
+    let defaults = MemoryDefaults()
 
     init() { try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
 
-    deinit {
+    func cleanUp() {
         try? FileManager.default.removeItem(at: folder)
-        UserDefaults().removePersistentDomain(forName: suite)
     }
 
     /// A bundle whose app counts as installed when `detected` (via an executable it creates).
@@ -78,6 +83,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 @MainActor @Suite struct PluginRegistryTests {
     @Test func turnsADetectedPluginOnOnce() {
         let sandbox = Sandbox()
+        defer { sandbox.cleanUp() }
         sandbox.bundle("a", detected: true)
         let first = sandbox.registry(FakeLoader())
         #expect(first.rows.map(\.status) == [.on(automatically: true, detected: true)])
@@ -91,6 +97,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 
     @Test func leavesAnUndetectedPluginOffAndUnloaded() {
         let sandbox = Sandbox()
+        defer { sandbox.cleanUp() }
         sandbox.bundle("a")
         let loader = FakeLoader()
         let registry = sandbox.registry(loader)
@@ -101,6 +108,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 
     @Test func separatesUsableAndProblemRows() {
         let sandbox = Sandbox()
+        defer { sandbox.cleanUp() }
         sandbox.bundle("a", file: "a1")
         sandbox.bundle("a", file: "a2")
         sandbox.bundle("b", sdk: 2)
@@ -114,6 +122,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 
     @Test func switchingOnLoadsAndSwitchingOffStopsAsking() {
         let sandbox = Sandbox()
+        defer { sandbox.cleanUp() }
         sandbox.bundle("a")
         let registry = sandbox.registry(FakeLoader())
         registry.setEnabled("a", true)
@@ -126,6 +135,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 
     @Test func aPluginThatFailsToLoadCanBeSwitchedOff() {
         let sandbox = Sandbox()
+        defer { sandbox.cleanUp() }
         sandbox.bundle("a")
         sandbox.defaults.set(["a": true], forKey: "plugins.enabled")
         let loader = FakeLoader()
@@ -140,6 +150,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 
     @Test func reorderingChangesPriorityAndKeepsOtherSlots() {
         let sandbox = Sandbox()
+        defer { sandbox.cleanUp() }
         sandbox.bundle("a")
         sandbox.bundle("b")
         sandbox.bundle("x", sdk: 2)
@@ -154,6 +165,7 @@ private final class FakeLoader: PluginLoader, @unchecked Sendable {
 
     @Test func windowsComeFromTheFirstActivePluginThatHasThem() {
         let sandbox = Sandbox()
+        defer { sandbox.cleanUp() }
         sandbox.bundle("a")
         sandbox.bundle("b")
         sandbox.defaults.set(["a": true, "b": true], forKey: "plugins.enabled")

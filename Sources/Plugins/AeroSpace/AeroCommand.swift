@@ -46,7 +46,7 @@ enum AeroCommand: Equatable, Sendable {
         case ("last-workspace", 0): self = .lastWorkspace
         case ("move-to-workspace", 1): self = .moveToWorkspace(args[0], follow: false)
         case ("move-to-workspace", 2) where args[1] == "follow": self = .moveToWorkspace(args[0], follow: true)
-        case ("move-to-monitor", 1): self = .moveToMonitor(next: args[0] == "next")
+        case ("move-to-monitor", 1) where ["next", "prev"].contains(args[0]): self = .moveToMonitor(next: args[0] == "next")
         case ("join", 1): self = .joinWith(args[0])
         case ("move", 1): self = .moveWindow(args[0])
         case ("layout", 1...): self = .layout(args)
