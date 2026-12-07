@@ -1,4 +1,4 @@
-/// What the assistant is doing right now. Drives the overlay, mascot and menu-bar icon.
+/// What the assistant is doing right now. Drives the overlay, mascot and menu status.
 public enum AssistantStatus: Equatable, Sendable {
     /// Microphone ignored; nothing is shown on screen.
     case muted
@@ -24,7 +24,7 @@ public enum AssistantStatus: Equatable, Sendable {
         }
     }
 
-    /// SF Symbol for the menu-bar icon.
+    /// SF Symbol for the status shown in the menu.
     public var symbolName: String {
         switch self {
         case .muted: "mic.slash"

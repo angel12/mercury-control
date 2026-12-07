@@ -12,7 +12,9 @@ struct MercuryControlApp: App {
                         showOnboarding: appDelegate.showOnboarding, calibrate: appDelegate.calibrate,
                         showSettings: appDelegate.showSettings)
         } label: {
-            Image(systemName: appDelegate.model.status.symbolName)
+            Image("WingedTurtle", bundle: .main)
+                .renderingMode(.template)
+                .accessibilityLabel("Mercury Control, \(appDelegate.model.status.title)")
         }
     }
 }
@@ -138,7 +140,7 @@ private struct MenuContent: View {
     let showSettings: (SettingsWindowController.Tab) -> Void
 
     var body: some View {
-        Text(model.status.title)
+        Label(model.status.title, systemImage: model.status.symbolName)
         switch model.engineState {
         case .loading: Text("Loading speech models…")
         case .ready: EmptyView()
