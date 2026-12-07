@@ -28,7 +28,10 @@ trap cleanup EXIT
 rm -rf "$MODELS/cua-s1-4b-0.2-merged" "$MODELS"/.conversion.*
 
 # uv, without touching the system Python or Homebrew.
-if [[ ! -x "$ROOT/bootstrap/bin/uv" ]]; then
+# Rebuild the bootstrap venv when uv is missing or its Python is gone (e.g. after Homebrew
+# upgrades python@3.x and removes the version the venv was created with).
+if [[ ! -x "$ROOT/bootstrap/bin/uv" ]] || ! "$ROOT/bootstrap/bin/python" -c '' 2>/dev/null; then
+  rm -rf "$ROOT/bootstrap"
   python3 -m venv "$ROOT/bootstrap"
 fi
 "$ROOT/bootstrap/bin/pip" install --quiet --only-binary=:all: --require-hashes -r helpers/s1/bootstrap.lock
