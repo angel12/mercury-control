@@ -352,18 +352,19 @@ final class AppModel {
         let hadDraft = pendingSend != nil
         if let pending = pendingSend {
             pendingSend = nil
-            let spoken = CommandParser.normalizedWords(text).joined(separator: " ")
-            if Date() < pending.until, WakeWord.draftSendReplies.contains(spoken) {
-                guard await pending.focus.matchesCurrent() else {
-                    show(Feedback(heard: text, result: "Draft left unsent because focus changed", succeeded: false))
-                    send(.actionFinished)
-                    return
-                }
+            switch await DraftReply.evaluate(text, until: pending.until, focusMatches: { await pending.focus.matchesCurrent() }) {
+            case .focusChanged:
+                show(Feedback(heard: text, result: "Draft left unsent because focus changed", succeeded: false))
+                send(.actionFinished)
+                return
+            case .send:
                 guard await execute(.pressKey(.enter), heard: text) else { return }
                 log.info("Sent draft to \(pending.to)")
                 show(Feedback(heard: text, result: "Sent to \(pending.to)", succeeded: true))
                 send(.actionFinished)
                 return
+            case .other:
+                break
             }
             log.info("Draft to \(pending.to) left unsent")
         }
@@ -1242,5 +1243,15 @@ final class AppModel {
     /// Runs a typed phrase through the same path as speech.
     func simulateTranscript(_ text: String) {
         Task { await speech.enqueueSimulation(text) }
+    }
+}
+
+enum DraftReply {
+    case other, focusChanged, send
+
+    static func evaluate(_ text: String, until: Date, focusMatches: @Sendable () async -> Bool) async -> Self {
+        let words = CommandParser.normalizedWords(text).joined(separator: " ")
+        guard Date() < until, WakeWord.draftSendReplies.contains(words) else { return .other }
+        return await focusMatches() ? .send : .focusChanged
     }
 }

@@ -14,3 +14,10 @@ import Testing
     #expect(!original.sameInput(as: focus(pid: 456)))
     #expect(!original.sameInput(as: focus(editor: window)))
 }
+
+@Test func sendItRequiresTimelyReplyAndOriginalFocus() async {
+    #expect(await DraftReply.evaluate("Send it.", until: .distantFuture) { false } == .focusChanged)
+    #expect(await DraftReply.evaluate("Send it.", until: .distantFuture) { true } == .send)
+    #expect(await DraftReply.evaluate("send it", until: .distantPast) { true } == .other)
+    #expect(await DraftReply.evaluate("scroll down", until: .distantFuture) { true } == .other)
+}
