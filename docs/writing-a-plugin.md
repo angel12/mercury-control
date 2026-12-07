@@ -260,7 +260,7 @@ Say you're adding a plugin called **Example**.
    ```bash
    build/MercuryControl.app/Contents/MacOS/MercuryControl --say "first phrase|second phrase"
    ```
-   Watch `~/Library/Logs/MercuryControl.log` for `[plugin.example]` lines.
+   Launch the built app with `open build/MercuryControl.app --args --log-to-file`, then watch `~/Library/Logs/MercuryControl.log` for `[plugin.example]` lines.
 6. **Open a pull request,** following [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 Plugin parsing runs synchronously inside Mercury. If a parser hangs, the watchdog logs the plugin ID, but the app can only recover by relaunching.

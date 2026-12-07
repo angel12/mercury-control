@@ -43,6 +43,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var onboardingWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        Log.prepareForLaunch()
         if CommandLine.arguments.contains("--list-plugins") {
             // Diagnostic: report every bundled plugin's state and quit, touching no settings.
             print(PluginRegistry.diagnose(pluginsURL: Bundle.main.builtInPlugInsURL), terminator: "")
