@@ -70,7 +70,7 @@ extension AssistantStatus {
         switch (self, event) {
         case (.muted, _):
             return .muted
-        case (.listening, .speechStarted), (.error, .speechStarted):
+        case (.listening, .speechStarted), (.error, .speechStarted), (.thinking, .speechStarted), (.acting, .speechStarted):
             return .hearing
         case (.hearing, .speechEnded):
             return .thinking
