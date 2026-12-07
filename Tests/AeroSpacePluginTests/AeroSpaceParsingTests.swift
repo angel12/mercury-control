@@ -67,7 +67,7 @@ private func aero(_ command: AeroCommand) -> Command { .plugin(id: "aerospace", 
     @Test(arguments: [
         ("Move window left.", AeroCommand.moveWindow("left")),
         ("move this window right", .moveWindow("right")),
-        ("Move left.", .moveWindow("left")),
+        ("Move window left.", .moveWindow("left")),
         ("move window out to the right", .moveWindow("right")),
         ("Unjoin right.", .moveWindow("right")),
         ("separate the window up", .moveWindow("up")),
@@ -80,6 +80,7 @@ private func aero(_ command: AeroCommand) -> Command { .plugin(id: "aerospace", 
         #expect(parse("Move window to the next screen.") == aero(.moveToMonitor(next: true)))
         #expect(parse("Move this window to workspace two.") == aero(.moveToWorkspace("2", follow: false)))
         #expect(parse("scroll left") == .scroll(.left, .normal))
+        #expect(parse("move down") == .scroll(.down, .normal))
     }
 }
 
