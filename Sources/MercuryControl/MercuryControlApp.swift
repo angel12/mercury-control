@@ -6,14 +6,21 @@ import SwiftUI
 struct MercuryControlApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
+    private static let menuBarIcon: Image = {
+        guard let icon = Bundle.main.image(forResource: "MercuryMenuBar.svg") else {
+            return Image(systemName: "waveform")
+        }
+        icon.isTemplate = true
+        return Image(nsImage: icon)
+    }()
+
     var body: some Scene {
         MenuBarExtra {
             MenuContent(model: appDelegate.model, gazeDot: appDelegate.gazeDot,
                         showOnboarding: appDelegate.showOnboarding, calibrate: appDelegate.calibrate,
                         showSettings: appDelegate.showSettings)
         } label: {
-            Image("MercuryMenuBar.svg", bundle: .main)
-                .renderingMode(.template)
+            Self.menuBarIcon
                 .accessibilityLabel("Mercury Control, \(appDelegate.model.status.title)")
         }
     }
