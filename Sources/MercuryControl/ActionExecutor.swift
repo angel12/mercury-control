@@ -19,8 +19,8 @@ struct ActionExecutor {
             switch self {
             case .needsAccessibility: "Needs Accessibility permission"
             case .noSuchApp(let name): "No app called “\(name)”"
-        case .noTabs: "No tabs in this window"
-        case .noSuchTab(let name): "No tab called “\(name)”"
+            case .noTabs: "No tabs in this window"
+            case .noSuchTab(let name): "No tab called “\(name)”"
             case .targetChanged: "The control moved or disappeared"
             case .pressFailed(let error): "Accessibility press failed (\(error.rawValue))"
             case .notHandled: "Not a command I know yet"

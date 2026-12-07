@@ -175,9 +175,9 @@ public enum CommandParser {
         add(.nextTab, "next tab", "switch to next tab", "go to next tab", "tab right")
         add(.previousTab, "previous tab", "prior tab", "switch to previous tab", "go to previous tab", "tab left")
         add(.reload, "reload", "refresh", "reload page", "refresh page")
-        add(.undo, "undo", "undo that")
-        add(.closeWindow, "close window", "close this window", "close that window")
-        add(.minimizeWindow, "minimize window", "minimize", "minimise window", "minimise", "minimize this window", "minimise this window")
+        add(.undo, "undo")
+        add(.closeWindow, "close window")
+        add(.minimizeWindow, "minimize window", "minimize", "minimise window", "minimise")
         add(.scrollToTop, "scroll to top", "go to top", "back to top", "scroll up to top", "top of page", "go to top of page")
         add(.scrollToBottom, "scroll to bottom", "go to bottom", "scroll down to bottom", "bottom of page", "go to bottom of page")
         add(.cancel, "stop", "cancel", "cancel that", "never mind", "nevermind", "forget it", "abort", "stop that", "stop it")
@@ -458,7 +458,7 @@ public enum CommandParser {
         // "tab three", "tab number three", "tab 3"
         if before.isEmpty {
             let spec = after.filter { $0 != "number" }
-            if spec.count == 1, let n = cardinals[spec[0]] ?? Int(spec[0]) { return .selectTab(n) }
+            if spec.count == 1, let n = cardinals[spec[0]] ?? Int(spec[0]), n >= 1 { return .selectTab(n) }
             return nil
         }
         // "the YouTube tab": only when the words before "tab" name it and nothing follows.

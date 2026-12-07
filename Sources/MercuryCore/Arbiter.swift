@@ -155,7 +155,7 @@ public enum Arbiter {
     public static let minimumProbability = 0.65
 
     public static func choice(from probabilities: [String: Double]) -> Choice {
-        guard let (id, p) = probabilities.max(by: { $0.value < $1.value }) else { return .unsure }
+        guard let (id, p) = probabilities.max(by: { $0.value == $1.value ? $0.key < $1.key : $0.value < $1.value }) else { return .unsure }
         if id == abstainID { return p >= 0.5 ? .abstain : .unsure }
         guard p >= minimumProbability, let elementID = Int(id) else { return .unsure }
         return .element(id: elementID, probability: p)

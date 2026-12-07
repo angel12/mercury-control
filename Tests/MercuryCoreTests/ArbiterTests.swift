@@ -85,3 +85,7 @@ import Testing
         #expect(Arbiter.choice(from: [:]) == .unsure)
     }
 }
+
+@Test func abstainsOnTiedNone() {
+    #expect(Arbiter.choice(from: ["none": 0.5, "12": 0.5]) == .abstain)
+}
