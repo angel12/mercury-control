@@ -12,7 +12,7 @@ struct MercuryControlApp: App {
                         showOnboarding: appDelegate.showOnboarding, calibrate: appDelegate.calibrate,
                         showSettings: appDelegate.showSettings)
         } label: {
-            Image("WingedTurtle", bundle: .main)
+            Image("MercuryMenuBar.svg", bundle: .main)
                 .renderingMode(.template)
                 .accessibilityLabel("Mercury Control, \(appDelegate.model.status.title)")
         }

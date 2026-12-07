@@ -18,7 +18,7 @@ for bundle in "$BIN_DIR"/*.bundle; do
   [[ -e "$bundle" ]] && cp -R "$bundle" "$APP/Contents/Resources/"
 done
 cp Resources/Info.plist "$APP/Contents/Info.plist"
-cp Resources/AppIcon.icns Resources/WingedTurtle{,@2x}.png "$APP/Contents/Resources/"
+cp Resources/AppIcon.icns Resources/MercuryMenuBar.svg "$APP/Contents/Resources/"
 
 # The plugin SDK is one shared library: the app and every plugin link this copy.
 mkdir -p "$APP/Contents/Frameworks"
