@@ -333,7 +333,7 @@ final class AppModel {
         case .transcript(let text, let seconds, let endedAt):
             guard session.accepts(endedAt: endedAt) else { return }
             speechEndedAt = endedAt
-            log.info("Heard “\(text)” (ASR \(Int(seconds * 1000)) ms)")
+            log.info("Recognized \(text.count) characters (ASR \(Int(seconds * 1000)) ms)")
             await perform(text)
         }
     }
@@ -347,7 +347,7 @@ final class AppModel {
         guard let text = applyWakeWord(heard) else { return }
         if pendingConfirmation != nil, await answerConfirmation(text) { return }
         let command = CommandParser.parse(text, plugins: dictating ? [] : PluginRegistry.shared.active) { [log] phrase, ids in
-            log.info("Plugin conflict on “\(phrase)”: \(ids[0]) (used), \(ids.dropFirst().joined(separator: ", "))")
+            log.info("Plugin conflict on \(phrase.count) characters: \(ids[0]) (used), \(ids.dropFirst().joined(separator: ", "))")
         }
         let hadDraft = pendingSend != nil
         if let pending = pendingSend {
@@ -372,7 +372,6 @@ final class AppModel {
             await dictate(text, command: command)
             return
         }
-        log.info("Command: \(command)")
         switch command {
         case .mute:
             show(Feedback(heard: text, result: "Muted", succeeded: true))
@@ -426,7 +425,7 @@ final class AppModel {
             }
         case .other where ConfirmationGate.decide(text, deadline: nil, isUnrecognized: true) == .ignoreReply:
             // A stray "yes" / "no" (nothing to confirm) is conversation, not a click target.
-            log.info("Nothing to confirm; ignoring “\(text)”")
+            log.info("Nothing to confirm")
             snapshotTask = nil
             send(.actionFinished)
         case .other:
@@ -454,12 +453,12 @@ final class AppModel {
             let actionStarted = Date()
             do {
                 let result = try await executor.execute(command, gaze: gazeAtSpeechEnd)
-                log.info("Action took \(Int(Date().timeIntervalSince(actionStarted) * 1000)) ms: \(result)")
+                log.info("Action took \(Int(Date().timeIntervalSince(actionStarted) * 1000)) ms")
                 recordLatency()
                 show(Feedback(heard: text, result: result, succeeded: true))
                 send(.actionFinished)
             } catch {
-                log.error("Action failed: \(error.localizedDescription)")
+                log.error("Action failed (\((error as NSError).domain) / \((error as NSError).code))")
                 show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
                 send(.failed(error.localizedDescription))
             }
@@ -675,12 +674,12 @@ final class AppModel {
     /// Opens an agent/window, optionally focuses its text input and sends a message.
     private func openAgent(_ name: String, heard text: String, windowsOnly: Bool = false, focusInput: Bool = false, message: String? = nil) async {
         guard let target = await locateAgent(name, windowsOnly: windowsOnly) else {
-            log.info("No window or agent matching “\(name)”")
+            log.info("No matching window or agent")
             show(Feedback(heard: text, result: "Couldn't find “\(name)”", succeeded: false))
             send(.actionFinished)
             return
         }
-        log.info(String(format: "Agent “%@” → %@ (%.2f)", name, target.name, target.score))
+        log.info(String(format: "Agent match score %.2f", target.score))
         send(.actionStarted)
         do {
             switch target {
@@ -719,11 +718,11 @@ final class AppModel {
                 guard await original.matchesCurrent() else { throw ActionExecutor.Failure.focusLost }
                 if autoSend { _ = try await executor.execute(.pressKey(.enter)) }
                 if autoSend {
-                    log.info("Sent to \(target.name): “\(message)”")
+                    log.info("Sent message (\(message.count) characters)")
                     result = "Sent to \(target.name)"
                 } else {
                     pendingSend = (target.name, Date().addingTimeInterval(30), original)
-                    log.info("Drafted to \(target.name): “\(message)” (awaiting “send it”)")
+                    log.info("Draft awaiting confirmation (\(message.count) characters)")
                     result = "Drafted — say “send it” to send"
                 }
             }
@@ -895,12 +894,12 @@ final class AppModel {
         let actionStarted = Date()
         do {
             let result = try await executor.press(target, handle: handle, confirmed: confirmed)
-            log.info("Action took \(Int(Date().timeIntervalSince(actionStarted) * 1000)) ms: \(result)")
+            log.info("Action took \(Int(Date().timeIntervalSince(actionStarted) * 1000)) ms")
             recordLatency()
             show(Feedback(heard: text, result: result, succeeded: true))
             send(.actionFinished)
         } catch {
-            log.error("Action failed: \(error.localizedDescription)")
+            log.error("Action failed (\((error as NSError).domain) / \((error as NSError).code))")
             show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
             send(.failed(error.localizedDescription))
         }
@@ -962,7 +961,7 @@ final class AppModel {
             send(.actionFinished)
             return true
         case .dismiss, .continueCommand:
-            log.info("Left “\(pending.label)” unclicked; running “\(text)” instead")
+            log.info("Dropped pending click for a new command")
             endConfirmation()
             return false
         }
@@ -989,7 +988,6 @@ final class AppModel {
                 wakeArmedUntil = nil
                 return text
             }
-            log.info("Ignored (no wake word): “\(text)”")
             snapshotTask = nil
             send(.actionFinished)
             return nil
@@ -1052,7 +1050,7 @@ final class AppModel {
     /// ready), falling back to the matcher if S1 is slow or fails. Nil means "don't act".
     private func chooseTarget(_ text: String, candidates: [Resolution], snapshot: ScreenSnapshot) async -> ScreenElement? {
         if let top = candidates.first, Arbiter.isLooseGuess(text, topScore: top.score) {
-            log.info(String(format: "Not clicking: “%@” is short, has no verb, and only loosely matches “%@” (%.2f)", text, top.element.label, top.score))
+            log.info(String(format: "Short phrase without a verb matched too loosely (%.2f)", top.score))
             show(Feedback(heard: text, result: "Not sure what you meant — say “click …” to click it", succeeded: false))
             send(.actionFinished)
             return nil
@@ -1064,7 +1062,7 @@ final class AppModel {
         }
         switch verdict {
         case .none:
-            log.info("No on-screen match for “\(text)”")
+            log.info("No on-screen match (\(text.count) characters)")
             // "Go to Safari", "open Hermes": not on screen, but maybe an app, window or agent.
             if let name = Self.navigationTarget(text) {
                 await openAgentOrApp(name, heard: text)
@@ -1128,7 +1126,7 @@ final class AppModel {
             case .abstain: verdict = "DISAGREES: would not act"
             case .unsure: verdict = "unsure (\(Self.summarize(probabilities)))"
             }
-            log.info("S1 shadow for “\(request.goal)”: matcher “\(matcherPick.label)”; S1 \(verdict); \(ms) ms")
+            log.info("S1 shadow: \(verdict) (\(ms) ms)")
         }
     }
 

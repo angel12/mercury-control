@@ -258,7 +258,7 @@ Say you're adding a plugin called **Example**.
    app binary with `--say`, which plays each phrase as if spoken, 3 seconds apart. Quit the
    running copy of Mercury first, so the two don't both listen:
    ```bash
-   build/MercuryControl.app/Contents/MacOS/MercuryControl --say "first phrase|second phrase"
+   build/MercuryControl.app/Contents/MacOS/MercuryControl --log-to-file --say "first phrase|second phrase"
    ```
    Watch `~/Library/Logs/MercuryControl.log` for `[plugin.example]` lines.
 6. **Open a pull request,** following [CONTRIBUTING.md](../CONTRIBUTING.md).

@@ -135,9 +135,7 @@ actor SpeechEngine {
             log.info("Boost: no change (\(Int(Date().timeIntervalSince(started) * 1000)) ms)")
             return text
         }
-        let changes = output.replacements.filter(\.shouldReplace)
-            .map { "“\($0.originalWord)” → “\($0.replacementWord ?? "")”" }
-        log.info("Boost: \(changes.isEmpty ? "no change" : changes.joined(separator: ", ")); spotted \(output.detectedTerms) (\(Int(Date().timeIntervalSince(started) * 1000)) ms)")
+        log.info("Vocabulary rescoring took \(Int(Date().timeIntervalSince(started) * 1000)) ms")
         return output.wasModified ? output.text : text
     }
 
@@ -242,7 +240,6 @@ actor SpeechEngine {
         let result = try await asr.transcribe(samples, decoderState: &decoderState)
         let raw = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let text = await boost(raw, timings: result.tokenTimings, samples: samples)
-        if text != raw { log.info("Heard “\(raw)” before boosting") }
         return text
     }
 
