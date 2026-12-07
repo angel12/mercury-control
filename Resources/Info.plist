@@ -6,6 +6,8 @@
 	<string>Mercury Control</string>
 	<key>CFBundleDisplayName</key>
 	<string>Mercury Control</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.mercurycontrol.MercuryControl</string>
 	<key>CFBundleExecutable</key>
