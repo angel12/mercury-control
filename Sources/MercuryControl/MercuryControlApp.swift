@@ -48,6 +48,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             print(PluginRegistry.diagnose(pluginsURL: Bundle.main.builtInPlugInsURL), terminator: "")
             exit(0)
         }
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.5)
         PluginRegistry.shared.start()
         overlay = OverlayController(model: model, mascot: mascot)
         mascotController = MascotController(model: model, mascot: mascot) { [weak self] tab in self?.showSettings(tab) }

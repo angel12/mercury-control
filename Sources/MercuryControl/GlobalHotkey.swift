@@ -14,7 +14,7 @@ final class GlobalHotkey {
 
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
         let context = Unmanaged.passUnretained(self).toOpaque()
-        InstallEventHandler(
+        let handlerStatus = InstallEventHandler(
             GetApplicationEventTarget(),
             { _, _, context in
                 guard let context else { return noErr }
@@ -29,8 +29,10 @@ final class GlobalHotkey {
             &handlerRef
         )
 
+        guard handlerStatus == noErr else { Log("hotkey").error("Handler installation failed (\(handlerStatus))"); return }
         let hotKeyID = EventHotKeyID(signature: OSType(0x4D52_4359), id: 1) // 'MRCY'
-        RegisterEventHotKey(UInt32(keyCode), UInt32(modifiers), hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+        let status = RegisterEventHotKey(UInt32(keyCode), UInt32(modifiers), hotKeyID, GetApplicationEventTarget(), 0, &hotKeyRef)
+        if status != noErr { Log("hotkey").error("Shortcut registration failed (\(status))") }
     }
 
     isolated deinit {

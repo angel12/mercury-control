@@ -109,17 +109,21 @@ enum WindowDirectory {
         if let id = window.providerID, let provider, await ask("focus", { await provider.focus(windowID: id) }) == true {
             return
         }
-        guard let element = window.element else { return }
+        guard let element = window.element else { throw ActionExecutor.Failure.focusLost }
+        let handle = AXHandle(element: element)
         if window.minimized {
-            AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            let status = await Task.detached {
+                AXUIElementSetAttributeValue(handle.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            }.value
+            guard status == .success else { throw ActionExecutor.Failure.focusLost }
         }
         if let url = window.bundleURL {
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = true
             _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         }
-        AXUIElementPerformAction(element, kAXRaiseAction as CFString)
-        AXUIElementSetAttributeValue(element, kAXMainAttribute as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        try await Task.detached {
+            try Accessibility.raiseWindow(handle.element, pid: window.pid)
+        }.value
     }
 }
