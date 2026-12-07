@@ -10,7 +10,7 @@ It's an open reimplementation of the idea shown in [@AxelMtbr's demo](https://x.
 
 ## Features
 
-- **On-device speech recognition.** Uses [FluidAudio](https://github.com/FluidInference/FluidAudio): Parakeet TDT 0.6B v3 runs on the Neural Engine, and Silero detects when you're speaking.
+- **On-device speech recognition.** Uses [FluidAudio](https://github.com/FluidInference/FluidAudio): Parakeet Ultra runs on the Neural Engine, and Silero detects when you're speaking.
 - **Two ways to listen.** Always-on, with voice detection and an optional "Mercury" wake word. Or hold **Right Option** to talk.
 - **Click anything visible.** It collects the front window's clickable elements, fuzzy-matches what you said against their labels, and presses the best one. A misheard name usually still lands, because matching uses the labels on screen.
 - **Fixed commands.** Scroll, go back/forward, open/close/switch tabs, reload, undo, open a URL, type text, press keys, dictate, switch apps and windows, quit apps.
@@ -67,7 +67,7 @@ S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choic
 |---|---|
 | `⌃⌥M` | Mute / unmute |
 | Hold Right Option | Talk (in hold-to-talk mode) |
-| `⌘,` | Settings (General, Eyes, Recent Actions) |
+| `⌘,` | Settings (General, Eyes, Plugins, Recent Actions) |
 | Menu bar icon | Listening mode, microphone, eye tracking, S1 mode, permissions |
 
 ### Example commands

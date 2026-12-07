@@ -1,6 +1,6 @@
 # Plugin system — AeroSpace as the first plugin
 
-Date: 2026-10-05 · Status: approved design, awaiting implementation plan
+Date: 2026-10-05 · Status: implemented
 
 ## Goal
 

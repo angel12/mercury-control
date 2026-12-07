@@ -48,8 +48,8 @@ Overlay (screen border, gaze dot, mascot) ◄── status
 | Target choice | Fuzzy-match the utterance against visible labels → top ≤25 → optionally [Cua S1](https://github.com/trycua/cua/tree/main/libs/cua-s1) (`cua-ai/cua-s1-4b-0.2`) in a local Python helper |
 | Actions | `AXPress` first → `CGEvent` click at the element's centre → scroll-wheel events → keyboard shortcuts (⌘W etc.) → `NSWorkspace` / AX for apps and windows |
 | Plugins | `MercuryPluginKit` SDK (shared dynamic library, library evolution) in `Packages/MercuryPluginKit`. Plugins are signed `.mercuryplugin` bundles in `Contents/PlugIns`, loaded at runtime with `dlopen` when switched on — automatically the first time their app is detected, or in Settings → Plugins (which also sets priority). Plugins parse their own phrases (after core fixed phrases, before catch-alls) and may provide windows across workspaces. See `Packages/MercuryPluginKit/Sources/MercuryPluginKit/README.md` |
-| Overlay | Transparent, click-through, full-screen `NSPanel` per display: glow border, mascot, (later) gaze dot |
-| Eyes (later) | AVFoundation webcam + Vision face landmarks → 9-point calibration → regression → smoothing filter. Ref: [MacGaze](https://github.com/AACTools/MacGaze) |
+| Overlay | Transparent, click-through, full-screen `NSPanel` per display: glow border, mascot, optional gaze dot |
+| Eyes (experimental) | AVFoundation webcam + Vision face landmarks → 9-point calibration → regression → smoothing filter. Ref: [MacGaze](https://github.com/AACTools/MacGaze) |
 
 ## Phases
 
@@ -95,7 +95,7 @@ Overlay (screen border, gaze dot, mascot) ◄── status
    "yes"/"no" with nothing pending does nothing. "Stop" / "cancel" / "never mind" decline a
    pending click, drop an unsent draft, end typing, or press a visible Stop/Cancel button —
    never a fuzzy match. Optional wake word (always-on only): "Mercury, …", or "Mercury" then the
-   command within 6 s; everything else is ignored. Settings window (General / Eyes / Recent
+   command within 6 s; everything else is ignored. Settings window (General / Eyes / Plugins / Recent
    Actions, ⌘,), open at login. Recent actions are kept in memory only (last 200).
 
 ## Deferred: Cua Driver for input delivery
@@ -124,7 +124,7 @@ alternative for WebKit/AppKit only: port the minimal SkyLight post-to-pid path t
 
 ## Risks
 
-- **S1 maturity** — research checkpoint, PyTorch-only, maybe 300 ms+ per command on GPU. Optional.
+- **S1 maturity** — optional research checkpoint running on MLX. Phase 4 measured 160–320 ms for model inference.
 - **Webcam gaze accuracy** — ~2–4 cm error; use for regions, not pixels.
 - **Accessibility coverage** — good in Safari/Chrome, thin in some Electron/canvas apps. Later
   fallback: screenshots (S1 image mode or OCR).
