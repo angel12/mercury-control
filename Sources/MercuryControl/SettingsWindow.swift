@@ -93,6 +93,10 @@ private struct GeneralSettings: View {
                     Text(reason)
                     Button("Retry loading models", action: model.retryLoadingModels)
                 }
+                if let reason = model.microphoneFailure {
+                    Text(reason)
+                    Button("Retry microphone", action: model.retryMicrophone)
+                }
                 Picker("Microphone", selection: Binding(get: { model.microphoneUID }, set: { model.microphoneUID = $0 })) {
                     Text("System Default").tag(String?.none)
                     ForEach(AudioDevices.inputs(), id: \.uid) { device in
