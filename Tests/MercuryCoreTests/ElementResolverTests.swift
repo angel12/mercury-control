@@ -4,6 +4,11 @@ import Testing
 @testable import MercuryCore
 
 @Suite struct NumberNormalizerTests {
+    @Test func preservesOverflowingRun() {
+        let words = Array(repeating: "hundred", count: 10) + ["and", "one"]
+        #expect(NumberNormalizer.normalize(words) == words)
+    }
+
     private func n(_ text: String) -> String {
         NumberNormalizer.normalize(CommandParser.normalizedWords(text)).joined(separator: " ")
     }
