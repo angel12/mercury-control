@@ -306,7 +306,8 @@ final class AppModel {
         if let listeningActivity { ProcessInfo.processInfo.endActivity(listeningActivity) }
         listeningActivity = nil
         log.info("Microphone stopped")
-        Task { await speech.reset() }
+        let stoppedHold = holdID
+        Task { await speech.reset(stoppedHold: stoppedHold) }
     }
 
     // MARK: - Speech → action
@@ -1221,6 +1222,6 @@ final class AppModel {
 
     /// Runs a typed phrase through the same path as speech.
     func simulateTranscript(_ text: String) {
-        speech.enqueueSimulation(text)
+        Task { await speech.enqueueSimulation(text) }
     }
 }

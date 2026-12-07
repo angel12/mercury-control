@@ -14,18 +14,30 @@ import Testing
 }
 
 @Test func fastRepressPreservesBothHoldsAndOrdersSimulatedSpeech() async {
-    let engine = SpeechEngine { samples in samples.map { String(Int($0)) }.joined() }
+    let (started, signal) = AsyncStream<Void>.makeStream()
+    let (resume, gate) = AsyncStream<Void>.makeStream()
+    let engine = SpeechEngine { samples in
+        if samples.first == 1 {
+            signal.finish()
+            for await _ in resume {}
+        }
+        return samples.map { String(Int($0)) }.joined()
+    }
     await engine.setHoldMode(true)
     let first = UUID(), next = UUID()
     await engine.beginHold(first)
     await engine.process([1, 2])
-    await engine.beginHold(next)
-    engine.enqueueSimulation("typed")
+    let repress = Task { await engine.beginHold(next) }
+    for await _ in started {}
+    await engine.enqueueSimulation("typed")
+    gate.finish()
+    await repress.value
     await engine.endHold(first)
     await engine.process([3])
+    await engine.reset(stoppedHold: first)
     await engine.endHold(next)
     // A final marker makes missing transcripts fail the assertion without hanging.
-    engine.enqueueSimulation("done")
+    await engine.enqueueSimulation("done")
     var commands: [String] = []
     for await event in engine.events {
         switch event {

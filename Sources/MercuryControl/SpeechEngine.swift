@@ -44,8 +44,12 @@ actor SpeechEngine {
         (events, continuation) = AsyncStream.makeStream()
     }
 
-    nonisolated func enqueueSimulation(_ text: String) {
-        continuation.yield(.simulated(text))
+    func enqueueSimulation(_ text: String) {
+        let previous = previousRecognition
+        previousRecognition = Task {
+            await previous?.value
+            continuation.yield(.simulated(text))
+        }
     }
 
     var isLoaded: Bool { vad != nil && asr != nil }
@@ -138,7 +142,8 @@ actor SpeechEngine {
     }
 
     /// Drops any half-heard utterance, e.g. when muting.
-    func reset() async {
+    func reset(stoppedHold: UUID) async {
+        guard currentHold == nil || currentHold == stoppedHold else { return }
         currentHold = nil
         speaking = false
         utterance = []
