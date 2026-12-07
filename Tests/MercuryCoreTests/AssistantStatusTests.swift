@@ -46,7 +46,8 @@ import Testing
         #expect(AssistantStatus.listening.applying(.speechEnded) == .listening)
         #expect(AssistantStatus.listening.applying(.actionStarted) == .listening)
         #expect(AssistantStatus.hearing.applying(.actionFinished) == .hearing)
-        #expect(AssistantStatus.acting.applying(.speechStarted) == .acting)
+        #expect(AssistantStatus.thinking.applying(.speechStarted) == .hearing)
+        #expect(AssistantStatus.acting.applying(.speechStarted) == .hearing)
     }
 
     @Test func borderOnlyWhileEngaged() {

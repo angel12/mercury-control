@@ -81,6 +81,8 @@ final class AppModel {
     /// Hold-to-talk opens the microphone only while the key is held (and until the last words
     /// are transcribed).
     private var holdActive = false
+    private var releaseTask: Task<Void, Never>?
+    private var listeningSince = Date.distantPast
 
     /// Input device UID, or nil for the system default.
     var microphoneUID: String? = UserDefaults.standard.string(forKey: "microphoneUID") {
@@ -137,7 +139,12 @@ final class AppModel {
     func send(_ event: AssistantEvent) {
         let previous = status
         status = status.applying(event)
-        if previous.isMuted != status.isMuted { updateMicrophone() }
+        if previous.isMuted != status.isMuted {
+            listeningSince = Date()
+            releaseTask?.cancel()
+            holdActive = false
+            updateMicrophone()
+        }
         if let microphoneFailure, !status.isMuted { status = .error(microphoneFailure) }
         if status.isMuted, pendingConfirmation != nil { endConfirmation() }
 
@@ -155,6 +162,7 @@ final class AppModel {
 
     private func applyListeningMode() {
         let hold = listeningMode == .holdToTalk
+        releaseTask?.cancel()
         holdActive = false
         Task { await speech.setHoldMode(hold) }
         if hold { holdKey.start() } else { holdKey.stop() }
@@ -164,6 +172,7 @@ final class AppModel {
 
     private func handleHold(_ event: HoldToTalkTracker.Event) {
         guard listeningMode == .holdToTalk, !status.isMuted, engineState == .ready else { return }
+        releaseTask?.cancel()
         switch event {
         case .began:
             holdActive = true
@@ -172,16 +181,19 @@ final class AppModel {
             send(.speechStarted)
             prefetchSnapshot()
         case .ended:
-            Task {
+            releaseTask = Task {
                 // Audio arrives in 256 ms chunks; wait for the one covering the release.
                 try? await Task.sleep(for: .milliseconds(300))
+                guard !Task.isCancelled else { return }
                 await speech.endHold() // emits speechEnded + the transcript, as always-on does
+                guard !Task.isCancelled else { return }
                 holdActive = false
                 updateMicrophone()
             }
         case .cancelled:
-            Task {
+            releaseTask = Task {
                 await speech.cancelHold()
+                guard !Task.isCancelled else { return }
                 holdActive = false
                 updateMicrophone()
             }
@@ -305,7 +317,15 @@ final class AppModel {
         case .failed(let message):
             log.error(message)
             send(.failed(message))
+        case .simulated(let text):
+            send(.speechStarted)
+            prefetchSnapshot()
+            gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
+            send(.speechEnded)
+            speechEndedAt = Date()
+            await perform(text)
         case .transcript(let text, let seconds, let endedAt):
+            guard !status.isMuted, endedAt >= listeningSince else { return }
             speechEndedAt = endedAt
             log.info("Heard “\(text)” (ASR \(Int(seconds * 1000)) ms)")
             await perform(text)
@@ -806,8 +826,9 @@ final class AppModel {
             send(.failed("Needs Accessibility permission"))
             return
         }
-        var snapshot = await snapshotTask?.value
+        let prefetch = snapshotTask
         snapshotTask = nil
+        var snapshot = await prefetch?.value
         if snapshot == nil || Date().timeIntervalSince(snapshot!.takenAt) > 5 {
             snapshot = await ElementCollector.snapshot()
         }
@@ -989,8 +1010,9 @@ final class AppModel {
             send(.actionFinished)
             return
         }
-        var snapshot = await snapshotTask?.value
+        let prefetch = snapshotTask
         snapshotTask = nil
+        var snapshot = await prefetch?.value
         if snapshot == nil { snapshot = await ElementCollector.snapshot() }
         guard let snapshot, let target = Arbiter.elementAtGaze(snapshot.elements, gaze: gazePoint) else {
             log.info("Gaze click: nothing clickable near \(gazePoint.point) (radius \(Int(gazePoint.radius)))")
@@ -1194,13 +1216,6 @@ final class AppModel {
 
     /// Runs a typed phrase through the same path as speech.
     func simulateTranscript(_ text: String) {
-        Task {
-            send(.speechStarted)
-            prefetchSnapshot()
-            gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
-            send(.speechEnded)
-            speechEndedAt = Date()
-            await perform(text)
-        }
+        speech.enqueueSimulation(text)
     }
 }

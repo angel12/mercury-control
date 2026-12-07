@@ -33,7 +33,7 @@ public struct HoldToTalkTracker: Sendable {
     /// The hold key's state changed (from a modifier-flags event).
     public mutating func holdKey(isDown: Bool, at time: TimeInterval) -> Event? {
         if isDown {
-            guard pressedAt == nil else { return nil } // repeat/flags noise while already held
+            if let pressedAt, time - pressedAt < 2 { return nil } // Ignore flags noise; recover from a missed release.
             pressedAt = time
             interrupted = false
             return .began

@@ -5,6 +5,7 @@ import Foundation
 /// it emits start/end events and one transcript per utterance on `events`.
 actor SpeechEngine {
     enum Event: Sendable {
+        case simulated(String)
         case speechStarted
         case speechEnded
         /// `seconds` is the time spent transcribing; `speechEndedAt` is when the detector
@@ -37,6 +38,10 @@ actor SpeechEngine {
 
     init() {
         (events, continuation) = AsyncStream.makeStream()
+    }
+
+    nonisolated func enqueueSimulation(_ text: String) {
+        continuation.yield(.simulated(text))
     }
 
     var isLoaded: Bool { vad != nil && asr != nil }

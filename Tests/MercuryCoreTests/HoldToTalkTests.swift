@@ -10,6 +10,15 @@ import Testing
         #expect(!t.isHolding)
     }
 
+    @Test func acceptsExactMinimumAndRecoversAfterLostRelease() {
+        var t = HoldToTalkTracker()
+        #expect(t.holdKey(isDown: true, at: 0) == .began)
+        #expect(t.holdKey(isDown: false, at: 0.3) == .ended)
+        #expect(t.holdKey(isDown: true, at: 1) == .began)
+        #expect(t.holdKey(isDown: true, at: 5) == .began)
+        #expect(t.holdKey(isDown: false, at: 5.5) == .ended)
+    }
+
     @Test func tapIsCancelled() {
         var t = HoldToTalkTracker()
         _ = t.holdKey(isDown: true, at: 10)
