@@ -14,7 +14,7 @@ public enum NumberNormalizer {
             if isNumberWord(word) {
                 run.append(word)
             } else if word == "and", !run.isEmpty, i + 1 < words.count, isNumberWord(words[i + 1]) {
-                continue // "two hundred and twenty"
+                run.append(word) // Preserve the original phrase if conversion overflows.
             } else {
                 flush()
                 output.append(word)
@@ -45,18 +45,28 @@ public enum NumberNormalizer {
             var total = 0, current = 0
             for word in run {
                 if let v = small[word] ?? tens[word] {
-                    current += v
+                    let sum = current.addingReportingOverflow(v)
+                    guard !sum.overflow else { return run }
+                    current = sum.partialValue
                 } else if word == "hundred" {
-                    current = max(current, 1) * 100
+                    let product = max(current, 1).multipliedReportingOverflow(by: 100)
+                    guard !product.overflow else { return run }
+                    current = product.partialValue
                 } else if word == "thousand" {
-                    total += max(current, 1) * 1000
+                    let product = max(current, 1).multipliedReportingOverflow(by: 1000)
+                    guard !product.overflow else { return run }
+                    let sum = total.addingReportingOverflow(product.partialValue)
+                    guard !sum.overflow else { return run }
+                    total = sum.partialValue
                     current = 0
                 }
             }
-            return [String(total + current)]
+            let sum = total.addingReportingOverflow(current)
+            return sum.overflow ? run : [String(sum.partialValue)]
         }
 
         // No scale words: split into groups like "twenty one" | "fourteen" | "five".
+        let run = run.filter { $0 != "and" }
         var groups: [Int] = []
         var i = 0
         while i < run.count {
