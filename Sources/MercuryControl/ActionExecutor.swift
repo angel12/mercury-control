@@ -13,6 +13,7 @@ struct ActionExecutor {
         case noSuchTab(String)
         case targetChanged
         case pressFailed(AXError)
+        case windowAction(AXError)
         case focusLost
         case notHandled
 
@@ -24,6 +25,7 @@ struct ActionExecutor {
             case .noSuchTab(let name): "No tab called “\(name)”"
             case .targetChanged: "The control moved or disappeared"
             case .pressFailed(let error): "Accessibility press failed (\(error.rawValue))"
+            case .windowAction(let error): "Window action failed (Accessibility error \(error.rawValue))"
             case .focusLost: "The original window or input is no longer focused"
             case .notHandled: "Not a command I know yet"
             }
@@ -76,15 +78,20 @@ struct ActionExecutor {
             return "Next window"
         case .closeWindow, .minimizeWindow:
             let close = command == .closeWindow
-            try await Task.detached {
-                guard let window = Self.focusedWindow() else { throw Failure.focusLost }
+            let result = await Task.detached {
+                guard let window = Self.focusedWindow() else { return AXError.attributeUnsupported }
                 if close {
-                    guard let button: AXUIElement = Accessibility.attribute(window, kAXCloseButtonAttribute),
-                          AXUIElementPerformAction(button, kAXPressAction as CFString) == .success else { throw Failure.focusLost }
-                } else {
-                    guard AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue) == .success else { throw Failure.focusLost }
+                    guard let button: AXUIElement = Accessibility.attribute(window, kAXCloseButtonAttribute) else { return .attributeUnsupported }
+                    return AXUIElementPerformAction(button, kAXPressAction as CFString)
                 }
+                return AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
             }.value
+            switch result {
+            case .success: break
+            case .actionUnsupported, .attributeUnsupported, .notImplemented:
+                key(close ? kVK_ANSI_W : kVK_ANSI_M, .maskCommand)
+            default: throw Failure.windowAction(result)
+            }
             return close ? "Closed window" : "Minimised window"
         case .selectTab(let position):
             return try await selectTab(at: position)
@@ -315,7 +322,7 @@ struct ActionExecutor {
         configuration.activates = true
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         // Raise the specific window: an app's other window may have been in front.
-        try await Task.detached {
+        let matched = try await Task.detached {
             let appElement = AXUIElementCreateApplication(target.pid)
             if let windows: [AXUIElement] = Accessibility.attribute(appElement, kAXWindowsAttribute) {
                 for window in windows {
@@ -325,14 +332,14 @@ struct ActionExecutor {
                     AXValueGetValue(p, .cgPoint, &origin)
                     AXValueGetValue(s, .cgSize, &size)
                     if abs(origin.x - target.frame.minX) < 2, abs(origin.y - target.frame.minY) < 2, abs(size.width - target.frame.width) < 2 {
-                        guard AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success else { throw Failure.focusLost }
-                        return
+                        try Accessibility.raiseWindow(window, pid: target.pid)
+                        return true
                     }
                 }
             }
-            throw Failure.focusLost
+            return false
         }.value
-        return "Focused \(target.owner)"
+        return matched ? "Focused \(target.owner)" : "Activated \(target.owner)"
     }
 
     // MARK: - Apps

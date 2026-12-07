@@ -123,9 +123,7 @@ enum WindowDirectory {
             _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         }
         try await Task.detached {
-            guard AXUIElementPerformAction(handle.element, kAXRaiseAction as CFString) == .success,
-                  let focused: AXUIElement = Accessibility.attribute(AXUIElementCreateApplication(window.pid), kAXFocusedWindowAttribute),
-                  CFEqual(focused, handle.element) else { throw ActionExecutor.Failure.focusLost }
+            try Accessibility.raiseWindow(handle.element, pid: window.pid)
         }.value
     }
 }

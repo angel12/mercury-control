@@ -715,14 +715,13 @@ final class AppModel {
                 let autoSend = Self.agentApps.contains(appName)
                 guard let original = await DraftFocus.capture(pid: target.pid) else { throw ActionExecutor.Failure.focusLost }
                 _ = try await executor.execute(.type(message, pressEnter: false))
-                guard let typed = await DraftFocus.capture(pid: target.pid), original.sameInput(as: typed),
-                      typed.value?.hasSuffix(message) == true else { throw ActionExecutor.Failure.focusLost }
+                guard await original.matchesCurrent() else { throw ActionExecutor.Failure.focusLost }
                 if autoSend { _ = try await executor.execute(.pressKey(.enter)) }
                 if autoSend {
                     log.info("Sent to \(target.name): “\(message)”")
                     result = "Sent to \(target.name)"
                 } else {
-                    pendingSend = (target.name, Date().addingTimeInterval(30), typed)
+                    pendingSend = (target.name, Date().addingTimeInterval(30), original)
                     log.info("Drafted to \(target.name): “\(message)” (awaiting “send it”)")
                     result = "Drafted — say “send it” to send"
                 }

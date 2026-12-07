@@ -19,6 +19,16 @@ enum Accessibility {
         return CGRect(origin: position, size: size)
     }
 
+    static func raiseWindow(_ window: AXUIElement, pid: pid_t) throws {
+        let raise = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        let main = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        let focus = AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        let current: AXUIElement? = attribute(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute)
+        if let current, CFEqual(current, window) { return }
+        guard [raise, main, focus].contains(.success) else { throw ActionExecutor.Failure.windowAction(raise) }
+        Log("windows").info("Requested focus; the app has not reported the new focused window yet")
+    }
+
     static func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
@@ -39,7 +49,6 @@ struct DraftFocus: Sendable {
     let window: AXHandle
     let input: AXHandle
     let title: String
-    let value: String?
 
     static func capture(pid: pid_t) async -> DraftFocus? {
         await Task.detached {
@@ -52,7 +61,7 @@ struct DraftFocus: Sendable {
                   let title: String = Accessibility.attribute(window, kAXTitleAttribute)
             else { return nil }
             return DraftFocus(pid: pid, window: AXHandle(element: window), input: AXHandle(element: input),
-                              title: title, value: Accessibility.attribute(input, kAXValueAttribute))
+                              title: title)
         }.value
     }
 
@@ -61,11 +70,7 @@ struct DraftFocus: Sendable {
     }
 
     func matchesCurrent() async -> Bool {
-        guard let current = await Self.capture(pid: pid), let value, !value.isEmpty else { return false }
-        return matches(current)
-    }
-
-    func matches(_ current: Self) -> Bool {
-        sameInput(as: current) && value != nil && value == current.value
+        guard let current = await Self.capture(pid: pid) else { return false }
+        return sameInput(as: current)
     }
 }
