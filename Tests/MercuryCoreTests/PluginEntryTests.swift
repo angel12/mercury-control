@@ -6,12 +6,12 @@ import Testing
     private let plugin = FakePlugin("fake", triggers: []) { _ in nil }
 
     @Test func roundTrips() {
-        let pointer = PluginEntry.export(plugin, hostSDKVersion: PluginSDK.version)
+        let pointer = PluginEntry.export(plugin, hostSDKVersion: PluginSDK.version, builtAgainst: PluginSDK.builtAgainst)
         #expect(pointer.flatMap(PluginEntry.unwrap)?.id == "fake")
     }
 
     @Test func refusesAnotherSDKVersion() {
-        #expect(PluginEntry.export(plugin, hostSDKVersion: PluginSDK.version + 1) == nil)
+        #expect(PluginEntry.export(plugin, hostSDKVersion: 1, builtAgainst: 2) == nil)
     }
 
     @Test func refusesObjectsThatAreNotPlugins() {

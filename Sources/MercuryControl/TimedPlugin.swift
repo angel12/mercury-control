@@ -1,3 +1,4 @@
+import Dispatch
 import MercuryPluginKit
 
 /// Forwards to a loaded plugin, logging any `parse` slower than 10 ms: parsing runs on the main
@@ -14,9 +15,12 @@ struct TimedPlugin: MercuryPlugin {
 
     func parse(_ utterance: Utterance) -> PluginCommand? {
         let start = ContinuousClock.now
+        let watchdog = DispatchWorkItem { [id, log] in log.error("Plugin \(id) has spent more than one second parsing") }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 1, execute: watchdog)
+        defer { watchdog.cancel() }
         let command = base.parse(utterance)
         let elapsed = ContinuousClock.now - start
-        if elapsed > .milliseconds(10) { log.info("Slow parse: \(base.id) took \(elapsed) for “\(utterance.transcript)”") }
+        if elapsed > .milliseconds(10) { log.info("Slow parse: \(base.id) took \(elapsed) for \(utterance.transcript.count) characters") }
         return command
     }
 

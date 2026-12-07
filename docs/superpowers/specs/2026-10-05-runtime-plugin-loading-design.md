@@ -112,11 +112,11 @@ Entry point (one per plugin; the SDK provides the wrapping):
 ```swift
 @_cdecl("mercury_plugin_entry")
 public func mercuryPluginEntry(_ hostSDKVersion: Int32) -> UnsafeMutableRawPointer? {
-    PluginEntry.export(AeroSpacePlugin(), hostSDKVersion: hostSDKVersion)
+    PluginEntry.export(AeroSpacePlugin(), hostSDKVersion: hostSDKVersion, builtAgainst: PluginSDK.builtAgainst)
 }
 ```
 
-- `PluginEntry.export` returns nil when `hostSDKVersion != PluginSDK.version`, else a
+- `PluginEntry.export` returns nil when `hostSDKVersion != builtAgainst`, else a
   retained opaque pointer to an SDK-defined box holding `any MercuryPlugin`.
 - `PluginEntry.unwrap(_:) -> (any MercuryPlugin)?` (host side) takes the retained pointer back;
   nil if it isn't a plugin box.
@@ -170,6 +170,8 @@ Replaces `BuiltInPlugins.all`:
   one), read per call — enabling/disabling takes effect immediately.
 - Enable → load now if not loaded, then active. Disable → removed from `active` at once; code stays
   in memory until relaunch.
+
+In-process parsing runs on the main thread. The watchdog records the plugin ID when parsing stalls. A parser that never returns requires relaunching Mercury.
 
 Parse budget: each plugin's `parse` is timed; over 10 ms logs a warning with the plugin ID (data
 for a third-party limit later). The registry wraps each loaded plugin in an app-side
