@@ -171,6 +171,8 @@ Replaces `BuiltInPlugins.all`:
 - Enable → load now if not loaded, then active. Disable → removed from `active` at once; code stays
   in memory until relaunch.
 
+In-process parsing runs on the main thread. The watchdog records the plugin ID when parsing stalls. A parser that never returns requires relaunching Mercury.
+
 Parse budget: each plugin's `parse` is timed; over 10 ms logs a warning with the plugin ID (data
 for a third-party limit later). The registry wraps each loaded plugin in an app-side
 `TimedPlugin` decorator (conforms to `MercuryPlugin`, forwards every member, times `parse`), so

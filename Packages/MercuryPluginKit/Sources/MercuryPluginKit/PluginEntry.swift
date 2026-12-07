@@ -17,6 +17,7 @@ public enum PluginEntry {
     public static let symbol = "mercury_plugin_entry"
 
     /// A retained, opaque handle to the plugin, or nil if the app speaks another SDK version.
+    @available(*, deprecated, message: "Use export(_:hostSDKVersion:builtAgainst:) with PluginSDK.builtAgainst")
     public static func export(_ plugin: any MercuryPlugin, hostSDKVersion: Int32) -> UnsafeMutableRawPointer? {
         // This entry point is part of the v1 binary ABI.
         export(plugin, hostSDKVersion: hostSDKVersion, builtAgainst: 1)
