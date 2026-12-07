@@ -1,6 +1,6 @@
 # Runtime plugin loading (step B)
 
-Date: 2026-10-05 · Status: approved design, awaiting implementation plan
+Date: 2026-10-05 · Status: implemented
 Builds on: `2026-10-05-plugin-system-design.md` (step A, merged in #2/#3)
 
 ## Goal

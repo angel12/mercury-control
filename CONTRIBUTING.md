@@ -60,7 +60,7 @@ Run the tests:
 swift test
 ```
 
-Check that the bundled plugins load, and that a plugin signed by someone else is refused:
+Check that bundled plugins load. With a signing identity, the script verifies refusal of both ad-hoc-signed and unsigned copies. Without an identity it reports `SKIPPED` for signature refusal and exits with status 77.
 
 ```bash
 scripts/test-plugin-loading.sh
