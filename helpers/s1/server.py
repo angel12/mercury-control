@@ -85,7 +85,7 @@ def load_model() -> None:
         )
         log(f"warmed up in {time.time() - started:.2f}s")
         state["model"] = model
-    except Exception as error:  # surfaced through /health
+    except Exception as error:  # reported in the startup reply
         state["error"] = f"{type(error).__name__}: {error}"
         log(traceback.format_exc())
 
