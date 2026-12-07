@@ -44,6 +44,8 @@ for plugin in "${PLUGINS[@]}"; do
   mkdir -p "$contents/MacOS"
   cp "$BIN_DIR/lib$product.dylib" "$contents/MacOS/$name"
   cp "$manifest" "$contents/Info.plist"
+  mkdir -p "$APP/Contents/Resources/PluginManifests"
+  cp "$manifest" "$APP/Contents/Resources/PluginManifests/$name.plist"
 done
 
 # SwiftPM leaves absolute rpaths into this machine's build and toolchain folders; a library
