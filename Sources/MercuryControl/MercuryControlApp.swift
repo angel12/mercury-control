@@ -6,13 +6,22 @@ import SwiftUI
 struct MercuryControlApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
+    private static let menuBarIcon: Image = {
+        guard let icon = Bundle.main.image(forResource: "MercuryMenuBar.svg") else {
+            return Image(systemName: "waveform")
+        }
+        icon.isTemplate = true
+        return Image(nsImage: icon)
+    }()
+
     var body: some Scene {
         MenuBarExtra {
             MenuContent(model: appDelegate.model, gazeDot: appDelegate.gazeDot,
                         showOnboarding: appDelegate.showOnboarding, calibrate: appDelegate.calibrate,
                         showSettings: appDelegate.showSettings)
         } label: {
-            Image(systemName: appDelegate.model.status.symbolName)
+            Self.menuBarIcon
+                .accessibilityLabel("Mercury Control, \(appDelegate.model.status.title)")
         }
     }
 }
@@ -138,7 +147,7 @@ private struct MenuContent: View {
     let showSettings: (SettingsWindowController.Tab) -> Void
 
     var body: some View {
-        Text(model.status.title)
+        Label(model.status.title, systemImage: model.status.symbolName)
         switch model.engineState {
         case .loading: Text("Loading speech models…")
         case .ready: EmptyView()
