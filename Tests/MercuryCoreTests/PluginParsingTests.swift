@@ -68,6 +68,23 @@ final class FakePlugin: MercuryPlugin, @unchecked Sendable {
         #expect(conflict?.1 == ["first", "second"])
     }
 
+    @Test func typedTextBypassesPlugins() {
+        let plugin = FakePlugin("greedy", triggers: ["enter"]) { _ in PluginCommand(action: "claim") }
+        #expect(CommandParser.parse("type hello and press enter", plugins: [plugin]) == .type("hello", pressEnter: true))
+        #expect(plugin.parseCalls == 0)
+    }
+
+    @Test func exactQuitNames() {
+        for (phrase, app, expected) in [("Quit zoom.us", "zoom.us", true), ("Quit The Unarchiver", "The Unarchiver", true),
+                                        ("Quit Chrome", "Google Chrome", false), ("Close Chat", "ChatGPT", false)] {
+            guard case .quitApp(let target) = CommandParser.parse(phrase, plugins: []) else {
+                Issue.record("Expected quit command for \(phrase)")
+                continue
+            }
+            #expect(CommandParser.matchesQuitTarget(target, appName: app) == expected)
+        }
+    }
+
     @Test func coreExactPhrasesWin() {
         let greedy = FakePlugin("greedy", triggers: ["stop"]) { _ in PluginCommand(action: "frob") }
         #expect(CommandParser.parse("Stop.", plugins: [greedy]) == .cancel)

@@ -98,12 +98,12 @@ public enum CommandParser {
         let wholePhrases = ["presenter": "press enter", "press center": "press enter", "press inter": "press enter",
                             "scrolled down": "scroll down", "scrolled up": "scroll up"]
         if let fixed = wholePhrases[phrase] { return fixed }
-        let coreVerbs = ["move", "scroll", "switch", "close", "quit", "click", "press", "focus"]
+        let coreVerbs = ["move", "scroll", "switch", "close", "quit", "click", "press", "focus", "tell"]
         let verbs = coreVerbs + extraVerbs.filter { !coreVerbs.contains($0) }
         let directionSlips = ["laughed": "left", "lift": "left", "loft": "left", "write": "right", "rite": "right", "doubt": "down"]
-        guard let first = words.first, !verbs.contains(first),
-              let verb = verbs.first(where: { FuzzyMatcher.soundex($0) == FuzzyMatcher.soundex(first) })
-        else { return nil }
+        guard let first = words.first, !verbs.contains(first) else { return nil }
+        let matches = Set(verbs.filter { FuzzyMatcher.soundex($0) == FuzzyMatcher.soundex(first) })
+        guard matches.count == 1, let verb = matches.first, !["close", "quit"].contains(verb) else { return nil }
         let rest = words.dropFirst().map { directionSlips[$0] ?? $0 }
         return ([verb] + rest).joined(separator: " ")
     }
@@ -116,7 +116,6 @@ public enum CommandParser {
 
         if let command = exactPhrases[phrase] { return command }
         if let (body, stop) = dictationRequest(transcript) { return .dictate(body, thenStop: stop) }
-        if let command = parsePlugins(transcript, words: words, plugins: plugins, onConflict: onConflict) { return command }
         if let command = parseOtherWindow(normalizedWords(transcript)) { return command }
         if let command = parseQuit(words) { return command }
         if let command = parseDeictic(normalizedWords(transcript)) { return command }
@@ -126,6 +125,7 @@ public enum CommandParser {
         if let command = parseURL(transcript, words: words) { return command }
         if let command = parseTab(words) { return command }
         if let command = parseScroll(words) { return command }
+        if let command = parsePlugins(transcript, words: words, plugins: plugins, onConflict: onConflict) { return command }
         if let command = parseSwitch(words) { return command }
         return .other(transcript)
     }
@@ -190,7 +190,7 @@ public enum CommandParser {
 
     // MARK: - Plugins
 
-    /// After core exact phrases and dictation, before the catch-alls: every plugin whose trigger
+    /// After fixed, dictation, window, quit, gaze, agent, typing, key, URL, tab and scroll commands: every plugin whose trigger
     /// words appear is asked; the first claim in priority order wins.
     private static func parsePlugins(_ transcript: String, words: [String], plugins: [any MercuryPlugin],
                                      onConflict: (_ phrase: String, _ pluginIDs: [String]) -> Void) -> Command? {
@@ -270,12 +270,17 @@ public enum CommandParser {
 
     // MARK: - Quitting apps
 
+    public static func matchesQuitTarget(_ target: String, appName: String) -> Bool {
+        let spoken = normalizedWords(target).filter { !articles.contains($0) }.joined()
+        return !spoken.isEmpty && spoken == normalizedWords(appName).filter { !articles.contains($0) }.joined()
+    }
+
     private static func parseQuit(_ words: [String]) -> Command? {
         guard let verb = words.first, ["quit", "close", "exit"].contains(verb), words.count >= 2 else { return nil }
         var target = Array(words.dropFirst())
         while let last = target.last, ["app", "application"].contains(last), target.count > 1 { target.removeLast() }
         // "close tab" / "close window" / "close this tab" are their own commands.
-        if ["tab", "window", "this", "that", "it"].contains(target.last) { return nil }
+        if ["tab", "window", "this", "that", "it", "app", "application"].contains(target.last) { return nil }
         return .quitApp(target.joined(separator: " "))
     }
 
@@ -285,14 +290,18 @@ public enum CommandParser {
     private static func parseOtherWindow(_ raw: [String]) -> Command? {
         var words = Array(raw.drop { leadingFillers.contains($0) })
         while let last = words.last, trailingFillers.contains(last) { words.removeLast() }
+        var explicitSwitch = false
         for lead in [["switch", "to"], ["go", "to"], ["focus"], ["show"], ["switch"], ["jump", "to"]] where words.starts(with: lead) {
+            explicitSwitch = true
             words.removeFirst(lead.count)
             break
         }
         if words.first == "the" { words.removeFirst() }
         guard let first = words.first, ["other", "another", "next"].contains(first) else { return nil }
         var rest = Array(words.dropFirst())
-        if rest.last == "window" || rest.last == "windows" { rest.removeLast() }
+        let namesWindow = rest.last == "window" || rest.last == "windows"
+        guard explicitSwitch || namesWindow else { return nil }
+        if namesWindow { rest.removeLast() }
         if rest.isEmpty {
             // "other window" / "next window"; bare "next" / "another" mean something else.
             return words.count >= 2 ? .otherWindow(app: nil) : nil
