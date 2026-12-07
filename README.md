@@ -67,7 +67,7 @@ S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choic
 |---|---|
 | `⌃⌥M` | Mute / unmute |
 | Hold Right Option | Talk (in hold-to-talk mode) |
-| `⌘,` | Settings (General, Eyes, Plugins, Recent Actions) |
+| `⌘,` | Settings (General, Eyes, Recent Actions, Plugins) |
 | Menu bar icon | Listening mode, microphone, eye tracking, S1 mode, permissions |
 
 ### Example commands

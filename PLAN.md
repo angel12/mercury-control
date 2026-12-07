@@ -95,8 +95,8 @@ Overlay (screen border, gaze dot, mascot) ◄── status
    "yes"/"no" with nothing pending does nothing. "Stop" / "cancel" / "never mind" decline a
    pending click, drop an unsent draft, end typing, or press a visible Stop/Cancel button —
    never a fuzzy match. Optional wake word (always-on only): "Mercury, …", or "Mercury" then the
-   command within 6 s; everything else is ignored. Settings window (General / Eyes / Plugins / Recent
-   Actions, ⌘,), open at login. Recent actions are kept in memory only (last 200).
+   command within 6 s; everything else is ignored. Settings window (General / Eyes / Recent Actions /
+   Plugins, ⌘,), open at login. Recent actions are kept in memory only (last 200).
 
 ## Deferred: Cua Driver for input delivery
 
