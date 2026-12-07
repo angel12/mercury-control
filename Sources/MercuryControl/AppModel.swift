@@ -353,7 +353,7 @@ final class AppModel {
         if let pending = pendingSend {
             pendingSend = nil
             let spoken = CommandParser.normalizedWords(text).joined(separator: " ")
-            if Date() < pending.until, Self.draftReplies.contains(spoken) {
+            if Date() < pending.until, WakeWord.draftSendReplies.contains(spoken) {
                 _ = try? await executor.execute(.pressKey(.enter))
                 log.info("Sent draft to \(pending.to)")
                 show(Feedback(heard: text, result: "Sent to \(pending.to)", succeeded: true))
@@ -951,14 +951,9 @@ final class AppModel {
 
     /// With the wake word required (always-on only), returns the command after "Mercury", or
     /// nil if the utterance wasn't addressed to Mercury (or was just "Mercury").
-    private static let draftReplies: Set<String> = ["send it", "send", "send that", "yes send it", "send the message"]
-
     private func applyWakeWord(_ text: String) -> String? {
         guard requireWakeWord, listeningMode == .alwaysOn, !dictating else { return text }
-        if pendingSend != nil, pendingConfirmation == nil {
-            let phrase = CommandParser.normalizedWords(text).joined(separator: " ")
-            if Self.draftReplies.contains(phrase) || ["cancel", "stop", "never mind"].contains(phrase) { return text }
-        }
+        if pendingConfirmation == nil, WakeWord.permitsDraftReply(text, until: pendingSend?.until, now: Date()) { return text }
         switch WakeWord.match(text) {
         case .command(let rest):
             wakeArmedUntil = nil
@@ -994,8 +989,7 @@ final class AppModel {
         if let word = words.first, ["stop", "cancel"].contains(word), AXIsProcessTrusted(),
            let snapshot = await ElementCollector.snapshot(),
            let button = snapshot.elements.first(where: { element in
-               element.label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == word
-                   && ["AXButton", "AXMenuItem", "AXLink"].contains(element.role)
+               RiskPolicy.matchesCancelControl(word: word, label: element.label, role: element.role)
            }) {
             log.info("“\(word)”: pressing the on-screen “\(button.label)”")
             await press(button, handle: snapshot.handles[button.id], heard: text)

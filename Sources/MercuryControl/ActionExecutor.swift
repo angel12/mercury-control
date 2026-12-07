@@ -244,9 +244,9 @@ struct ActionExecutor {
         guard AXIsProcessTrusted() else { throw Failure.needsAccessibility }
         let pressable: Set<String> = ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXTab", "AXRadioButton", "AXCheckBox", "AXPopUpButton"]
         if confirmed {
-            guard let handle, let frame = await Task.detached(operation: { ElementCollector.frame(of: handle.element) }).value,
-                  hypot(frame.minX - element.frame.minX, frame.minY - element.frame.minY) <= 10,
-                  hypot(frame.maxX - element.frame.maxX, frame.maxY - element.frame.maxY) <= 10 else { throw Failure.targetChanged }
+            guard let handle, let original = handle.snapshotFrame, let frame = await Task.detached(operation: { ElementCollector.frame(of: handle.element) }).value,
+                  hypot(frame.minX - original.minX, frame.minY - original.minY) <= 10,
+                  hypot(frame.maxX - original.maxX, frame.maxY - original.maxY) <= 10 else { throw Failure.targetChanged }
         }
         if let handle, pressable.contains(element.role) {
             switch await Self.performPress(handle) {

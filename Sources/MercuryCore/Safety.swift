@@ -23,9 +23,15 @@ public enum RiskPolicy {
         ["don't", "save"], ["shut", "down"], ["clear", "history"], ["empty", "trash"], ["reset", "all"], ["factory", "reset"], ["end", "call"],
     ]
 
+    public static func matchesCancelControl(word: String, label: String, role: String) -> Bool {
+        ["stop", "cancel"].contains(word) && ["AXButton", "AXMenuItem", "AXLink"].contains(role)
+            && label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == word
+    }
+
     /// The risky word or phrase in the control's label, or nil if it's safe to just click.
     public static func risk(label: String, role: String) -> String? {
         let words = CommandParser.normalizedWords(label)
+        if ["AXRow", "AXCell", "AXOutline", "AXOutlineItem"].contains(role), words == ["trash"] || words == ["archive"] { return nil }
         guard !words.isEmpty, (words.count <= maxWords || (actionRoles.contains(role) && role != "AXLink")) else { return nil }
         if let word = words.first(where: riskyWords.contains) { return word }
         for phrase in riskyPhrases {
@@ -67,6 +73,14 @@ extension CommandParser {
 /// Optional wake word for always-on listening: only utterances that start with "Mercury"
 /// (or "hey/ok Mercury") are treated as commands, so the TV and other people are ignored.
 public enum WakeWord {
+    public static let draftSendReplies: Set<String> = ["send it", "send", "send that", "yes send it", "send the message"]
+
+    public static func permitsDraftReply(_ text: String, until: Date?, now: Date) -> Bool {
+        guard let until, now < until else { return false }
+        let phrase = CommandParser.normalizedWords(text).joined(separator: " ")
+        return draftSendReplies.contains(phrase) || ["cancel", "stop", "never mind"].contains(phrase)
+    }
+
     public enum Result: Equatable, Sendable {
         /// Not addressed to Mercury.
         case absent
