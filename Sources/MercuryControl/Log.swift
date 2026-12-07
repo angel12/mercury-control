@@ -17,7 +17,7 @@ struct Log: Sendable {
     }
 
     private static let printDiagnostics = !Set(CommandLine.arguments).isDisjoint(with: [
-        "--list-windows", "--resolve", "--locate", "--transcribe", "--gaze-probe", "--refit-gaze",
+        "--say", "--list-windows", "--resolve", "--locate", "--transcribe", "--gaze-probe", "--refit-gaze",
     ])
 
     static func prepareForLaunch() {

@@ -164,7 +164,7 @@ The app binary accepts a few developer flags, for example `build/MercuryControl.
 
 ## Privacy
 
-Speech recognition, screen reading, gaze tracking and the optional S1 model all run locally. S1 runs as a server bound to `127.0.0.1`. The Recent Actions list keeps the last 200 entries in memory. Optional file diagnostics include timings, character counts, screen labels, window titles, and plugin messages. Launching without file logging removes the previous diagnostic file. The only network access is downloading models.
+Speech recognition, screen reading, gaze tracking and the optional S1 model all run locally. S1 runs as a server bound to `127.0.0.1`. The Recent Actions list keeps the last 200 entries in memory. Optional file diagnostics include timings, character counts, screen labels, window titles, and plugin messages. Launching without file logging removes the previous diagnostic file. When S1 runs, its helper writes a separate diagnostic log at `~/Library/Logs/MercuryControl-s1.log` even without `--log-to-file`. The only network access is downloading models.
 
 ## Acknowledgements
 

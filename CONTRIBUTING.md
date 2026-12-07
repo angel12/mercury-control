@@ -72,8 +72,13 @@ Build a debug app bundle and relaunch it:
 scripts/build-app.sh debug --run
 ```
 
-Launch the built app with `open build/MercuryControl.app --args --log-to-file` to write diagnostics to `~/Library/Logs/MercuryControl.log`, and plugins log under `[plugin.<id>]`. To try
-phrases without a microphone, quit Mercury and run the app binary with `--say "first phrase|second phrase"`.
+Quit the running copy of Mercury, then run the built binary to try phrases and capture plugin diagnostics:
+
+```sh
+build/MercuryControl.app/Contents/MacOS/MercuryControl --log-to-file --say "first phrase|second phrase"
+```
+
+Look for `[plugin.<id>]` in the terminal or in `~/Library/Logs/MercuryControl.log`.
 
 If an incremental build fails at link time with undefined `MercuryPluginKit` symbols, clear the
 build folder and build again:
