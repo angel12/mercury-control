@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import MercuryCore
 
@@ -20,11 +21,16 @@ import Testing
         }
     }
 
-    @Test func contentIsNotAControl() {
+    @Test func shortRiskyLabelsAcrossRoles() {
+        #expect(RiskPolicy.risk(label: "Delete", role: "AXImage") == "delete")
+        #expect(RiskPolicy.risk(label: "Don’t Save", role: "AXButton") == "don't save")
+        for label in ["Delete all local files and preferences", "Delete all local files and preferences permanently"] {
+            #expect(RiskPolicy.risk(label: label, role: "AXButton") == "delete")
+        }
         // A headline or post that happens to mention a risky word.
         #expect(RiskPolicy.risk(label: "How to delete your old accounts and buy back your time", role: "AXLink") == nil)
-        #expect(RiskPolicy.risk(label: "Delete", role: "AXStaticText") == nil)
-        #expect(RiskPolicy.risk(label: "Send", role: "AXHeading") == nil)
+        #expect(RiskPolicy.risk(label: "Delete", role: "AXStaticText") == "delete")
+        #expect(RiskPolicy.risk(label: "Send", role: "AXHeading") == "send")
     }
 }
 
@@ -93,4 +99,31 @@ import Testing
     #expect(ConfirmationGate.decide("background noise", deadline: end, now: start, isUnrecognized: true) == .wait)
     #expect(ConfirmationGate.decide("scroll down", deadline: end, now: start, isUnrecognized: false) == .dismiss)
     #expect(ConfirmationGate.decide("yes", deadline: nil, now: start, isUnrecognized: true) == .ignoreReply)
+}
+
+@Test func sidebarFoldersAndDestructivePhrases() {
+    for role in ["AXRow", "AXCell", "AXOutlineItem"] {
+        #expect(RiskPolicy.risk(label: "Trash", role: role) == nil)
+        #expect(RiskPolicy.risk(label: "Archive", role: role) == nil)
+        #expect(RiskPolicy.risk(label: "Delete", role: role) == "delete")
+    }
+    for phrase in ["shut down", "clear history"] {
+        #expect(RiskPolicy.risk(label: phrase, role: "AXButton") == phrase)
+    }
+}
+
+@Test func cancelRequiresExactControlLabel() {
+    #expect(RiskPolicy.matchesCancelControl(word: "cancel", label: " Cancel ", role: "AXButton"))
+    #expect(RiskPolicy.matchesCancelControl(word: "stop", label: "Stop", role: "AXMenuItem"))
+    #expect(!RiskPolicy.matchesCancelControl(word: "cancel", label: "Cancel subscription", role: "AXButton"))
+    #expect(!RiskPolicy.matchesCancelControl(word: "stop", label: "Stop", role: "AXStaticText"))
+}
+
+@Test func wakeWordExceptionOnlyAppliesToTimelyDraftReplies() {
+    let expiry = Date()
+    for offset in [-1.0, 0, 1] {
+        let now = expiry.addingTimeInterval(offset)
+        #expect(!WakeWord.permitsDraftReply("quit Safari", until: expiry, now: now))
+        #expect(WakeWord.permitsDraftReply("Send it!", until: expiry, now: now) == (offset < 0))
+    }
 }

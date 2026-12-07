@@ -11,6 +11,8 @@ struct ActionExecutor {
         case noSuchApp(String)
         case noTabs
         case noSuchTab(String)
+        case targetChanged
+        case pressFailed(AXError)
         case notHandled
 
         var errorDescription: String? {
@@ -19,6 +21,8 @@ struct ActionExecutor {
             case .noSuchApp(let name): "No app called “\(name)”"
         case .noTabs: "No tabs in this window"
         case .noSuchTab(let name): "No tab called “\(name)”"
+            case .targetChanged: "The control moved or disappeared"
+            case .pressFailed(let error): "Accessibility press failed (\(error.rawValue))"
             case .notHandled: "Not a command I know yet"
             }
         }
@@ -236,20 +240,29 @@ struct ActionExecutor {
 
     /// Activates an on-screen element: `AXPress` for buttons and links (no pointer movement),
     /// otherwise — or if the press is refused — a real click at its centre.
-    func press(_ element: ScreenElement, handle: AXHandle?) async throws -> String {
+    func press(_ element: ScreenElement, handle: AXHandle?, confirmed: Bool = false) async throws -> String {
         guard AXIsProcessTrusted() else { throw Failure.needsAccessibility }
         let pressable: Set<String> = ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXTab", "AXRadioButton", "AXCheckBox", "AXPopUpButton"]
-        if let handle, pressable.contains(element.role), await Self.performPress(handle) {
-            return "Pressed “\(element.label)”"
+        if confirmed {
+            guard let handle, let original = handle.snapshotFrame, let frame = await Task.detached(operation: { ElementCollector.frame(of: handle.element) }).value,
+                  hypot(frame.minX - original.minX, frame.minY - original.minY) <= 10,
+                  hypot(frame.maxX - original.maxX, frame.maxY - original.maxY) <= 10 else { throw Failure.targetChanged }
+        }
+        if let handle, pressable.contains(element.role) {
+            switch await Self.performPress(handle) {
+            case .success: return "Pressed “\(element.label)”"
+            case .actionUnsupported, .attributeUnsupported: break
+            case let error: throw Failure.pressFailed(error)
+            }
         }
         await Self.click(at: CGPoint(x: element.frame.midX, y: element.frame.midY))
         return "Clicked “\(element.label)”"
     }
 
-    nonisolated private static func performPress(_ handle: AXHandle) async -> Bool {
+    nonisolated private static func performPress(_ handle: AXHandle) async -> AXError {
         await withCheckedContinuation { done in
             DispatchQueue.global(qos: .userInteractive).async {
-                done.resume(returning: AXUIElementPerformAction(handle.element, kAXPressAction as CFString) == .success)
+                done.resume(returning: AXUIElementPerformAction(handle.element, kAXPressAction as CFString))
             }
         }
     }

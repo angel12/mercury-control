@@ -30,4 +30,5 @@ enum Accessibility {
 /// lets them cross concurrency domains.
 struct AXHandle: @unchecked Sendable {
     let element: AXUIElement
+    var snapshotFrame: CGRect? = nil
 }

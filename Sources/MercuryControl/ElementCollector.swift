@@ -151,7 +151,7 @@ enum ElementCollector {
                seen.insert("\(role)|\(label)|\(frame)").inserted {
                 let id = elements.count + 1
                 elements.append(ScreenElement(id: id, role: role, label: label, frame: frame.intersection(visible)))
-                handles[id] = AXHandle(element: element)
+                handles[id] = AXHandle(element: element, snapshotFrame: attrs.frame)
             }
 
             // Text bubbles up to the nearest labelled ancestor; actionable nodes consume it.
@@ -198,7 +198,7 @@ enum ElementCollector {
         return attrs
     }
 
-    private static func frame(of element: AXUIElement) -> CGRect? {
+    static func frame(of element: AXUIElement) -> CGRect? {
         attributes(element).frame
     }
 

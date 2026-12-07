@@ -343,8 +343,9 @@ final class AppModel {
             send(.actionFinished) // noise, a cough, etc.
             return
         }
-        if pendingConfirmation != nil, await answerConfirmation(heard) { return }
+        if let pendingSend, Date() >= pendingSend.until { self.pendingSend = nil }
         guard let text = applyWakeWord(heard) else { return }
+        if pendingConfirmation != nil, await answerConfirmation(text) { return }
         let command = CommandParser.parse(text, plugins: dictating ? [] : PluginRegistry.shared.active) { [log] phrase, ids in
             log.info("Plugin conflict on “\(phrase)”: \(ids[0]) (used), \(ids.dropFirst().joined(separator: ", "))")
         }
@@ -352,7 +353,7 @@ final class AppModel {
         if let pending = pendingSend {
             pendingSend = nil
             let spoken = CommandParser.normalizedWords(text).joined(separator: " ")
-            if Date() < pending.until, ["send it", "send", "send that", "yes send it", "send the message"].contains(spoken) {
+            if Date() < pending.until, WakeWord.draftSendReplies.contains(spoken) {
                 _ = try? await executor.execute(.pressKey(.enter))
                 log.info("Sent draft to \(pending.to)")
                 show(Feedback(heard: text, result: "Sent to \(pending.to)", succeeded: true))
@@ -861,20 +862,20 @@ final class AppModel {
     private func act(on target: ScreenElement, handle: AXHandle?, heard text: String) async {
         if confirmRiskyClicks, let risk = RiskPolicy.risk(label: target.label, role: target.role) {
             askToConfirm(target, risk: risk, heard: text) { [weak self] in
-                await self?.press(target, handle: handle, heard: text)
+                await self?.press(target, handle: handle, heard: text, confirmed: true)
             }
             return
         }
         await press(target, handle: handle, heard: text)
     }
 
-    private func press(_ target: ScreenElement, handle: AXHandle?, heard text: String) async {
+    private func press(_ target: ScreenElement, handle: AXHandle?, heard text: String, confirmed: Bool = false) async {
         send(.actionStarted)
         flashHighlight(target.frame)
         try? await Task.sleep(for: .milliseconds(150)) // let the outline register before the page changes
         let actionStarted = Date()
         do {
-            let result = try await executor.press(target, handle: handle)
+            let result = try await executor.press(target, handle: handle, confirmed: confirmed)
             log.info("Action took \(Int(Date().timeIntervalSince(actionStarted) * 1000)) ms: \(result)")
             recordLatency()
             show(Feedback(heard: text, result: result, succeeded: true))
@@ -896,7 +897,8 @@ final class AppModel {
         highlight = target.frame
         let label = target.label.count > 40 ? String(target.label.prefix(40)) + "…" : target.label
         pendingConfirmation = PendingConfirmation(label: label, heard: text, run: run)
-        confirmationPrompt = "Click “\(label)”? Say “yes” or “no”."
+        let prefix = requireWakeWord && listeningMode == .alwaysOn ? "Mercury, " : ""
+        confirmationPrompt = "Click “\(label)”? Say “\(prefix)yes” or “\(prefix)no”."
         confirmationTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(8))
             guard !Task.isCancelled, let self, let pending = self.pendingConfirmation else { return }
@@ -950,7 +952,8 @@ final class AppModel {
     /// With the wake word required (always-on only), returns the command after "Mercury", or
     /// nil if the utterance wasn't addressed to Mercury (or was just "Mercury").
     private func applyWakeWord(_ text: String) -> String? {
-        guard requireWakeWord, listeningMode == .alwaysOn, !dictating, pendingSend == nil else { return text }
+        guard requireWakeWord, listeningMode == .alwaysOn, !dictating else { return text }
+        if pendingConfirmation == nil, WakeWord.permitsDraftReply(text, until: pendingSend?.until, now: Date()) { return text }
         switch WakeWord.match(text) {
         case .command(let rest):
             wakeArmedUntil = nil
@@ -986,9 +989,7 @@ final class AppModel {
         if let word = words.first, ["stop", "cancel"].contains(word), AXIsProcessTrusted(),
            let snapshot = await ElementCollector.snapshot(),
            let button = snapshot.elements.first(where: { element in
-               CommandParser.normalizedWords(element.label).first == word
-                   && CommandParser.normalizedWords(element.label).count <= 3
-                   && ["AXButton", "AXMenuItem", "AXLink"].contains(element.role)
+               RiskPolicy.matchesCancelControl(word: word, label: element.label, role: element.role)
            }) {
             log.info("“\(word)”: pressing the on-screen “\(button.label)”")
             await press(button, handle: snapshot.handles[button.id], heard: text)
