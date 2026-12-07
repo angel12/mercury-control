@@ -27,6 +27,7 @@ public struct GazeModel: Codable, Equatable, Sendable {
     public static func fit(
         features allFeatures: [[Double]], targets: [CGPoint], screen: CGRect, inputs: [Int]? = nil, quadratic: Bool = true
     ) -> GazeModel? {
+        if let inputs, !allFeatures.allSatisfy({ row in inputs.allSatisfy(row.indices.contains) }) { return nil }
         let features = inputs.map { cols in allFeatures.map { f in cols.map { f[$0] } } } ?? allFeatures
         guard let first = features.first, features.count == targets.count, features.count > first.count * 2 else { return nil }
         let groups = Dictionary(grouping: features.indices, by: { "\(targets[$0].x),\(targets[$0].y)" }).values.map(Array.init)
@@ -47,7 +48,8 @@ public struct GazeModel: Codable, Equatable, Sendable {
                 let train = features.indices.filter { !heldSet.contains($0) }
                 guard let model = fit(features: train.map { features[$0] }, targets: train.map { targets[$0] }, screen: screen, lambda: lambda, quadratic: quadratic)
                 else { continue }
-                let predictions = held.map { model.predict(features[$0]) }
+                let predictions = held.compactMap { model.predict(features[$0]) }
+                guard predictions.count == held.count else { continue }
                 let mx = predictions.map(\.x).sorted()[predictions.count / 2], my = predictions.map(\.y).sorted()[predictions.count / 2]
                 errors.append(hypot(mx - targets[held[0]].x, my - targets[held[0]].y))
             }
@@ -63,7 +65,8 @@ public struct GazeModel: Codable, Equatable, Sendable {
     }
 
     public static func fit(features: [[Double]], targets: [CGPoint], screen: CGRect, lambda: Double, quadratic: Bool = true) -> GazeModel? {
-        guard let width = features.first?.count, features.count == targets.count, features.count > width * 2 else { return nil }
+        guard let width = features.first?.count, features.count == targets.count, features.count > width * 2, width > 0,
+              features.allSatisfy({ $0.count == width && $0.allSatisfy(\.isFinite) }) else { return nil }
         var mean = [Double](repeating: 0, count: width)
         var scale = [Double](repeating: 0, count: width)
         for f in features { for i in 0..<width { mean[i] += f[i] } }
@@ -80,11 +83,16 @@ public struct GazeModel: Codable, Equatable, Sendable {
         return model
     }
 
-    public func predict(_ allFeatures: [Double]) -> CGPoint {
+    public func predict(_ allFeatures: [Double]) -> CGPoint? {
+        if let inputs, !inputs.allSatisfy(allFeatures.indices.contains) { return nil }
         let features = inputs.map { cols in cols.map { allFeatures[$0] } } ?? allFeatures
+        guard features.count == mean.count, scale.count == mean.count, features.allSatisfy(\.isFinite),
+              mean.allSatisfy(\.isFinite), scale.allSatisfy({ $0.isFinite && $0 > 0 }) else { return nil }
         let row = Self.expand(Self.normalize(features, mean: mean, scale: scale), quadratic: quadratic)
+        guard row.count == weightsX.count, row.count == weightsY.count else { return nil }
         let x = zip(row, weightsX).reduce(0) { $0 + $1.0 * $1.1 }
         let y = zip(row, weightsY).reduce(0) { $0 + $1.0 * $1.1 }
+        guard x.isFinite, y.isFinite else { return nil }
         return CGPoint(x: x, y: y)
     }
 
@@ -98,6 +106,22 @@ public struct GazeModel: Codable, Equatable, Sendable {
     /// risk on ~9 calibration targets).
     static func expand(_ f: [Double], quadratic: Bool) -> [Double] {
         quadratic ? [1] + f + f.map { $0 * $0 } : [1] + f
+    }
+}
+
+extension GazeModel {
+    public init(from decoder: Decoder) throws {
+        let fields = try decoder.container(keyedBy: CodingKeys.self)
+        mean = try fields.decode([Double].self, forKey: .mean)
+        scale = try fields.decode([Double].self, forKey: .scale)
+        weightsX = try fields.decode([Double].self, forKey: .weightsX)
+        weightsY = try fields.decode([Double].self, forKey: .weightsY)
+        screen = try fields.decode(CGRect.self, forKey: .screen)
+        validationError = try fields.decodeIfPresent(Double.self, forKey: .validationError)
+        crossValidationError = try fields.decodeIfPresent(Double.self, forKey: .crossValidationError)
+        lambda = try fields.decodeIfPresent(Double.self, forKey: .lambda)
+        inputs = try fields.decodeIfPresent([Int].self, forKey: .inputs)
+        quadratic = try fields.decodeIfPresent(Bool.self, forKey: .quadratic) ?? true
     }
 }
 
@@ -151,7 +175,7 @@ public struct FixationFilter: Sendable {
     }
 
     public mutating func filter(_ point: CGPoint) -> CGPoint {
-        recent = Array((recent + [point]).suffix(window))
+        recent = Array((recent + [point]).suffix(max(1, window)))
         let averaged = Self.mean(recent)
         guard let current = center else {
             fixation = [averaged]
@@ -159,7 +183,7 @@ public struct FixationFilter: Sendable {
             return averaged
         }
         if hypot(averaged.x - current.x, averaged.y - current.y) <= radius {
-            fixation = Array((fixation + [averaged]).suffix(memory))
+            fixation = Array((fixation + [averaged]).suffix(max(1, memory)))
             outside = []
         } else {
             outside.append(averaged)

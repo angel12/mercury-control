@@ -34,7 +34,7 @@ import Testing
         let model = try #require(GazeModel.fit(features: samples, targets: targets, screen: screen))
         // Generalises to points between the calibration targets.
         for check in CalibrationLayout.validationPoints(in: screen) {
-            let predicted = model.predict(features(for: check))
+            let predicted = try #require(model.predict(features(for: check)))
             #expect(hypot(predicted.x - check.x, predicted.y - check.y) < 40, "at \(check) got \(predicted)")
         }
     }
@@ -55,7 +55,7 @@ import Testing
         for check in CalibrationLayout.validationPoints(in: screen) {
             var f = features(for: check, noise: 0.05)
             f.append(0.36) // 120σ away
-            let p = model.predict(f)
+            let p = try #require(model.predict(f))
             #expect(p.x > -screen.width && p.x < 2 * screen.width && p.y > -screen.height && p.y < 2 * screen.height, "\(p)")
         }
         #expect(model.lambda != nil)
@@ -74,7 +74,9 @@ import Testing
         let model = try #require(GazeModel.fit(features: samples, targets: targets, screen: screen, inputs: [0, 1, 2, 3], quadratic: false))
         let check = CalibrationLayout.validationPoints(in: screen)[0]
         let a = model.predict(features(for: check) + [0]), b = model.predict(features(for: check) + [5])
-        #expect(a == b)
+        #expect(a != nil && a == b)
+        #expect(model.predict([]) == nil)
+        #expect(model.predict([.nan, 0, 0, 0]) == nil)
         #expect(model.inputs == [0, 1, 2, 3])
         #expect(!model.quadratic)
     }
