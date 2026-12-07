@@ -6,6 +6,11 @@ import Testing
     /// A shell stands in for the aerospace binary: `sh -c <script>`.
     private let shell = ProcessAeroSpaceCLI(executable: URL(fileURLWithPath: "/bin/sh"))
 
+    @Test func rejectsDifferentSignedExecutable() async {
+        let cli = ProcessAeroSpaceCLI(executable: URL(fileURLWithPath: "/bin/echo"), validatesSignature: true)
+        #expect(await cli.run(["unexpected"]) == nil)
+    }
+
     @Test func deadlineStopsChild() async {
         var cli = shell
         cli.timeout = .milliseconds(200)
