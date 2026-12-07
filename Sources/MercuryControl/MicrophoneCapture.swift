@@ -10,7 +10,15 @@ final class MicrophoneCapture {
     let chunks: AsyncStream<[Float]>
     private let continuation: AsyncStream<[Float]>.Continuation
     private var engine = AVAudioEngine()
+    /// Includes recovery while a replacement device settles.
     private(set) var isRunning = false
+    private var tapInstalled = false
+    var recoveryFailed: (() -> Void)?
+
+    enum InputError: LocalizedError {
+        case unavailable
+        var errorDescription: String? { "No microphone with a usable input format is available" }
+    }
     private let log = Log("mic")
     private var configObserver: NSObjectProtocol?
     private var restartTask: Task<Void, Never>?
@@ -23,6 +31,11 @@ final class MicrophoneCapture {
 
     func start() throws {
         guard !isRunning else { return }
+        try startEngine()
+        isRunning = true
+    }
+
+    private func startEngine() throws {
         let input = engine.inputNode
         // Point the engine's input unit at the chosen device before reading its format.
         // Through AUAudioUnit, not the raw property: that one switches the device but leaves the
@@ -36,12 +49,18 @@ final class MicrophoneCapture {
         }
         // The hardware's own rate and channels, in case the node still reports a stale format.
         let hardware = input.inputFormat(forBus: 0)
-        let format = AVAudioFormat(standardFormatWithSampleRate: hardware.sampleRate, channels: hardware.channelCount)
-            ?? input.outputFormat(forBus: 0)
+        guard hardware.sampleRate.isFinite, hardware.sampleRate > 0, hardware.channelCount > 0,
+              let format = AVAudioFormat(standardFormatWithSampleRate: hardware.sampleRate, channels: hardware.channelCount)
+        else { throw InputError.unavailable }
         input.installTap(onBus: 0, bufferSize: 4096, format: format, block: Self.makeTap(continuation))
+        tapInstalled = true
         engine.prepare()
-        try engine.start()
-        isRunning = true
+        do {
+            try engine.start()
+        } catch {
+            stopEngine()
+            throw error
+        }
         observeConfigurationChanges()
         if CommandLine.arguments.contains("--debug-audio") {
             var current = AudioDeviceID(0)
@@ -60,15 +79,16 @@ final class MicrophoneCapture {
     }
 
     func stop() {
+        isRunning = false
         restartTask?.cancel()
         stopEngine()
     }
 
     private func stopEngine() {
-        guard isRunning else { return }
+        guard tapInstalled else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        isRunning = false
+        tapInstalled = false
     }
 
     /// The engine stops itself when the input device or its format changes (AirPods switching
@@ -83,7 +103,7 @@ final class MicrophoneCapture {
     }
 
     private func restartAfterConfigurationChange() {
-        guard isRunning else { return }
+        guard isRunning, tapInstalled else { return }
         // Choosing a device posts a configuration change too, without stopping anything; only
         // an engine that actually stopped (a device switch like AirPods' 48 → 24 kHz) needs it.
         guard !engine.isRunning else { return }
@@ -94,7 +114,7 @@ final class MicrophoneCapture {
             for attempt in 1...6 {
                 // Give the device time to settle; the new format isn't readable mid-switch.
                 try? await Task.sleep(for: .milliseconds(300 * attempt))
-                guard let self, !Task.isCancelled else { return }
+                guard let self, isRunning, !Task.isCancelled else { return }
                 // A stopped-by-reconfiguration engine can stay wedged; start from a fresh one.
                 engine = AVAudioEngine()
                 let format = engine.inputNode.outputFormat(forBus: 0)
@@ -103,7 +123,7 @@ final class MicrophoneCapture {
                     continue
                 }
                 do {
-                    try start()
+                    try startEngine()
                     log.info("Input restarted at \(Int(format.sampleRate)) Hz")
                     return
                 } catch {
@@ -111,6 +131,7 @@ final class MicrophoneCapture {
                 }
             }
             self?.log.error("Gave up restarting the microphone")
+            self?.recoveryFailed?()
         }
     }
 

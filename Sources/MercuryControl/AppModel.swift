@@ -90,7 +90,7 @@ final class AppModel {
             log.info("Microphone: \(microphoneUID.flatMap { uid in AudioDevices.inputs().first { $0.uid == uid }?.name } ?? "system default")")
             // Reopen on the new device if it's open now.
             if microphone.isRunning {
-                microphone.stop()
+                stopMicrophone()
                 updateMicrophone()
             }
         }
@@ -178,6 +178,10 @@ final class AppModel {
     }
 
     func start() {
+        microphone.recoveryFailed = { [weak self] in
+            self?.stopMicrophone()
+            self?.send(.failed("Microphone unavailable"))
+        }
         microphone.preferredDeviceUID = microphoneUID
         log.info("Microphones: \(AudioDevices.inputs().map { "\($0.name) [\($0.uid)]" }.joined(separator: ", ")); using \(microphoneUID ?? "system default")")
         holdKey.onEvent = { [weak self] event in self?.handleHold(event) }
@@ -193,6 +197,18 @@ final class AppModel {
         Task { [weak self] in
             for await event in speech.events { await self?.handle(event) }
         }
+        loadModels()
+    }
+
+    func retryLoadingModels() {
+        guard case .failed(let reason) = engineState else { return }
+        log.info("Retrying model load after: \(reason)")
+        engineState = .loading
+        loadModels()
+    }
+
+    private func loadModels() {
+        let speech = speech
         Task { [weak self] in
             do {
                 try await speech.load()
@@ -242,12 +258,16 @@ final class AppModel {
                 send(.failed("Needs Microphone permission"))
             }
         } else if !shouldRun && microphone.isRunning {
-            microphone.stop()
-            if let listeningActivity { ProcessInfo.processInfo.endActivity(listeningActivity) }
-            listeningActivity = nil
-            log.info("Microphone stopped")
-            Task { await speech.reset() }
+            stopMicrophone()
         }
+    }
+
+    private func stopMicrophone() {
+        microphone.stop()
+        if let listeningActivity { ProcessInfo.processInfo.endActivity(listeningActivity) }
+        listeningActivity = nil
+        log.info("Microphone stopped")
+        Task { await speech.reset() }
     }
 
     // MARK: - Speech → action
