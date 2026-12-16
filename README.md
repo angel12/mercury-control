@@ -80,6 +80,7 @@ S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choic
 | "Go to youtube.com" | Focuses the address bar, types the URL, presses Return |
 | "Type hello world and press enter" | Types the text |
 | "Start dictation … stop dictation" | Dictation mode ("new line", "scratch that", "send it") |
+| "Select T3 Code" / "move focus to T3 Code" | Focuses the matching running app window across AeroSpace workspaces when the match is unique |
 | "Switch to Safari" / "switch to the mercury-control window" | Brings that app or window forward |
 | "Quit Discord" | Quits the app |
 | "Talk to the frontend agent" | Opens that agent session and focuses its input |

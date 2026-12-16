@@ -228,3 +228,18 @@ private func session(_ label: String, role: String = "AXButton", navigation: Boo
     }
     #expect(clicks == 1)
 }
+
+@Test func selectAndFocusMatchTheRunningT3CodeWindow() throws {
+    let app = WindowDirectory.Window(app: "T3 Code (Beta)", pid: 201, bundleURL: nil, title: "Project",
+                                     frame: .zero, minimized: false, element: nil, providerID: "25632")
+    for phrase in ["Select T3 Code", "select T three code.", "Select tea three code", "Focus T 3 Code", "Focus on T3 Code",
+                   "Move focus to the T3 Code window", "switch to T3 Code", "Select the T3 Code window"] {
+        let query = try #require(CommandParser.windowAppQuery(CommandParser.parse(phrase, plugins: [])))
+        #expect(WindowDirectory.uniqueAppWindow(query, in: [app])?.providerID == "25632")
+        #expect(WindowDirectory.uniqueAppWindow(query, in: [app, app]) == nil)
+    }
+    for phrase in ["Select Profile", "Select Code", "Select T3 Code settings", "Click T3 Code", "Tell T3 Code to run tests"] {
+        let query = CommandParser.windowAppQuery(CommandParser.parse(phrase, plugins: []))
+        #expect(query.flatMap { WindowDirectory.uniqueAppWindow($0, in: [app]) } == nil)
+    }
+}

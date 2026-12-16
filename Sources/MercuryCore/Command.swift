@@ -292,7 +292,8 @@ public enum CommandParser {
         var words = Array(raw.drop { leadingFillers.contains($0) })
         while let last = words.last, trailingFillers.contains(last) { words.removeLast() }
         var explicitSwitch = false
-        for lead in [["switch", "to"], ["go", "to"], ["focus"], ["show"], ["switch"], ["jump", "to"]] where words.starts(with: lead) {
+        let selecting = words.first == "select" || words.first == "choose"
+        for lead in [["switch", "to"], ["go", "to"], ["focus"], ["show"], ["switch"], ["jump", "to"], ["select"], ["choose"]] where words.starts(with: lead) {
             explicitSwitch = true
             words.removeFirst(lead.count)
             break
@@ -301,7 +302,7 @@ public enum CommandParser {
         guard let first = words.first, ["other", "another", "next"].contains(first) else { return nil }
         var rest = Array(words.dropFirst())
         let namesWindow = rest.last == "window" || rest.last == "windows"
-        guard explicitSwitch || namesWindow else { return nil }
+        guard namesWindow || (explicitSwitch && !selecting) else { return nil }
         if namesWindow { rest.removeLast() }
         if rest.isEmpty {
             // "other window" / "next window"; bare "next" / "another" mean something else.
@@ -353,6 +354,18 @@ public enum CommandParser {
 
     // MARK: - Agents and windows
 
+    /// Only use a bare “select” as navigation if a running app matches exactly.
+    public static func windowAppQuery(_ command: Command) -> String? {
+        switch command {
+        case .focusWindow(let name), .switchToApp(let name): return name
+        case .other(let text):
+            let words = coreWords(text)
+            guard words.count > 1, ["select", "choose"].contains(words.first) else { return nil }
+            return words.dropFirst().joined(separator: " ")
+        default: return nil
+        }
+    }
+
     private static func parseAgent(_ transcript: String, words: [String]) -> Command? {
         guard let first = words.first else { return nil }
 
@@ -362,10 +375,27 @@ public enum CommandParser {
             let target = cleanTarget(Array(words.dropFirst(lead.count)))
             if !target.isEmpty { return .talkTo(target) }
         }
-        // "switch to the <name> window"
-        if words.last == "window", words.count >= 3 {
-            for lead in [["switch", "to"], ["go", "to"], ["show"], ["open"], ["focus"], ["bring", "up"]] where words.starts(with: lead) {
-                let target = Array(words.dropFirst(lead.count).dropLast())
+        for lead in [["move", "focus", "to"], ["focus", "on"], ["focus", "to"]] where words.starts(with: lead) {
+            var target = words.dropFirst(lead.count)
+            if target.last == "window" { target = target.dropLast() }
+            if !target.isEmpty { return .focusWindow(target.joined(separator: " ")) }
+        }
+        // Keep plain “select Profile” on the screen-control path.
+        if words.contains("window"), words.count >= 3 {
+            let leads = [["switch", "to"], ["go", "to"], ["bring", "up"],
+                         ["show"], ["open"], ["focus"], ["select"], ["choose"]]
+            for lead in leads where words.starts(with: lead) {
+                var target = words.dropFirst(lead.count)
+                if target.last == "window" {
+                    target = target.dropLast()
+                } else if target.first == "window", ["select", "choose", "focus", "switch"].contains(first) {
+                    target = target.dropFirst()
+                    if let start = target.first, ["named", "called", "titled"].contains(start) {
+                        target = target.dropFirst()
+                    }
+                } else {
+                    continue
+                }
                 if !target.isEmpty { return .focusWindow(target.joined(separator: " ")) }
             }
         }
