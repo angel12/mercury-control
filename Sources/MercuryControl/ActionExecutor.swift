@@ -255,7 +255,7 @@ struct ActionExecutor {
                   hypot(frame.maxX - original.maxX, frame.maxY - original.maxY) <= 10 else { throw Failure.targetChanged }
         }
         if let handle, pressable.contains(element.role) {
-            switch await Self.performPress(handle) {
+            switch try await Self.performPress(handle) {
             case .success: return "Pressed “\(element.label)”"
             case .actionUnsupported, .attributeUnsupported: break
             case let error: throw Failure.pressFailed(error)
@@ -266,12 +266,28 @@ struct ActionExecutor {
         return "Clicked “\(element.label)”"
     }
 
-    nonisolated private static func performPress(_ handle: AXHandle) async -> AXError {
-        await withCheckedContinuation { done in
-            DispatchQueue.global(qos: .userInteractive).async {
-                done.resume(returning: AXUIElementPerformAction(handle.element, kAXPressAction as CFString))
+    /// Validate on the same queue as AXPress, after any highlight or confirmation delay.
+    nonisolated static func checkedPress(_ handle: AXHandle, focused: AXUIElement?, owner: AXUIElement?,
+                                         press: () -> AXError) throws -> AXError {
+        guard let expected = handle.window, let focused, let owner,
+              CFEqual(expected, focused), CFEqual(expected, owner) else { throw Failure.targetChanged }
+        return press()
+    }
+
+    nonisolated private static func performPress(_ handle: AXHandle) async throws -> AXError {
+        try await Task.detached(priority: .userInitiated) {
+            let owner: AXUIElement? = Accessibility.attribute(handle.element, kAXWindowAttribute)
+            return try checkedPress(handle, focused: focusedWindow(), owner: owner) {
+                AXUIElementPerformAction(handle.element, kAXPressAction as CFString)
             }
-        }
+        }.value
+    }
+
+    /// A group can be a button in its own right. Missing action metadata is
+    /// insufficient evidence that a child is just part of the row's label.
+    nonisolated static func isPassiveChild(role: String, actions: [String]?) -> Bool {
+        guard ["AXStaticText", "AXGroup", "AXHeading"].contains(role), let actions else { return false }
+        return !actions.contains(kAXPressAction as String)
     }
 
     /// AX hit testing may return a label inside the target. Never walk past a
@@ -300,8 +316,10 @@ struct ActionExecutor {
                 var hit: AXUIElement?
                 guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
                       matchesHit(handle, point: point, frame: frame, focusedWindow: window, hit: hit, passiveParent: { child in
+                          var actions: CFArray?
                           guard let role: String = Accessibility.attribute(child, kAXRoleAttribute),
-                                ["AXStaticText", "AXGroup", "AXHeading"].contains(role) else { return nil }
+                                AXUIElementCopyActionNames(child, &actions) == .success,
+                                isPassiveChild(role: role, actions: actions as? [String]) else { return nil }
                           return Accessibility.attribute(child, kAXParentAttribute)
                       }) else { return done.resume(returning: false) }
                 let source = CGEventSource(stateID: .hidSystemState)

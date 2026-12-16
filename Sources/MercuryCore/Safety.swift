@@ -33,6 +33,12 @@ public enum RiskPolicy {
         let words = CommandParser.normalizedWords(label)
         if ["AXRow", "AXCell", "AXOutline", "AXOutlineItem"].contains(role), words == ["trash"] || words == ["archive"] { return nil }
         guard !words.isEmpty, (words.count <= maxWords || (actionRoles.contains(role) && role != "AXLink")) else { return nil }
+        return actionRisk(words: words)
+    }
+
+    /// Session navigation can activate even a long row or link. Do not apply the
+    /// ordinary content-length exemption when deciding whether to open it.
+    public static func actionRisk(words: [String]) -> String? {
         if let word = words.first(where: riskyWords.contains) { return word }
         for phrase in riskyPhrases {
             for start in 0...max(0, words.count - phrase.count) where Array(words.dropFirst(start).prefix(phrase.count)) == phrase {

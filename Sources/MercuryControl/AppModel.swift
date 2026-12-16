@@ -49,7 +49,14 @@ final class AppModel {
     private(set) var dictating = false
     private var dictatedSinceStart = false
     /// A draft awaiting "send it".
-    private var pendingSend: (to: String, until: Date, focus: DraftFocus)?
+    private struct PendingSend: Sendable {
+        let to: String
+        let until: Date
+        let focus: DraftFocus
+        let provider: WindowDirectory.Window?
+        let message: String
+    }
+    private var pendingSend: PendingSend?
     /// The element about to be acted on, outlined by the overlay (global top-left coordinates).
     private(set) var highlight: CGRect?
     /// End of speech → action done, for the most recent command.
@@ -352,9 +359,13 @@ final class AppModel {
         let hadDraft = pendingSend != nil
         if let pending = pendingSend {
             pendingSend = nil
-            switch await DraftReply.evaluate(text, until: pending.until, focusMatches: { await pending.focus.matchesCurrent() }) {
+            switch await DraftReply.evaluate(text, until: pending.until, focusMatches: {
+                guard let current = await DraftFocus.capture(pid: pending.focus.pid, provider: pending.provider,
+                                                           expectedDraft: pending.message) else { return false }
+                return pending.focus.canSend(current)
+            }) {
             case .focusChanged:
-                show(Feedback(heard: text, result: "Draft left unsent because focus changed", succeeded: false))
+                show(Feedback(heard: text, result: "Draft left unsent — couldn’t verify the text and destination", succeeded: false))
                 send(.actionFinished)
                 return
             case .send:
@@ -595,10 +606,11 @@ final class AppModel {
 
     /// Navigation is never permission to run a session action, even on an exact match.
     nonisolated static func isSessionCandidate(_ element: ScreenElement, inNavigation: Bool) -> Bool {
-        guard inNavigation, ["AXRow", "AXCell", "AXLink", "AXButton", "AXRadioButton"].contains(element.role),
-              element.label.split(separator: " ").count <= 10 else { return false }
-        return RiskPolicy.risk(label: element.label, role: element.role) == nil
-            && !isSubAction(element.label)
+        guard inNavigation, ["AXRow", "AXCell", "AXLink", "AXButton", "AXRadioButton", "AXMenuItem"].contains(element.role) else {
+            return false
+        }
+        let words = CommandParser.normalizedWords(element.label)
+        return (1...10).contains(words.count) && RiskPolicy.actionRisk(words: words) == nil && !isSubAction(words)
     }
 
     nonisolated static func currentSession(_ original: ScreenElement, handle: AXHandle,
@@ -682,9 +694,18 @@ final class AppModel {
     }
 
     /// "Project clone plan, rename session", "More options for …": controls *about* an item.
-    nonisolated private static func isSubAction(_ label: String) -> Bool {
-        let actions: Set<String> = ["rename", "delete", "archive", "pin", "unpin", "more", "options", "menu", "remove", "share", "close", "edit", "duplicate"]
-        return CommandParser.normalizedWords(label).contains { actions.contains($0) }
+    nonisolated private static func isSubAction(_ words: [String]) -> Bool {
+        let actions: Set<String> = ["rename", "pin", "unpin", "more", "options", "menu", "share", "close", "edit", "duplicate"]
+        let objects: Set<String> = ["session", "chat", "thread", "conversation", "project", "item", "options", "menu"]
+        // Keep ordinary titles like “Share extension” and “Close the loop”.
+        // Reject standalone actions, trailing action labels and “More options for …”.
+        guard let last = words.last else { return true }
+        if actions.contains(last) { return true }
+        for index in words.indices where actions.contains(words[index]) {
+            let rest = words.dropFirst(index + 1).drop(while: { $0 == "the" })
+            if let object = rest.first, objects.contains(object) || ["for", "this", "current"].contains(object) { return true }
+        }
+        return false
     }
 
     /// Opens an agent/window, optionally focuses its text input and sends a message.
@@ -732,34 +753,37 @@ final class AppModel {
             }
             if let message, let selectedInput {
                 try? await Task.sleep(for: .milliseconds(150))
-                guard let original = await DraftFocus.capture(pid: target.pid),
-                      original.matchesSelection(selectedInput) else { throw ActionExecutor.Failure.focusLost }
+                let provider: WindowDirectory.Window?
+                let expectedWindow: AXUIElement?
                 switch target {
                 case .session(_, _, _, let handle, _):
-                    guard let window = handle.window, CFEqual(window, original.window.element) else {
-                        throw ActionExecutor.Failure.focusLost
-                    }
+                    provider = nil
+                    expectedWindow = handle.window
                 case .window(let window, _):
-                    if let element = window.element, !CFEqual(element, original.window.element) {
+                    provider = window.providerID == nil ? nil : window
+                    expectedWindow = window.element
+                }
+                guard let original = await DraftFocus.capture(pid: target.pid, provider: provider),
+                      original.matchesSelection(selectedInput) else { throw ActionExecutor.Failure.focusLost }
+                if provider == nil {
+                    guard let expectedWindow, CFEqual(expectedWindow, original.window.element) else {
                         throw ActionExecutor.Failure.focusLost
-                    }
-                    if let id = window.providerID {
-                        guard await WindowDirectory.focusedWindowID() == id, await original.matchesCurrent() else {
-                            throw ActionExecutor.Failure.focusLost
-                        }
                     }
                 }
-                let autoSend = original.verifiedComposer
                 _ = try await executor.execute(.type(message, pressEnter: false))
-                guard await original.matchesCurrent() else { throw ActionExecutor.Failure.focusLost }
-                if autoSend { _ = try await executor.execute(.pressKey(.enter)) }
-                if autoSend {
+                guard let typed = await DraftFocus.capture(pid: target.pid, provider: provider, expectedDraft: message),
+                      original.sameInput(as: typed), original.document == typed.document else {
+                    throw ActionExecutor.Failure.focusLost
+                }
+                if original.verifiedComposer && original.canSend(typed) {
+                    _ = try await executor.execute(.pressKey(.enter))
                     log.info("Sent message (\(message.count) characters)")
                     result = "Sent to \(target.name)"
                 } else {
-                    pendingSend = (target.name, Date().addingTimeInterval(30), original)
+                    pendingSend = PendingSend(to: target.name, until: Date().addingTimeInterval(30),
+                                              focus: original, provider: provider, message: message)
                     log.info("Draft awaiting confirmation (\(message.count) characters)")
-                    result = "Drafted — say “send it” to send"
+                    result = original.canSend(typed) ? "Drafted — say “send it” to send" : "Drafted — review and send manually"
                 }
             }
             recordLatency()
@@ -1290,6 +1314,6 @@ enum DraftReply {
     static func evaluate(_ text: String, until: Date, focusMatches: @Sendable () async -> Bool) async -> Self {
         let words = CommandParser.normalizedWords(text).joined(separator: " ")
         guard Date() < until, WakeWord.draftSendReplies.contains(words) else { return .other }
-        return await focusMatches() ? .send : .focusChanged
+        return await focusMatches() && Date() < until ? .send : .focusChanged
     }
 }

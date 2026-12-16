@@ -51,6 +51,20 @@ struct DraftFocus: Sendable {
     let input: AXHandle
     let title: String
     var verifiedComposer = false
+    var document: String?
+    var inputDescription: String?
+    var placeholder: String?
+    var providerID: String?
+    var draftMatches = false
+
+    /// Provider focus may update before AX focus. A title can bridge the two
+    /// APIs only if it identifies exactly one AX window in the process.
+    func matchesProvider(_ target: WindowDirectory.Window, focusedID: String?, titles: [String]) -> Bool {
+        guard let id = target.providerID, id == focusedID, pid == target.pid,
+              !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              title == target.title else { return false }
+        return titles.filter { $0 == title }.count == 1
+    }
 
     /// A terminal or editor can expose the same AX role as a chat composer.
     static func isComposer(bundleID: String?, role: String, placeholder: String?) -> Bool {
@@ -68,8 +82,10 @@ struct DraftFocus: Sendable {
         return CFEqual(selectedWindow, window.element) && CFEqual(selected.element, input.element)
     }
 
-    static func capture(pid: pid_t) async -> DraftFocus? {
-        await Task.detached {
+    static func capture(pid: pid_t, provider: WindowDirectory.Window? = nil,
+                        expectedDraft: String? = nil) async -> DraftFocus? {
+        let focusedID = provider == nil ? nil : await WindowDirectory.focusedWindowID()
+        return await Task.detached {
             guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier == pid else { return nil }
             let app = AXUIElementCreateApplication(pid)
             guard let window: AXUIElement = Accessibility.attribute(app, kAXFocusedWindowAttribute),
@@ -78,18 +94,45 @@ struct DraftFocus: Sendable {
                   ["AXTextArea", "AXTextField", "AXComboBox"].contains(role),
                   let title: String = Accessibility.attribute(window, kAXTitleAttribute)
             else { return nil }
-            return DraftFocus(pid: pid, window: AXHandle(element: window), input: AXHandle(element: input),
-                              title: title, verifiedComposer: isComposer(bundleID: front.bundleIdentifier, role: role,
-                                  placeholder: Accessibility.attribute(input, kAXPlaceholderValueAttribute)))
+            let placeholder: String? = Accessibility.attribute(input, kAXPlaceholderValueAttribute)
+            var focus = DraftFocus(pid: pid, window: AXHandle(element: window), input: AXHandle(element: input),
+                                   title: title, verifiedComposer: isComposer(bundleID: front.bundleIdentifier,
+                                                                            role: role, placeholder: placeholder),
+                                   document: Accessibility.attribute(window, kAXDocumentAttribute),
+                                   inputDescription: Accessibility.attribute(input, kAXDescriptionAttribute),
+                                   placeholder: placeholder, providerID: provider?.providerID)
+            if let provider {
+                guard let windows: [AXUIElement] = Accessibility.attribute(app, kAXWindowsAttribute),
+                      windows.contains(where: { CFEqual($0, window) }) else { return nil }
+                let titles: [String] = windows.compactMap { Accessibility.attribute($0, kAXTitleAttribute) }
+                guard focus.matchesProvider(provider, focusedID: focusedID, titles: titles) else { return nil }
+            }
+            // Never retain or log the contents of a different conversation.
+            if let expectedDraft {
+                let value: String? = Accessibility.attribute(input, kAXValueAttribute)
+                focus.draftMatches = Self.matchesDraft(value, expected: expectedDraft)
+            }
+            // AX reads can take several round trips. Recheck focus after reading the draft.
+            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  let liveWindow: AXUIElement = Accessibility.attribute(app, kAXFocusedWindowAttribute),
+                  let liveInput: AXUIElement = Accessibility.attribute(app, kAXFocusedUIElementAttribute),
+                  CFEqual(window, liveWindow), CFEqual(input, liveInput) else { return nil }
+            return focus
         }.value
+    }
+
+    static func matchesDraft(_ value: String?, expected: String) -> Bool {
+        !expected.isEmpty && value == expected
     }
 
     func sameInput(as other: Self) -> Bool {
         pid == other.pid && title == other.title && CFEqual(window.element, other.window.element) && CFEqual(input.element, other.input.element)
     }
 
-    func matchesCurrent() async -> Bool {
-        guard let current = await Self.capture(pid: pid) else { return false }
-        return sameInput(as: current)
+    /// Editors may be reused across channels without a window title change.
+    func canSend(_ current: Self) -> Bool {
+        sameInput(as: current) && providerID == current.providerID && document == current.document
+            && inputDescription == current.inputDescription && placeholder == current.placeholder
+            && verifiedComposer == current.verifiedComposer && current.draftMatches
     }
 }

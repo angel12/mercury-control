@@ -4,19 +4,20 @@ import MercuryCore
 import Testing
 @testable import MercuryControl
 
+private func session(_ label: String, role: String = "AXButton", navigation: Bool = true) -> Bool {
+    AppModel.isSessionCandidate(ScreenElement(id: 1, role: role, label: label, frame: .zero),
+                                inNavigation: navigation)
+}
+
 @Test func sessionLookupRejectsActionsEvenForExactNames() {
-    func candidate(_ label: String, role: String = "AXButton", navigation: Bool = true) -> Bool {
-        AppModel.isSessionCandidate(ScreenElement(id: 1, role: role, label: label, frame: .zero),
-                                    inNavigation: navigation)
-    }
     #expect(CommandParser.parse("talk to Send", plugins: []) == .talkTo("send"))
     for label in ["Send", "Delete", "Pay", "Sign out", "Rename session", "More options"] {
-        #expect(!candidate(label))
+        #expect(!session(label))
     }
-    #expect(!candidate("Frontend", navigation: false))
-    #expect(!candidate("Frontend", role: "AXStaticText"))
-    #expect(candidate("Frontend", role: "AXRow"))
-    #expect(candidate("Frontend", role: "AXLink"))
+    #expect(!session("Frontend", navigation: false))
+    #expect(!session("Frontend", role: "AXStaticText"))
+    #expect(session("Frontend", role: "AXRow"))
+    #expect(session("Frontend", role: "AXLink"))
 }
 
 @Test func onlyRecognizedAgentComposersCanAutoSend() {
@@ -85,4 +86,103 @@ import Testing
     #expect(!resolves("Send", live: handle, original: "Send"))
     #expect(!resolves("Frontend", live: AXHandle(element: other, window: window)))
     #expect(!resolves("Frontend", live: AXHandle(element: row, window: other)))
+}
+
+@Test func longNavigationLabelsStillRequireRiskScreening() {
+    for role in ["AXLink", "AXRow", "AXCell"] {
+        #expect(!session("Send the signed contract to the client", role: role))
+        #expect(!session("Sign out of all your active devices", role: role))
+        #expect(!session("Pay the invoice for the latest release", role: role))
+        #expect(session("Planning the next release with the team", role: role))
+    }
+}
+
+@Test func sessionTitlesCanContainActionWords() {
+    for title in ["Share extension", "Close the loop", "Edit mode bot", "Duplicate content analysis"] {
+        #expect(session(title, role: "AXRow"))
+    }
+    for action in ["More options for Frontend", "Frontend, rename session", "Frontend, edit", "Share conversation", "Close the conversation", "Close"] {
+        #expect(!session(action))
+    }
+}
+
+@Test func menuSessionsRequireNavigationAndSafeLabels() {
+    #expect(session("Frontend", role: "AXMenuItem"))
+    #expect(!session("Frontend", role: "AXMenuItem", navigation: false))
+    #expect(!session("Delete conversation", role: "AXMenuItem"))
+    #expect(!session("More options for Frontend", role: "AXMenuItem"))
+}
+
+@Test func directPressRejectsChangedFocusAndReparentedControls() throws {
+    let window = AXUIElementCreateApplication(150)
+    let other = AXUIElementCreateApplication(151)
+    let handle = AXHandle(element: AXUIElementCreateApplication(152), window: window)
+    var presses = 0
+    func attempt(_ focused: AXUIElement?, _ owner: AXUIElement?) throws -> AXError {
+        try ActionExecutor.checkedPress(handle, focused: focused, owner: owner) {
+            presses += 1
+            return .success
+        }
+    }
+    #expect(throws: ActionExecutor.Failure.self) { try attempt(other, window) }
+    #expect(throws: ActionExecutor.Failure.self) { try attempt(window, other) }
+    #expect(throws: ActionExecutor.Failure.self) { try attempt(nil, window) }
+    #expect(throws: ActionExecutor.Failure.self) { try attempt(window, nil) }
+    #expect(presses == 0)
+    #expect(try attempt(window, window) == .success)
+    #expect(presses == 1)
+}
+
+@Test func coordinateFallbackStopsAtPressableGroups() {
+    let window = AXUIElementCreateApplication(160)
+    let row = AXUIElementCreateApplication(161)
+    let group = AXUIElementCreateApplication(162)
+    let rect = CGRect(x: 0, y: 0, width: 80, height: 40)
+    let handle = AXHandle(element: row, snapshotFrame: rect, window: window)
+    func accepts(_ actions: [String]?) -> Bool {
+        ActionExecutor.matchesHit(handle, point: CGPoint(x: 40, y: 20), frame: rect,
+                                  focusedWindow: window, hit: group) { _ in
+            ActionExecutor.isPassiveChild(role: "AXGroup", actions: actions) ? row : nil
+        }
+    }
+    #expect(accepts([]))
+    #expect(!accepts(["AXShowMenu", "AXPress"]))
+    #expect(!accepts(nil))
+}
+
+@Test func providerFocusMustAgreeWithUniqueAccessibilityWindow() {
+    let target = WindowDirectory.Window(app: "ChatGPT", pid: 170, bundleURL: nil, title: "Frontend",
+                                        frame: .zero, minimized: false, element: nil, providerID: "42")
+    let titles = ["Frontend", "Billing"]
+    func focus(_ title: String) -> DraftFocus {
+        DraftFocus(pid: 170, window: AXHandle(element: AXUIElementCreateApplication(171)),
+                   input: AXHandle(element: AXUIElementCreateApplication(172)), title: title, verifiedComposer: true)
+    }
+    #expect(!focus("Billing").matchesProvider(target, focusedID: "42", titles: titles))
+    #expect(!focus("Frontend").matchesProvider(target, focusedID: "43", titles: titles))
+    #expect(!focus("Frontend").matchesProvider(target, focusedID: nil, titles: titles))
+    #expect(!focus("Frontend").matchesProvider(target, focusedID: "42", titles: titles + ["Frontend"]))
+    #expect(focus("Frontend").matchesProvider(target, focusedID: "42", titles: titles))
+    let unnamed = WindowDirectory.Window(app: target.app, pid: target.pid, bundleURL: nil, title: "",
+                                     frame: .zero, minimized: false, element: nil, providerID: "42")
+    #expect(!focus("").matchesProvider(unnamed, focusedID: "42", titles: [""]))
+}
+
+@Test func sendItRejectsReusedEditorsAndChangedDrafts() async {
+    let original = DraftFocus(pid: 180, window: AXHandle(element: AXUIElementCreateApplication(181)),
+                              input: AXHandle(element: AXUIElementCreateApplication(182)), title: "Workspace",
+                              document: "channel-a", inputDescription: "Message A", placeholder: "Reply")
+    func reply(value: String?, document: String = "channel-a", label: String = "Message A") async -> DraftReply {
+        var current = original
+        current.document = document
+        current.inputDescription = label
+        current.draftMatches = DraftFocus.matchesDraft(value, expected: "Hello")
+        return await DraftReply.evaluate("send it", until: .distantFuture) { [current] in original.canSend(current) }
+    }
+    #expect(await reply(value: "Hello") == .send)
+    #expect(await reply(value: "Hello", document: "channel-b") == .focusChanged)
+    #expect(await reply(value: "Hello", label: "Message B") == .focusChanged)
+    #expect(await reply(value: "Edited Hello") == .focusChanged)
+    #expect(await reply(value: "") == .focusChanged)
+    #expect(await reply(value: nil) == .focusChanged)
 }
