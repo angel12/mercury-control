@@ -360,7 +360,7 @@ final class AppModel {
         let hadDraft = pendingSend != nil
         if let pending = pendingSend {
             pendingSend = nil
-            switch await DraftReply.evaluate(text, until: pending.until, sendIfValid: { [delivery] in
+            switch await DraftReply.evaluate(text, command: command, until: pending.until, sendIfValid: { [delivery] in
                 await delivery.deliver(original: pending.focus, provider: pending.provider, message: pending.message,
                                        confirmedUntil: pending.until) == .sent
             }) {
@@ -701,16 +701,16 @@ final class AppModel {
     /// "Project clone plan, rename session", "More options for …": controls *about* an item.
     nonisolated private static func isSubAction(_ words: [String], role: String) -> Bool {
         let actions: Set<String> = ["rename", "pin", "unpin", "more", "options", "menu", "share", "close", "edit", "duplicate"]
-        let objects: Set<String> = ["session", "chat", "thread", "conversation", "project", "item", "options", "menu", "file", "document", "draft", "tab", "window"]
+        let objects: Set<String> = ["session", "chat", "thread", "conversation", "project", "item", "options", "menu", "file", "document", "draft", "tab", "tabs", "window", "windows", "all", "message", "messages", "everything"]
         // A row title can start with a noun like “Share extension”. An embedded
         // action (“Frontend, share …”) or a management command is not a session.
         guard let first = words.first else { return true }
         if words.dropFirst().contains(where: actions.contains) { return true }
         guard actions.contains(first) else { return false }
         guard ["AXRow", "AXCell"].contains(role),
-              ["share", "close", "edit", "duplicate"].contains(first),
-              let object = words.dropFirst().drop(while: { $0 == "the" }).first else { return true }
-        return objects.contains(object) || ["for", "with", "this", "current", "to"].contains(object)
+              ["share", "close", "edit", "duplicate"].contains(first) else { return true }
+        let rest = words.dropFirst().drop(while: { $0 == "the" })
+        return rest.isEmpty || rest.contains { objects.contains($0) || ["for", "with", "this", "current", "to"].contains($0) }
     }
 
     /// Opens an agent/window, optionally focuses its text input and sends a message.
@@ -731,7 +731,10 @@ final class AppModel {
                 try await WindowDirectory.focus(window)
             case .session(let pid, _, let element, let handle, _):
                 // With a window provider the app may sit on another workspace: focus its window there.
-                if WindowDirectory.provider != nil, let window = await WindowDirectory.all().first(where: { $0.pid == pid }) {
+                if WindowDirectory.provider != nil {
+                    guard let window = await WindowDirectory.sessionWindow(pid: pid, handle: handle) else {
+                        throw ActionExecutor.Failure.focusLost
+                    }
                     if window.providerID != nil { provider = window }
                     try await WindowDirectory.focus(window)
                 } else if let url = NSRunningApplication(processIdentifier: pid)?.bundleURL {
@@ -749,7 +752,8 @@ final class AppModel {
                 try? await Task.sleep(for: .milliseconds(400)) // let the session's view load
                 // Selecting a conversation may retitle the same provider window.
                 if message != nil, let id = provider?.providerID {
-                    guard let updated = await WindowDirectory.all().first(where: { $0.pid == pid && $0.providerID == id }) else {
+                    guard let updated = await WindowDirectory.sessionWindow(pid: pid, handle: handle),
+                          updated.providerID == id, updated.nativeWindowID == provider?.nativeWindowID else {
                         throw ActionExecutor.Failure.focusLost
                     }
                     provider = updated
@@ -1323,9 +1327,14 @@ final class AppModel {
 enum DraftReply {
     case other, clarify, focusChanged, send
 
-    static func evaluate(_ text: String, until: Date, sendIfValid: @Sendable () async -> Bool) async -> Self {
+    static func evaluate(_ text: String, command: Command? = nil, until: Date, sendIfValid: @Sendable () async -> Bool) async -> Self {
         let words = CommandParser.normalizedWords(text).joined(separator: " ")
         guard Date() < until else { return .other }
+        // A pending draft must not fall through to global keyboard input.
+        switch command {
+        case .pressKey(.enter), .type(_, pressEnter: true): return .clarify
+        default: break
+        }
         if ["send", "send that", "send this", "send now", "yes send"].contains(words) { return .clarify }
         guard WakeWord.draftSendReplies.contains(words) else { return .other }
         return await sendIfValid() ? .send : .focusChanged

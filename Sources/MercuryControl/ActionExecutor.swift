@@ -321,6 +321,12 @@ struct ActionExecutor {
         return false
     }
 
+    nonisolated static func postClickIfFocused(_ handle: AXHandle, focused: AXUIElement?, post: () -> Void) -> Bool {
+        guard let window = handle.window, let focused, CFEqual(window, focused) else { return false }
+        post()
+        return true
+    }
+
     nonisolated private static func click(at point: CGPoint, handle: AXHandle) async -> Bool {
         await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
             DispatchQueue.global(qos: .userInteractive).async {
@@ -336,13 +342,16 @@ struct ActionExecutor {
                           return Accessibility.attribute(child, kAXParentAttribute)
                       }) else { return done.resume(returning: false) }
                 let source = CGEventSource(stateID: .hidSystemState)
+                guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+                      let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+                else { return done.resume(returning: false) }
                 CGWarpMouseCursorPosition(point)
-                for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-                    CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
-                        .post(tap: .cghidEventTap)
+                let posted = postClickIfFocused(handle, focused: focusedWindow()) {
+                    down.post(tap: .cghidEventTap)
                     usleep(20_000)
+                    up.post(tap: .cghidEventTap)
                 }
-                done.resume(returning: true)
+                done.resume(returning: posted)
             }
         }
     }

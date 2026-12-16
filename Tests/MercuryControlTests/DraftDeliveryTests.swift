@@ -128,6 +128,7 @@ private final class DeliveryFixture: Sendable {
         let f = DeliveryFixture()
         var original = f.original
         original.providerID = nil
+        original.nativeWindowID = 42
         original.verifiedComposer = false
         let worker = f.worker(reads: [original, original, original], values: ["Hello", "Hello", "Hello"])
         #expect(await worker.deliver(original: original, provider: nil, message: "Hello") == .awaitingConfirmation)
@@ -197,4 +198,44 @@ private final class DeliveryFixture: Sendable {
         #expect(await worker.deliver(original: f.original, provider: target, message: "Hello") == .changed)
     }
     #expect(f.recorded.allSatisfy { $0 == "windows" })
+}
+
+@Test func nonProviderWindowSwitchPreventsCaptureAndBothReturnPaths() async throws {
+    let f = DeliveryFixture()
+    var editor = f.original
+    editor.providerID = nil
+    let windows = Mutex<[UInt32]>([42, 99])
+    let capture = DraftDelivery(frontWindowID: { _ in windows.withLock { $0.removeFirst() } },
+                                read: { [editor] _, _, _ in editor })
+    #expect(await capture.capture(pid: 201, provider: nil) == nil)
+    for confirmed in [false, true] {
+        editor.verifiedComposer = !confirmed
+        let stable = f.worker(reads: [editor])
+        let original = try #require(await stable.capture(pid: 201, provider: nil))
+        #expect(original.nativeWindowID == 42)
+        for id in [nil, 99] as [UInt32?] {
+            let worker = f.worker(frontID: id, reads: [editor, editor])
+            let result = await worker.deliver(original: original, provider: nil, message: "Hello",
+                                              confirmedUntil: confirmed ? .distantFuture : nil)
+            #expect(result == .changed)
+            #expect(Array(f.recorded.suffix(3)) == ["AX", "AX", "native"])
+        }
+    }
+    #expect(!f.recorded.contains("Return 201"))
+}
+
+@Test func sessionSelectionUsesTheSidebarOwnerInsteadOfFirstProcessMatch() {
+    func window(_ title: String, _ id: String, pid: pid_t = 201) -> WindowDirectory.Window {
+        WindowDirectory.Window(app: "ChatGPT", pid: pid, bundleURL: nil, title: title, frame: .zero,
+                               minimized: false, element: nil, providerID: id)
+    }
+    let windows = [window("Billing", "1"), window("Frontend", "2", pid: 202), window("Frontend", "3")]
+    func pick(_ titles: [String?], _ candidates: [WindowDirectory.Window]) -> String? {
+        WindowDirectory.sessionWindow(pid: 201, title: "Frontend", axTitles: titles, candidates: candidates)?.providerID
+    }
+    #expect(pick(["Frontend", "Billing"], windows) == "3")
+    #expect(pick(["Frontend"], windows + [window("Frontend", "4")]) == nil)
+    #expect(pick(["Frontend", "Frontend"], windows) == nil)
+    #expect(pick(["Frontend", nil], windows) == nil)
+    #expect(pick(["Frontend"], Array(windows.dropLast())) == nil)
 }

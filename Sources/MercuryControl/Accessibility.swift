@@ -55,6 +55,7 @@ struct DraftFocus: Sendable {
     var inputDescription: String?
     var placeholder: String?
     var providerID: String?
+    var nativeWindowID: CGWindowID?
     var draftMatches = false
 
     /// Provider focus may update before AX focus. A title can bridge the two
@@ -113,28 +114,35 @@ struct DraftFocus: Sendable {
                               placeholder: placeholder, providerID: provider?.providerID)
         }
         let opening = snapshot(title: openingTitle)
-        if let provider {
+        func providerWindowMatches() -> Bool {
+            guard let provider else { return true }
             guard let windows: [AXUIElement] = reader.attribute(app, kAXWindowsAttribute),
-                  windows.contains(where: { CFEqual($0, window) }) else { return nil }
+                  windows.contains(where: { CFEqual($0, window) }) else { return false }
             let titles: [String] = windows.compactMap { reader.attribute($0, kAXTitleAttribute) }
-            guard titles.count == windows.count, opening.matchesProviderWindow(provider, titles: titles) else { return nil }
+            return titles.count == windows.count && opening.matchesProviderWindow(provider, titles: titles)
         }
+        guard providerWindowMatches() else { return nil }
         // Keep only the comparison result, never another conversation's text.
         let matchedAtStart = expectedDraft.map { matchesDraft(reader.attribute(input, kAXValueAttribute), expected: $0) }
-        guard reader.frontmost()?.pid == pid,
-              let liveWindow: AXUIElement = reader.attribute(app, kAXFocusedWindowAttribute),
-              let liveInput: AXUIElement = reader.attribute(app, kAXFocusedUIElementAttribute),
-              CFEqual(window, liveWindow), CFEqual(input, liveInput)
-        else { return nil }
-        guard let title: String = reader.attribute(window, kAXTitleAttribute) else { return nil }
-        var focus = snapshot(title: title)
-        guard opening.sameConversation(as: focus) else { return nil }
-        // A reused editor can change while AX is answering the focus queries.
-        // Read the value last and require both copies to match the intended draft.
+        func stillFocused() -> Bool {
+            guard reader.frontmost()?.pid == pid,
+                  let liveWindow: AXUIElement = reader.attribute(app, kAXFocusedWindowAttribute),
+                  let liveInput: AXUIElement = reader.attribute(app, kAXFocusedUIElementAttribute) else { return false }
+            return CFEqual(window, liveWindow) && CFEqual(input, liveInput)
+        }
+        func sameContext() -> Bool {
+            guard let title: String = reader.attribute(window, kAXTitleAttribute) else { return false }
+            return opening.sameConversation(as: snapshot(title: title))
+        }
+        guard stillFocused(), providerWindowMatches(), sameContext() else { return nil }
+        var focus = opening
         if let expectedDraft {
             let value: String? = reader.attribute(input, kAXValueAttribute)
             focus.draftMatches = matchedAtStart == true && matchesDraft(value, expected: expectedDraft)
+            // The value request itself can outlive an editor or conversation switch.
+            guard sameContext() else { return nil }
         }
+        guard stillFocused() else { return nil }
         return focus
     }
 

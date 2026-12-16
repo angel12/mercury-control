@@ -208,3 +208,23 @@ private func session(_ label: String, role: String = "AXButton", navigation: Boo
         #expect(session("Frontend", role: role))
     }
 }
+
+@Test func rowCommandsWithQuantifiersAndLaterObjectsAreNotSessions() {
+    for role in ["AXRow", "AXCell"] {
+        for label in ["Close all", "Edit message", "Share photos with team", "Close selected tabs", "Edit the last message"] {
+            #expect(!session(label, role: role))
+        }
+    }
+}
+
+@Test func focusChangeAfterHitTestCancelsMouseDown() {
+    let window = AXUIElementCreateApplication(101)
+    let other = AXUIElementCreateApplication(102)
+    let handle = AXHandle(element: window, window: window)
+    var clicks = 0
+    for focused in [other, nil, window] {
+        let posted = ActionExecutor.postClickIfFocused(handle, focused: focused) { clicks += 1 }
+        #expect(posted == (focused == window))
+    }
+    #expect(clicks == 1)
+}

@@ -36,7 +36,14 @@ actor DraftDelivery {
     }
 
     func capture(pid: pid_t, provider: WindowDirectory.Window?) async -> DraftFocus? {
-        guard let provider else { return read(pid, nil, nil) }
+        guard let provider else {
+            // Without a provider, establish the native window identity around the
+            // AX read and retain it for both immediate and confirmed sends.
+            guard let id = frontWindowID(pid), id != 0, var focus = read(pid, nil, nil),
+                  frontWindowID(pid) == id else { return nil }
+            focus.nativeWindowID = id
+            return focus
+        }
         guard await providerMatches(provider), let first = read(pid, provider, nil),
               await providerMatches(provider), let last = read(pid, provider, nil),
               first.sameConversation(as: last), frontWindowID(pid) == provider.nativeWindowID else { return nil }
@@ -46,7 +53,9 @@ actor DraftDelivery {
     /// A nil deadline is the automatic path immediately after typing.
     func deliver(original: DraftFocus, provider: WindowDirectory.Window?, message: String,
                  confirmedUntil: Date? = nil) async -> Result {
-        guard original.providerID == provider?.providerID else { return .changed }
+        guard original.providerID == provider?.providerID,
+              let expectedID = provider?.nativeWindowID ?? original.nativeWindowID,
+              expectedID != 0 else { return .changed }
         if let provider, !(await providerMatches(provider)) { return .changed }
         guard let first = read(original.pid, provider, message), original.sameInput(as: first) else { return .changed }
         guard original.canSend(first) else { return .manual }
@@ -55,7 +64,7 @@ actor DraftDelivery {
         if let provider, !(await providerMatches(provider)) { return .changed }
         // No suspension between the last read and the targeted key events.
         guard let last = read(original.pid, provider, message), original.canSend(last),
-              provider.map({ frontWindowID(original.pid) == $0.nativeWindowID }) ?? true,
+              frontWindowID(original.pid) == expectedID,
               !Task.isCancelled, confirmedUntil.map({ Date() < $0 }) ?? true,
               postReturn(original.pid) else { return .changed }
         return .sent
