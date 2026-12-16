@@ -234,12 +234,86 @@ private func session(_ label: String, role: String = "AXButton", navigation: Boo
                                      frame: .zero, minimized: false, element: nil, providerID: "25632")
     for phrase in ["Select T3 Code", "select T three code.", "Select tea three code", "Focus T 3 Code", "Focus on T3 Code",
                    "Move focus to the T3 Code window", "switch to T3 Code", "Select the T3 Code window"] {
-        let query = try #require(CommandParser.windowAppQuery(CommandParser.parse(phrase, plugins: [])))
-        #expect(WindowDirectory.uniqueAppWindow(query, in: [app])?.providerID == "25632")
-        #expect(WindowDirectory.uniqueAppWindow(query, in: [app, app]) == nil)
+        let command = CommandParser.parse(phrase, plugins: [])
+        let query = try #require(CommandParser.windowAppQuery(command))
+        guard case .focus(let selected, _) = WindowDirectory.route(command, query: query, windows: [app], installed: []) else {
+            Issue.record("Failed to focus for \(phrase)")
+            continue
+        }
+        #expect(selected.providerID == "25632")
+        guard case .ambiguous = WindowDirectory.route(command, query: query, windows: [app, app], installed: []) else {
+            Issue.record("Ambiguous windows must stop dispatch for \(phrase)")
+            continue
+        }
     }
     for phrase in ["Select Profile", "Select Code", "Select T3 Code settings", "Click T3 Code", "Tell T3 Code to run tests"] {
-        let query = CommandParser.windowAppQuery(CommandParser.parse(phrase, plugins: []))
-        #expect(query.flatMap { WindowDirectory.uniqueAppWindow($0, in: [app]) } == nil)
+        let route = destination(phrase, [app])
+        #expect(route == "standard" || route == "no query")
     }
+}
+
+private func testWindow(_ app: String, title: String = "Project") -> WindowDirectory.Window {
+    .init(app: app, pid: 201, bundleURL: URL(fileURLWithPath: "/Applications/\(app).app"),
+          title: title, frame: .zero, minimized: false, element: nil, providerID: app)
+}
+
+private func destination(_ phrase: String, _ windows: [WindowDirectory.Window],
+                         installed: [String] = [], visible: [String] = []) -> String {
+    let command = CommandParser.parse(phrase, plugins: [])
+    guard let query = CommandParser.windowAppQuery(command) else { return "no query" }
+    let controls = visible.map { ScreenElement(id: 1, role: "AXButton", label: $0, frame: .zero) }
+    switch WindowDirectory.route(command, query: query, windows: windows, installed: installed, visible: controls) {
+    case .ambiguous: return "ambiguous"
+    case .standard: return "standard"
+    case .focus(let window, _): return window.app
+    }
+}
+
+@Test @MainActor func stableAndBetaWindowsStayDistinct() {
+    let stable = testWindow("T3 Code"), beta = testWindow("T3 Code (Beta)")
+    #expect(destination("Select T3 Code", [beta, stable]) == stable.app)
+    #expect(destination("Select T3 Code Beta", [stable, beta]) == beta.app)
+    #expect(destination("Select T3 Code Beta", [stable]) == "standard")
+    #expect(destination("Switch to Firefox", [testWindow("Firefox Beta")], installed: ["Firefox"]) == "standard")
+    let apps = [beta, stable].map { (name: $0.app, url: $0.bundleURL!) }
+    #expect(ActionExecutor.bestApp(for: "t three code", in: apps)?.name == stable.app)
+    #expect(ActionExecutor.bestApp(for: "t3 code beta", in: [apps[1]]) == nil)
+}
+
+@Test func selectionHonorsVisibleControlsAndAmbiguity() {
+    let code = testWindow("Code")
+    #expect(destination("Select Code", [code], visible: ["Code"]) == "standard")
+    #expect(destination("Choose Code", [code], visible: ["Code"]) == "standard")
+    #expect(destination("Select Code", [code], visible: ["Profile"]) == "Code")
+    #expect(destination("Select Code", [code, code], visible: ["Code"]) == "ambiguous")
+    #expect(destination("Select Profile", [code]) == "standard")
+    #expect(destination("Select The Unarchiver", [testWindow("The Unarchiver")]) == "The Unarchiver")
+    #expect(destination("Switch to Safari", []) == "standard")
+}
+
+@Test func namedWindowsPreferExactTitlesAndRejectTies() {
+    let editor = testWindow("Editor", title: "Notes")
+    let first = testWindow("Editor", title: "Frontend — Editor")
+    let second = testWindow("Browser", title: "Frontend — Browser")
+    #expect(destination("Focus the Frontend window", [first]) == "Editor")
+    #expect(destination("Focus the Frontend window", [first, second]) == "ambiguous")
+    #expect(destination("Focus window called Notes", [testWindow("Notes"), editor]) == "Editor")
+    #expect(destination("Show window named Notes", [editor, testWindow("Safari", title: "Notes")]) == "ambiguous")
+}
+
+@Test @MainActor func providerFailureOnlyActivatesAnUnambiguousApp() async throws {
+    let window = testWindow("Code")
+    var events: [String] = []
+    for allowed in [true, false] {
+        do {
+            try await WindowDirectory.focusSelected(window, allowActivation: allowed, focusWindow: {
+                events.append($0.providerID!)
+                throw ActionExecutor.Failure.focusLost
+            }, activate: { events.append($0.lastPathComponent) })
+            #expect(allowed)
+        } catch ActionExecutor.Failure.focusLost { #expect(!allowed) }
+    }
+    try await WindowDirectory.focusSelected(window, allowActivation: true,
+        focusWindow: { events.append($0.providerID!) }, activate: { _ in Issue.record("Duplicate activation") })
+    #expect(events == ["Code", "Code.app", "Code", "Code"])
 }

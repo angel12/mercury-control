@@ -126,6 +126,9 @@ public enum CommandParser {
         if let command = parseTab(words) { return command }
         if let command = parseScroll(words) { return command }
         if let command = parsePlugins(transcript, words: words, plugins: plugins, onConflict: onConflict) { return command }
+        // Workspace plugins get first refusal. Unqualified focus requests can
+        // still refer to a visible control, such as the address bar.
+        if focusLeads.contains(where: { words.starts(with: $0) }) { return .other(transcript) }
         if let command = parseSwitch(words) { return command }
         return .other(transcript)
     }
@@ -272,8 +275,8 @@ public enum CommandParser {
     // MARK: - Quitting apps
 
     public static func matchesQuitTarget(_ target: String, appName: String) -> Bool {
-        let spoken = normalizedWords(target).filter { !articles.contains($0) }.joined()
-        return !spoken.isEmpty && spoken == normalizedWords(appName).filter { !articles.contains($0) }.joined()
+        let spoken = appNameWords(target).joined()
+        return !spoken.isEmpty && spoken == appNameWords(appName).joined()
     }
 
     private static func parseQuit(_ words: [String]) -> Command? {
@@ -293,7 +296,7 @@ public enum CommandParser {
         while let last = words.last, trailingFillers.contains(last) { words.removeLast() }
         var explicitSwitch = false
         let selecting = words.first == "select" || words.first == "choose"
-        for lead in [["switch", "to"], ["go", "to"], ["focus"], ["show"], ["switch"], ["jump", "to"], ["select"], ["choose"]] where words.starts(with: lead) {
+        for lead in focusLeads + [["switch", "to"], ["go", "to"], ["focus"], ["show"], ["switch"], ["jump", "to"], ["select"], ["choose"]] where words.starts(with: lead) {
             explicitSwitch = true
             words.removeFirst(lead.count)
             break
@@ -354,14 +357,22 @@ public enum CommandParser {
 
     // MARK: - Agents and windows
 
+    private static let focusLeads = [["move", "focus", "to"], ["focus", "on"], ["focus", "to"]]
+
+    public static func appNameWords(_ name: String) -> [String] {
+        normalizedWords(name).filter { !articles.contains($0) }
+    }
+
     /// Only use a bare “select” as navigation if a running app matches exactly.
     public static func windowAppQuery(_ command: Command) -> String? {
         switch command {
         case .focusWindow(let name), .switchToApp(let name): return name
         case .other(let text):
             let words = coreWords(text)
-            guard words.count > 1, ["select", "choose"].contains(words.first) else { return nil }
-            return words.dropFirst().joined(separator: " ")
+            for lead in focusLeads + [["select"], ["choose"]] where words.starts(with: lead) && words.count > lead.count {
+                return words.dropFirst(lead.count).joined(separator: " ")
+            }
+            return nil
         default: return nil
         }
     }
@@ -375,31 +386,19 @@ public enum CommandParser {
             let target = cleanTarget(Array(words.dropFirst(lead.count)))
             if !target.isEmpty { return .talkTo(target) }
         }
-        for lead in [["move", "focus", "to"], ["focus", "on"], ["focus", "to"]] where words.starts(with: lead) {
-            var target = words.dropFirst(lead.count)
-            if target.last == "window" { target = target.dropLast() }
-            if !target.isEmpty { return .focusWindow(target.joined(separator: " ")) }
+        let leads = focusLeads + [["switch", "to"], ["go", "to"], ["bring", "up"],
+                                 ["show"], ["open"], ["focus"], ["select"], ["choose"]]
+        guard let lead = leads.first(where: { words.starts(with: $0) }) else { return nil }
+        var target = words.dropFirst(lead.count)
+        if target.first == "window", let marker = target.dropFirst().first,
+           ["named", "called", "titled"].contains(marker) {
+            target = target.dropFirst(2)
+        } else if target.last == "window" {
+            target = target.dropLast()
+        } else {
+            return nil
         }
-        // Keep plain “select Profile” on the screen-control path.
-        if words.contains("window"), words.count >= 3 {
-            let leads = [["switch", "to"], ["go", "to"], ["bring", "up"],
-                         ["show"], ["open"], ["focus"], ["select"], ["choose"]]
-            for lead in leads where words.starts(with: lead) {
-                var target = words.dropFirst(lead.count)
-                if target.last == "window" {
-                    target = target.dropLast()
-                } else if target.first == "window", ["select", "choose", "focus", "switch"].contains(first) {
-                    target = target.dropFirst()
-                    if let start = target.first, ["named", "called", "titled"].contains(start) {
-                        target = target.dropFirst()
-                    }
-                } else {
-                    continue
-                }
-                if !target.isEmpty { return .focusWindow(target.joined(separator: " ")) }
-            }
-        }
-        return nil
+        return target.isEmpty ? nil : .focusWindow(target.joined(separator: " "))
     }
 
     /// "tell <agent> to <message>", "ask <agent> to …", "tell <agent> that …", "ask <agent>, …".
@@ -569,6 +568,7 @@ public enum CommandParser {
     }
 
     private static func parseSwitch(_ words: [String]) -> Command? {
+        if words.starts(with: ["switch", "to", "window"]) || words.starts(with: ["focus", "window"]) { return nil }
         var target: ArraySlice<String>
         if words.count >= 3, ["switch", "swap", "change", "jump", "flip"].contains(words[0]), words[1] == "to" {
             target = words.dropFirst(2)

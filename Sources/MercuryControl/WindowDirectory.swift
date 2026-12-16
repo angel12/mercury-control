@@ -46,22 +46,71 @@ enum WindowDirectory {
 
     /// Speech recognition can split letter-number names, e.g. “T three Code”.
     /// Keep this separate from fuzzy app launching and message destinations.
-    static func uniqueAppWindow(_ query: String, in windows: [Window]) -> Window? {
-        func key(_ name: String) -> String {
-            var words = CommandParser.normalizedWords(name)
-            if words.last == "beta", words.count > 1 { words.removeLast() }
-            let digits = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
-            if words.count >= 2, ["tea", "tee"].contains(words[0]),
-               digits.contains(words[1]) || Int(words[1]) != nil { words[0] = "t" }
-            for i in words.indices where i > 0 && words[i - 1].count == 1 {
-                if let digit = digits.firstIndex(of: words[i]) { words[i] = String(digit) }
-            }
-            return words.joined()
+    static func appKey(_ name: String) -> String {
+        var words = CommandParser.appNameWords(name)
+        let digits = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+        if words.count >= 2, ["tea", "tee"].contains(words[0]),
+           digits.contains(words[1]) || Int(words[1]) != nil { words[0] = "t" }
+        for i in words.indices where i > 0 && words[i - 1].count == 1 {
+            if let digit = digits.firstIndex(of: words[i]) { words[i] = String(digit) }
         }
-        let spoken = key(query)
-        guard !spoken.isEmpty else { return nil }
-        let matches = windows.filter { key($0.app) == spoken }
-        return matches.count == 1 ? matches.first : nil
+        return words.joined()
+    }
+
+    enum Route {
+        case standard
+        case ambiguous
+        case focus(Window, allowActivation: Bool)
+    }
+
+    static func route(_ command: Command, query: String, windows: [Window], installed: [String],
+                      visible: [ScreenElement] = []) -> Route {
+        let spoken = appKey(query)
+        guard !spoken.isEmpty else { return .standard }
+        if case .focusWindow = command {
+            let titles = windows.filter { CommandParser.appNameWords($0.title) == CommandParser.appNameWords(query) }
+            if titles.count > 1 { return .ambiguous }
+            if let title = titles.first { return .focus(title, allowActivation: false) }
+        }
+        var matches = windows.filter { appKey($0.app) == spoken }
+        // A stable installation takes precedence even if only the beta is open.
+        if matches.isEmpty, CommandParser.normalizedWords(query).last != "beta",
+           !installed.contains(where: { appKey($0) == spoken }) {
+            matches = windows.filter {
+                CommandParser.normalizedWords($0.app).last == "beta" && appKey($0.app) == spoken + "beta"
+            }
+        }
+        if matches.count > 1 { return .ambiguous }
+        guard let match = matches.first else {
+            // Reuse this inventory for title search. Equal scores must not be
+            // decided by the provider's enumeration order.
+            guard case .focusWindow = command else { return .standard }
+            let scored = windows.map { ($0, FuzzyMatcher.score(query, $0.title)) }
+            guard let best = scored.map(\.1).max(), best >= 0.75 else { return .standard }
+            let winners = scored.filter { $0.1 == best }
+            guard winners.count == 1, let winner = winners.first else { return .ambiguous }
+            return .focus(winner.0, allowActivation: false)
+        }
+        if case .other = command,
+           visible.contains(where: { CommandParser.appNameWords($0.label) == CommandParser.appNameWords(query) }) {
+            return .standard
+        }
+        return .focus(match, allowActivation: true)
+    }
+
+    /// App activation is safe only for an unambiguous app request. Never
+    /// substitute a different window for a specific title or a message target.
+    @MainActor
+    static func focusSelected(_ window: Window, allowActivation: Bool,
+                              focusWindow: (Window) async throws -> Void = focus,
+                              activate: (URL) async throws -> Void = { url in
+                                  _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
+                              }) async throws {
+        do { try await focusWindow(window) }
+        catch {
+            guard allowActivation, !Task.isCancelled, window.providerID != nil, let url = window.bundleURL else { throw error }
+            try await activate(url)
+        }
     }
 
     /// Resolve the sidebar's owning window, even if another window of the
