@@ -1210,13 +1210,8 @@ final class AppModel {
             await dictate(text, command: command)
             return
         }
-        // App activation alone may leave a window parked on another workspace.
         if let query = CommandParser.windowAppQuery(command),
-           let window = WindowDirectory.uniqueAppWindow(query, in: await WindowDirectory.all()) {
-            snapshotTask = nil
-            await openTarget(.window(window, score: 1), heard: text, focusInput: false, message: nil, contextID: voiceContextID)
-            return
-        }
+           await routeWindow(command, query: query, heard: text) { return }
         switch command {
         case .type(let body, true):
             await keyboardAction(.pressKey(.enter), heard: text, typing: body)
@@ -1255,7 +1250,8 @@ final class AppModel {
             show(Feedback(heard: text, result: "Not typing", succeeded: false))
             send(.actionFinished)
         case .focusWindow(let name):
-            await openAgent(name, heard: text, windowsOnly: true)
+            show(Feedback(heard: text, result: "Couldn’t find window “\(name)”", succeeded: false))
+            send(.actionFinished)
         case .talkTo(let name):
             await openAgent(name, heard: text, focusInput: true)
         case .tell(let name, let message):
@@ -1267,7 +1263,7 @@ final class AppModel {
                 recordLatency()
                 show(Feedback(heard: text, result: result, succeeded: true))
                 send(.actionFinished)
-            } catch ActionExecutor.Failure.noSuchApp {
+            } catch ActionExecutor.Failure.noSuchApp where CommandParser.normalizedWords(name).last != "beta" {
                 // Not an app: maybe a window title or an agent session ("switch to mercury chat").
                 send(.actionFinished)
                 await openAgent(name, heard: text)
@@ -1314,6 +1310,48 @@ final class AppModel {
                 send(.failed(error.localizedDescription))
             }
         }
+    }
+
+    private func routeWindow(_ command: Command, query: String, heard text: String) async -> Bool {
+        let originalSession = desktopSession.generation
+        let contextID = voiceContextID
+        let key = WindowDirectory.appKey(query)
+        if case .other = command {
+            // Ordinary screen selections should not wait for a provider inventory.
+            guard NSWorkspace.shared.runningApplications.contains(where: {
+                guard let name = $0.localizedName else { return false }
+                let candidate = WindowDirectory.appKey(name)
+                return candidate == key || candidate == key + "beta"
+            }) else { return false }
+        }
+        let windows = await WindowDirectory.all()
+        var installed: [String] = []
+        if windows.contains(where: { WindowDirectory.appKey($0.app) == key + "beta" }) {
+            installed = await ActionExecutor.installedApps().map(\.name)
+        }
+        guard desktopSession.matches(originalSession), voiceContextID == contextID else { return true }
+        var visible: [ScreenElement] = []
+        if case .other = command, desktop.trusted() {
+            if let snapshot = await snapshotTask?.value, Date().timeIntervalSince(snapshot.takenAt) <= 5 {
+                visible = snapshot.elements
+            } else {
+                snapshotTask = Task { [desktop] in await desktop.snapshot() }
+                visible = await snapshotTask?.value?.elements ?? []
+            }
+        }
+        guard desktopSession.matches(originalSession), voiceContextID == contextID else { return true }
+        switch WindowDirectory.route(command, query: query, windows: windows, installed: installed, visible: visible) {
+        case .standard: return false
+        case .ambiguous:
+            snapshotTask = nil
+            show(Feedback(heard: text, result: "Multiple windows match “\(query)”. Say the title or “next window”.", succeeded: false))
+            send(.actionFinished)
+        case .focus(let window, let allowActivation):
+            snapshotTask = nil
+            await openTarget(.window(window, score: 1), heard: text, focusInput: false, message: nil, contextID: contextID,
+                             allowActivation: allowActivation)
+        }
+        return true
     }
 
     // MARK: - Quitting apps
@@ -1467,13 +1505,13 @@ final class AppModel {
 
     /// Finds an agent or window by spoken name: window titles across every app, then sessions
     /// in agent apps' sidebars. The best match wins; a near-exact window title wins outright.
-    private func locateAgent(_ name: String, windowsOnly: Bool) async -> AgentTarget? {
+    private func locateAgent(_ name: String) async -> AgentTarget? {
         let windows = await WindowDirectory.all()
         let bestWindow = windows
             .map { w in (w, max(FuzzyMatcher.score(name, w.title), FuzzyMatcher.score(name, w.app) * 0.9)) }
             .max { $0.1 < $1.1 }
         var best: AgentTarget? = bestWindow.flatMap { $0.1 >= 0.75 ? .window($0.0, score: $0.1) : nil }
-        if windowsOnly || (best?.score ?? 0) >= 0.95 { return best }
+        if (best?.score ?? 0) >= 0.95 { return best }
 
         let apps = NSWorkspace.shared.runningApplications.filter { Self.agentApps.contains($0.localizedName ?? "") }
         for app in apps {
@@ -1499,7 +1537,7 @@ final class AppModel {
     func dryRunLocate(_ names: [String]) async {
         for name in names {
             let started = Date()
-            let target = await locateAgent(name, windowsOnly: false)
+            let target = await locateAgent(name)
             let ms = Int(Date().timeIntervalSince(started) * 1000)
             log.info(target.map { String(format: "Locate “%@” → %@ (%.2f, %d ms)", name, $0.name, $0.score, ms) } ?? "Locate “\(name)” → nothing (\(ms) ms)")
             if let target, let input = await ElementCollector.textInput(pid: target.pid) {
@@ -1515,6 +1553,7 @@ final class AppModel {
         let words = CommandParser.normalizedWords(text).filter { !["the", "a", "an", "my", "please"].contains($0) }
         for lead in [["go", "to"], ["switch", "to"], ["open", "up"], ["open"], ["show"], ["bring", "up"], ["launch"]] where words.starts(with: lead) {
             let rest = words.dropFirst(lead.count)
+            if rest.first == "window" { return nil }
             if !rest.isEmpty { return rest.joined(separator: " ") }
         }
         return nil
@@ -1554,10 +1593,10 @@ final class AppModel {
     }
 
     /// Opens an agent/window, optionally focuses its text input and sends a message.
-    private func openAgent(_ name: String, heard text: String, windowsOnly: Bool = false, focusInput: Bool = false, message: String? = nil) async {
+    private func openAgent(_ name: String, heard text: String, focusInput: Bool = false, message: String? = nil) async {
         let originalSession = desktopSession.generation
         let contextID = voiceContextID
-        let located = await locateAgent(name, windowsOnly: windowsOnly)
+        let located = await locateAgent(name)
         guard desktopSession.matches(originalSession) else { return }
         guard let target = located else {
             log.info("No matching window or agent")
@@ -1568,7 +1607,7 @@ final class AppModel {
         await openTarget(target, heard: text, focusInput: focusInput, message: message, contextID: contextID)
     }
 
-    private func openTarget(_ target: AgentTarget, heard text: String, focusInput: Bool, message: String?, contextID: UUID) async {
+    private func openTarget(_ target: AgentTarget, heard text: String, focusInput: Bool, message: String?, contextID: UUID, allowActivation: Bool = false) async {
         let originalSession = desktopSession.generation
         var provider: WindowDirectory.Window?
         log.info(String(format: "Agent match score %.2f", target.score))
@@ -1578,7 +1617,7 @@ final class AppModel {
             switch target {
             case .window(let window, _):
                 if window.providerID != nil { provider = window }
-                try await WindowDirectory.focus(window)
+                try await WindowDirectory.focusSelected(window, allowActivation: allowActivation)
             case .session(let pid, _, let element, let handle, _):
                 // With a window provider the app may sit on another workspace: focus its window there.
                 if WindowDirectory.provider != nil {

@@ -752,8 +752,11 @@ struct ActionExecutor {
 
     /// Spelling first, then sound-alikes ("cloud" → Claude), then the spoken name minus trailing
     /// words ("cloud code" → "cloud"). Running apps are listed first, so they win ties.
-    private static func bestApp(for name: String, in candidates: [(name: String, url: URL)]) -> (name: String, url: URL)? {
+    static func bestApp(for name: String, in candidates: [(name: String, url: URL)]) -> (name: String, url: URL)? {
+        let key = WindowDirectory.appKey(name)
+        if !key.isEmpty, let exact = candidates.first(where: { WindowDirectory.appKey($0.name) == key }) { return exact }
         var words = CommandParser.normalizedWords(name)
+        if words.last == "beta" { return nil }
         while !words.isEmpty {
             let query = words.joined(separator: " ")
             if let match = FuzzyMatcher.bestMatch(for: query, in: candidates, label: \.name) { return match.item }
@@ -770,7 +773,7 @@ struct ActionExecutor {
 
     /// Apps with a user interface in the usual folders. Background helpers (URL handlers,
     /// agents) are skipped — "switch to Claude" shouldn't launch "Claude Code URL Handler".
-    private static func installedApps() async -> [(name: String, url: URL)] {
+    static func installedApps() async -> [(name: String, url: URL)] {
         if let cache = installedCache, Date().timeIntervalSince(cache.at) < 300 { return cache.apps }
         let apps = await Task.detached { scanInstalledApps() }.value
         installedCache = (apps, Date())

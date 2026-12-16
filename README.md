@@ -330,7 +330,8 @@ Run `MERCURY_TEST_SPEAKER=1 swift test --filter SpeakerProfileTests` for an opti
 | "Go to youtube.com" | Opens the HTTPS address in the default browser |
 | "Type hello world and press enter" | Types the text |
 | "Start dictation … stop dictation" | Dictation mode ("new line", "scratch that", "send it") |
-| "Select T3 Code" / "move focus to T3 Code" | Focuses the matching running app window across AeroSpace workspaces when the match is unique |
+| "Select T3 Code" / "move focus to T3 Code" | Focuses a unique running app window across AeroSpace workspaces. If several windows match, Mercury asks for a title or “next window” |
+| "Focus window named Project Notes" | Prefers an exact window title over an app name. For “select” or “choose” with one matching app window, a visible control with the same name takes priority. |
 | "Switch to Safari" / "switch to the mercury-control window" | Brings that app or window forward |
 | "Quit Discord" | Quits the app |
 | "Talk to the frontend agent" | Opens that agent session and focuses its input |
