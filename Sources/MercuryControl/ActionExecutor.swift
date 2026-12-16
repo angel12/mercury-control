@@ -124,6 +124,18 @@ struct ActionExecutor {
 
     // MARK: - Keyboard
 
+    /// Keep a late application switch from redirecting a verified Return to another process.
+    nonisolated static func postDraftReturn(pid: pid_t) -> Bool {
+        guard AXIsProcessTrusted(), let source = CGEventSource(stateID: .hidSystemState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Return), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Return), keyDown: false) else { return false }
+        down.flags = []
+        up.flags = []
+        down.postToPid(pid)
+        up.postToPid(pid)
+        return true
+    }
+
     private func key(_ code: Int, _ flags: CGEventFlags) {
         let source = CGEventSource(stateID: .hidSystemState)
         for down in [true, false] {
@@ -255,35 +267,91 @@ struct ActionExecutor {
                   hypot(frame.maxX - original.maxX, frame.maxY - original.maxY) <= 10 else { throw Failure.targetChanged }
         }
         if let handle, pressable.contains(element.role) {
-            switch await Self.performPress(handle) {
+            switch try await Self.performPress(handle) {
             case .success: return "Pressed “\(element.label)”"
             case .actionUnsupported, .attributeUnsupported: break
             case let error: throw Failure.pressFailed(error)
             }
         }
-        await Self.click(at: CGPoint(x: element.frame.midX, y: element.frame.midY))
+        let point = CGPoint(x: element.frame.midX, y: element.frame.midY)
+        guard let handle, await Self.click(at: point, handle: handle) else { throw Failure.targetChanged }
         return "Clicked “\(element.label)”"
     }
 
-    nonisolated private static func performPress(_ handle: AXHandle) async -> AXError {
-        await withCheckedContinuation { done in
-            DispatchQueue.global(qos: .userInteractive).async {
-                done.resume(returning: AXUIElementPerformAction(handle.element, kAXPressAction as CFString))
-            }
-        }
+    /// Validate on the same queue as AXPress, after any highlight or confirmation delay.
+    nonisolated static func checkedPress(_ handle: AXHandle, focused: AXUIElement?, owner: AXUIElement?,
+                                         press: () -> AXError) throws -> AXError {
+        guard let expected = handle.window, let focused, let owner,
+              CFEqual(expected, focused), CFEqual(expected, owner) else { throw Failure.targetChanged }
+        return press()
     }
 
-    nonisolated private static func click(at point: CGPoint) async {
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+    nonisolated private static func performPress(_ handle: AXHandle) async throws -> AXError {
+        try await Task.detached(priority: .userInitiated) {
+            let owner: AXUIElement? = Accessibility.attribute(handle.element, kAXWindowAttribute)
+            return try checkedPress(handle, focused: focusedWindow(), owner: owner) {
+                AXUIElementPerformAction(handle.element, kAXPressAction as CFString)
+            }
+        }.value
+    }
+
+    /// A group can be a button in its own right. Missing action metadata is
+    /// insufficient evidence that a child is just part of the row's label.
+    nonisolated static func isPassiveChild(role: String, actions: [String]?) -> Bool {
+        guard ["AXStaticText", "AXGroup", "AXHeading"].contains(role), let actions else { return false }
+        if actions.contains(kAXShowMenuAction as String) { return false }
+        return !actions.contains(kAXPressAction as String)
+    }
+
+    /// AX hit testing may return a label inside the target. Never walk past a
+    /// different actionable child (for example a delete button inside a row).
+    nonisolated static func matchesHit(_ handle: AXHandle, point: CGPoint, frame: CGRect?,
+                                       focusedWindow: AXUIElement?, hit: AXUIElement?,
+                                       passiveParent: (AXUIElement) -> AXUIElement?) -> Bool {
+        guard let original = handle.snapshotFrame, let frame, frame.contains(point),
+              hypot(frame.minX - original.minX, frame.minY - original.minY) <= 10,
+              hypot(frame.maxX - original.maxX, frame.maxY - original.maxY) <= 10,
+              let window = handle.window, let focusedWindow, CFEqual(window, focusedWindow),
+              var current = hit else { return false }
+        for _ in 0..<12 {
+            if CFEqual(current, handle.element) { return true }
+            guard let parent = passiveParent(current) else { return false }
+            current = parent
+        }
+        return false
+    }
+
+    nonisolated static func postClickIfFocused(_ handle: AXHandle, focused: AXUIElement?, post: () -> Void) -> Bool {
+        guard let window = handle.window, let focused, CFEqual(window, focused) else { return false }
+        post()
+        return true
+    }
+
+    nonisolated private static func click(at point: CGPoint, handle: AXHandle) async -> Bool {
+        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
             DispatchQueue.global(qos: .userInteractive).async {
+                let frame = ElementCollector.frame(of: handle.element)
+                let window = focusedWindow()
+                var hit: AXUIElement?
+                guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
+                      matchesHit(handle, point: point, frame: frame, focusedWindow: window, hit: hit, passiveParent: { child in
+                          var actions: CFArray?
+                          guard let role: String = Accessibility.attribute(child, kAXRoleAttribute),
+                                AXUIElementCopyActionNames(child, &actions) == .success,
+                                isPassiveChild(role: role, actions: actions as? [String]) else { return nil }
+                          return Accessibility.attribute(child, kAXParentAttribute)
+                      }) else { return done.resume(returning: false) }
                 let source = CGEventSource(stateID: .hidSystemState)
+                guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+                      let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+                else { return done.resume(returning: false) }
                 CGWarpMouseCursorPosition(point)
-                for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-                    CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
-                        .post(tap: .cghidEventTap)
+                let posted = postClickIfFocused(handle, focused: focusedWindow()) {
+                    down.post(tap: .cghidEventTap)
                     usleep(20_000)
+                    up.post(tap: .cghidEventTap)
                 }
-                done.resume()
+                done.resume(returning: posted)
             }
         }
     }

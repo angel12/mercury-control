@@ -48,8 +48,16 @@ final class AppModel {
     /// Dictation mode: everything heard is typed into the focused field until "stop dictation".
     private(set) var dictating = false
     private var dictatedSinceStart = false
-    /// A message typed into a non-agent app (Messages, Teams…) awaiting "send it".
-    private var pendingSend: (to: String, until: Date, focus: DraftFocus)?
+    /// A draft awaiting "send it".
+    private struct PendingSend: Sendable {
+        let to: String
+        let until: Date
+        let focus: DraftFocus
+        let provider: WindowDirectory.Window?
+        let message: String
+    }
+    private let delivery = DraftDelivery()
+    private var pendingSend: PendingSend?
     /// The element about to be acted on, outlined by the overlay (global top-left coordinates).
     private(set) var highlight: CGRect?
     /// End of speech → action done, for the most recent command.
@@ -352,15 +360,23 @@ final class AppModel {
         let hadDraft = pendingSend != nil
         if let pending = pendingSend {
             pendingSend = nil
-            switch await DraftReply.evaluate(text, until: pending.until, focusMatches: { await pending.focus.matchesCurrent() }) {
+            switch await DraftReply.evaluate(text, command: command, until: pending.until, sendIfValid: { [delivery] in
+                await delivery.deliver(original: pending.focus, provider: pending.provider, message: pending.message,
+                                       confirmedUntil: pending.until) == .sent
+            }) {
             case .focusChanged:
-                show(Feedback(heard: text, result: "Draft left unsent because focus changed", succeeded: false))
+                show(Feedback(heard: text, result: "Draft left unsent — couldn’t verify the text and destination", succeeded: false))
                 send(.actionFinished)
                 return
             case .send:
-                guard await execute(.pressKey(.enter), heard: text) else { return }
                 log.info("Sent draft to \(pending.to)")
                 show(Feedback(heard: text, result: "Sent to \(pending.to)", succeeded: true))
+                send(.actionFinished)
+                return
+            case .clarify:
+                // Never route a vague reply to a visible Send control.
+                pendingSend = pending
+                show(Feedback(heard: text, result: "Say “send it” to send the draft to \(pending.to)", succeeded: false))
                 send(.actionFinished)
                 return
             case .other:
@@ -564,7 +580,7 @@ final class AppModel {
 
     private enum AgentTarget {
         case window(WindowDirectory.Window, score: Double)
-        case session(pid: pid_t, app: String, element: ScreenElement, handle: AXHandle?, score: Double)
+        case session(pid: pid_t, app: String, element: ScreenElement, handle: AXHandle, score: Double)
 
         var score: Double {
             switch self {
@@ -593,6 +609,27 @@ final class AppModel {
         "Terminal", "iTerm2", "Ghostty", "Warp", "Supacode", "Conductor",
     ]
 
+    /// Navigation is never permission to run a session action, even on an exact match.
+    nonisolated static func isSessionCandidate(_ element: ScreenElement, inNavigation: Bool) -> Bool {
+        guard inNavigation, ["AXRow", "AXCell", "AXLink", "AXButton", "AXRadioButton", "AXMenuItem"].contains(element.role) else {
+            return false
+        }
+        let words = CommandParser.normalizedWords(element.label)
+        return (1...10).contains(words.count) && RiskPolicy.actionRisk(words: words) == nil && !isSubAction(words, role: element.role)
+    }
+
+    nonisolated static func currentSession(_ original: ScreenElement, handle: AXHandle,
+                                           snapshot: ScreenSnapshot) -> (element: ScreenElement, handle: AXHandle)? {
+        guard let window = handle.window else { return nil }
+        for item in snapshot.elements where item.label == original.label && item.role == original.role {
+            guard isSessionCandidate(item, inNavigation: snapshot.navigationIDs.contains(item.id)),
+                  let live = snapshot.handles[item.id], let liveWindow = live.window,
+                  CFEqual(window, liveWindow), CFEqual(handle.element, live.element) else { continue }
+            return (item, live)
+        }
+        return nil
+    }
+
     /// Finds an agent or window by spoken name: window titles across every app, then sessions
     /// in agent apps' sidebars. The best match wins; a near-exact window title wins outright.
     private func locateAgent(_ name: String, windowsOnly: Bool) async -> AgentTarget? {
@@ -603,25 +640,22 @@ final class AppModel {
         var best: AgentTarget? = bestWindow.flatMap { $0.1 >= 0.75 ? .window($0.0, score: $0.1) : nil }
         if windowsOnly || (best?.score ?? 0) >= 0.95 { return best }
 
-        let sessionRoles: Set<String> = ["AXButton", "AXLink", "AXRow", "AXCell", "AXRadioButton", "AXMenuItem", "AXStaticText"]
         let apps = NSWorkspace.shared.runningApplications.filter { Self.agentApps.contains($0.localizedName ?? "") }
         for app in apps {
             guard let snapshot = await ElementCollector.snapshot(pid: app.processIdentifier) else { continue }
             // Session names are short; long text is message content, not something to open.
-            let elements = snapshot.elements.filter { sessionRoles.contains($0.role) && $0.label.split(separator: " ").count <= 10 }
+            let elements = snapshot.elements.filter { Self.isSessionCandidate($0, inNavigation: snapshot.navigationIDs.contains($0.id)) }
             if CommandLine.arguments.contains("--locate") {
                 for c in ElementResolver.resolve(name, in: elements).prefix(4) {
                     log.info(String(format: "    %@ %.2f %@ “%@”%@", snapshot.appName, c.score, c.element.role, c.element.label,
                                     c.anchor.map { " near “\($0.label)”" } ?? ""))
                 }
             }
-            // A session's own row beats the "rename"/"delete"/"more" buttons labelled with its name.
-            let ranked = Arbiter.mergeOverlapping(ElementResolver.resolve(name, in: elements))
-                .map { ($0, $0.score * (Self.isSubAction($0.element.label, spokenName: name) ? 0.8 : 1)) }
-                .sorted { $0.1 > $1.1 }
-            guard let (top, score) = ranked.first, score >= 0.8, score > (best?.score ?? 0) else { continue }
+            guard let top = Arbiter.mergeOverlapping(ElementResolver.resolve(name, in: elements)).first,
+                  top.score >= 0.8, top.score > (best?.score ?? 0),
+                  let handle = snapshot.handles[top.element.id] else { continue }
             best = .session(pid: app.processIdentifier, app: snapshot.appName, element: top.element,
-                            handle: snapshot.handles[top.element.id], score: score)
+                            handle: handle, score: top.score)
         }
         return best
     }
@@ -665,10 +699,18 @@ final class AppModel {
     }
 
     /// "Project clone plan, rename session", "More options for …": controls *about* an item.
-    private static func isSubAction(_ label: String, spokenName: String) -> Bool {
-        let actions: Set<String> = ["rename", "delete", "archive", "pin", "unpin", "more", "options", "menu", "remove", "share", "close", "edit", "duplicate"]
-        let spoken = Set(CommandParser.normalizedWords(spokenName))
-        return CommandParser.normalizedWords(label).contains { actions.contains($0) && !spoken.contains($0) }
+    nonisolated private static func isSubAction(_ words: [String], role: String) -> Bool {
+        let actions: Set<String> = ["rename", "pin", "unpin", "more", "options", "menu", "share", "close", "edit", "duplicate"]
+        let objects: Set<String> = ["session", "chat", "thread", "conversation", "project", "item", "options", "menu", "file", "document", "draft", "tab", "tabs", "window", "windows", "all", "message", "messages", "everything"]
+        // A row title can start with a noun like “Share extension”. An embedded
+        // action (“Frontend, share …”) or a management command is not a session.
+        guard let first = words.first else { return true }
+        if words.dropFirst().contains(where: actions.contains) { return true }
+        guard actions.contains(first) else { return false }
+        guard ["AXRow", "AXCell"].contains(role),
+              ["share", "close", "edit", "duplicate"].contains(first) else { return true }
+        let rest = words.dropFirst().drop(while: { $0 == "the" })
+        return rest.isEmpty || rest.contains { objects.contains($0) || ["for", "with", "this", "current", "to"].contains($0) }
     }
 
     /// Opens an agent/window, optionally focuses its text input and sends a message.
@@ -679,15 +721,21 @@ final class AppModel {
             send(.actionFinished)
             return
         }
+        var provider: WindowDirectory.Window?
         log.info(String(format: "Agent match score %.2f", target.score))
         send(.actionStarted)
         do {
             switch target {
             case .window(let window, _):
+                if window.providerID != nil { provider = window }
                 try await WindowDirectory.focus(window)
             case .session(let pid, _, let element, let handle, _):
                 // With a window provider the app may sit on another workspace: focus its window there.
-                if WindowDirectory.provider != nil, let window = await WindowDirectory.all().first(where: { $0.pid == pid }) {
+                if WindowDirectory.provider != nil {
+                    guard let window = await WindowDirectory.sessionWindow(pid: pid, handle: handle) else {
+                        throw ActionExecutor.Failure.focusLost
+                    }
+                    if window.providerID != nil { provider = window }
                     try await WindowDirectory.focus(window)
                 } else if let url = NSRunningApplication(processIdentifier: pid)?.bundleURL {
                     let configuration = NSWorkspace.OpenConfiguration()
@@ -695,35 +743,63 @@ final class AppModel {
                     _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
                 }
                 try? await Task.sleep(for: .milliseconds(150))
-                _ = try await executor.press(element, handle: handle)
+                // Activation can replace the sidebar or bring a different window forward.
+                guard let current = await ElementCollector.snapshot(),
+                      let live = Self.currentSession(element, handle: handle, snapshot: current) else {
+                    throw ActionExecutor.Failure.targetChanged
+                }
+                _ = try await executor.press(live.element, handle: live.handle)
                 try? await Task.sleep(for: .milliseconds(400)) // let the session's view load
+                // Selecting a conversation may retitle the same provider window.
+                if message != nil, let id = provider?.providerID {
+                    guard let updated = await WindowDirectory.sessionWindow(pid: pid, handle: handle),
+                          updated.providerID == id, updated.nativeWindowID == provider?.nativeWindowID else {
+                        throw ActionExecutor.Failure.focusLost
+                    }
+                    provider = updated
+                }
             }
             var result = "Opened \(target.name)"
+            var selectedInput: AXHandle?
             if focusInput || message != nil {
-                guard await focusTextInput(pid: target.pid) else {
+                guard let input = await focusTextInput(pid: target.pid) else {
                     show(Feedback(heard: text, result: "Opened \(target.name), but found no text box", succeeded: false))
                     send(.actionFinished)
                     return
                 }
                 result = "Talking to \(target.name)"
+                selectedInput = input
             }
-            if let message {
+            if let message, let selectedInput {
                 try? await Task.sleep(for: .milliseconds(150))
-                // Agents get the message sent. People (Messages, Teams, Slack…) get a draft:
-                // a misheard word shouldn't go out to someone without a second look.
-                let appName = NSRunningApplication(processIdentifier: target.pid)?.localizedName ?? ""
-                let autoSend = Self.agentApps.contains(appName)
-                guard let original = await DraftFocus.capture(pid: target.pid) else { throw ActionExecutor.Failure.focusLost }
+                let expectedWindow: AXUIElement?
+                switch target {
+                case .session(_, _, _, let handle, _):
+                    expectedWindow = handle.window
+                case .window(let window, _):
+                    expectedWindow = window.element
+                }
+                guard let original = await delivery.capture(pid: target.pid, provider: provider),
+                      original.matchesSelection(selectedInput) else { throw ActionExecutor.Failure.focusLost }
+                if let expectedWindow {
+                    guard CFEqual(expectedWindow, original.window.element) else { throw ActionExecutor.Failure.focusLost }
+                } else if provider == nil {
+                    throw ActionExecutor.Failure.focusLost
+                }
                 _ = try await executor.execute(.type(message, pressEnter: false))
-                guard await original.matchesCurrent() else { throw ActionExecutor.Failure.focusLost }
-                if autoSend { _ = try await executor.execute(.pressKey(.enter)) }
-                if autoSend {
+                switch await delivery.deliver(original: original, provider: provider, message: message) {
+                case .sent:
                     log.info("Sent message (\(message.count) characters)")
                     result = "Sent to \(target.name)"
-                } else {
-                    pendingSend = (target.name, Date().addingTimeInterval(30), original)
+                case .awaitingConfirmation:
+                    pendingSend = PendingSend(to: target.name, until: Date().addingTimeInterval(30),
+                                              focus: original, provider: provider, message: message)
                     log.info("Draft awaiting confirmation (\(message.count) characters)")
                     result = "Drafted — say “send it” to send"
+                case .manual:
+                    result = "Drafted — review and send manually"
+                case .changed:
+                    throw ActionExecutor.Failure.focusLost
                 }
             }
             recordLatency()
@@ -737,16 +813,17 @@ final class AppModel {
     }
 
     /// Focuses the app's text box: AXFocused first, a click on it if the app ignores that.
-    private func focusTextInput(pid: pid_t) async -> Bool {
-        guard let input = await ElementCollector.textInput(pid: pid) else { return false }
-        if input.focused { return true }
+    private func focusTextInput(pid: pid_t) async -> AXHandle? {
+        guard let input = await ElementCollector.textInput(pid: pid) else { return nil }
+        if input.focused { return input.handle }
         let status = await Task.detached { AXUIElementSetAttributeValue(input.handle.element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }.value
         try? await Task.sleep(for: .milliseconds(80))
         let nowFocused = await Task.detached { Accessibility.attribute(input.handle.element, kAXFocusedAttribute) as Bool? ?? false }.value
-        if status == .success && nowFocused { return true }
+        if status == .success && nowFocused { return input.handle }
         let element = ScreenElement(id: 0, role: "AXTextArea", label: "text box", frame: input.frame)
-        guard (try? await executor.press(element, handle: nil)) != nil else { return false }
-        return await Task.detached { Accessibility.attribute(input.handle.element, kAXFocusedAttribute) as Bool? ?? false }.value
+        guard (try? await executor.press(element, handle: input.handle)) != nil else { return nil }
+        let focused = await Task.detached { Accessibility.attribute(input.handle.element, kAXFocusedAttribute) as Bool? ?? false }.value
+        return focused ? input.handle : nil
     }
 
     private func execute(_ command: Command, heard: String) async -> Bool {
@@ -872,6 +949,10 @@ final class AppModel {
             log.info(String(format: "  %.2f %@ “%@”%@", candidate.score, candidate.element.role, candidate.element.label, anchor))
         }
 
+        if candidates.isEmpty, let name = Self.navigationTarget(text) {
+            await openAgentOrApp(name, heard: text)
+            return
+        }
         guard let target = await chooseTarget(text, candidates: candidates, snapshot: snapshot) else { return }
         await act(on: target, handle: snapshot.handles[target.id], heard: text)
     }
@@ -1063,11 +1144,6 @@ final class AppModel {
         switch verdict {
         case .none:
             log.info("No on-screen match (\(text.count) characters)")
-            // "Go to Safari", "open Hermes": not on screen, but maybe an app, window or agent.
-            if let name = Self.navigationTarget(text) {
-                await openAgentOrApp(name, heard: text)
-                return nil
-            }
             show(Feedback(heard: text, result: "Couldn't find that on screen", succeeded: false))
             send(.actionFinished)
             return nil
@@ -1195,6 +1271,10 @@ final class AppModel {
             log.error("Dry run: can't read the front window (Accessibility granted?)")
             return
         }
+        await dryRunResolve(text, snapshot: snapshot)
+    }
+
+    func dryRunResolve(_ text: String, snapshot: ScreenSnapshot) async {
         let elements = snapshot.elements
         let started = Date()
         let windowFrame = snapshot.windowFrame
@@ -1245,11 +1325,18 @@ final class AppModel {
 }
 
 enum DraftReply {
-    case other, focusChanged, send
+    case other, clarify, focusChanged, send
 
-    static func evaluate(_ text: String, until: Date, focusMatches: @Sendable () async -> Bool) async -> Self {
+    static func evaluate(_ text: String, command: Command? = nil, until: Date, sendIfValid: @Sendable () async -> Bool) async -> Self {
         let words = CommandParser.normalizedWords(text).joined(separator: " ")
-        guard Date() < until, WakeWord.draftSendReplies.contains(words) else { return .other }
-        return await focusMatches() ? .send : .focusChanged
+        guard Date() < until else { return .other }
+        // A pending draft must not fall through to global keyboard input.
+        switch command {
+        case .pressKey(.enter), .type(_, pressEnter: true): return .clarify
+        default: break
+        }
+        if ["send", "send that", "send this", "send now", "yes send"].contains(words) { return .clarify }
+        guard WakeWord.draftSendReplies.contains(words) else { return .other }
+        return await sendIfValid() ? .send : .focusChanged
     }
 }

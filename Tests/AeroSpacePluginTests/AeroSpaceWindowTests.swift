@@ -6,9 +6,9 @@ import Testing
     @Test func parsesListWindows() {
         let output = "604\tSafari\t812\t2\tApple — Start Page\n13465\tSafari\t812\t2\tTabs\tin\ttitle\nbad line\n779\tTerminal\t90\t1\t\n"
         #expect(AeroSpaceWindowProvider.parseWindows(output) == [
-            PluginWindow(id: "604", app: "Safari", pid: 812, title: "Apple — Start Page", space: "2"),
-            PluginWindow(id: "13465", app: "Safari", pid: 812, title: "Tabs\tin\ttitle", space: "2"),
-            PluginWindow(id: "779", app: "Terminal", pid: 90, title: "", space: "1"),
+            PluginWindow(id: "604", app: "Safari", pid: 812, title: "Apple — Start Page", space: "2", nativeWindowID: 604),
+            PluginWindow(id: "13465", app: "Safari", pid: 812, title: "Tabs\tin\ttitle", space: "2", nativeWindowID: 13465),
+            PluginWindow(id: "779", app: "Terminal", pid: 90, title: "", space: "1", nativeWindowID: 779),
         ])
     }
 

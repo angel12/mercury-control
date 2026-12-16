@@ -16,6 +16,7 @@ enum WindowDirectory {
         let element: AXUIElement?
         /// Set when the window came from a plugin's window provider, which can focus it on any workspace.
         var providerID: String?
+        var nativeWindowID: CGWindowID?
         var space: String?
 
         /// What a spoken name is matched against: "Claude Code — mercury-control" etc.
@@ -30,11 +31,57 @@ enum WindowDirectory {
         await MainActor.run { provider }
     }
 
+    /// A verification caller must distinguish provider failure from an AX fallback.
+    static func providerInventory() async -> [PluginWindow]? {
+        guard let provider = await currentProvider() else { return nil }
+        return await ask("windows", { await provider.windows() }) ?? nil
+    }
+
     static func all() async -> [Window] {
-        if let provider = await currentProvider(), let windows = await ask("windows", { await provider.windows() }) ?? nil, !windows.isEmpty {
+        if let windows = await providerInventory(), !windows.isEmpty {
             return await providerWindows(windows)
         }
         return await axWindows()
+    }
+
+    /// Resolve the sidebar's owning window, even if another window of the
+    /// same process appears first in the provider's list.
+    static func sessionWindow(pid: pid_t, handle: AXHandle) async -> Window? {
+        guard let inventory = await providerInventory() else { return nil }
+        let candidates = await providerWindows(inventory.filter { $0.pid == pid })
+        return await Task.detached {
+            guard let owner = handle.window,
+                  let title: String = Accessibility.attribute(owner, kAXTitleAttribute),
+                  let windows: [AXUIElement] = Accessibility.attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute),
+                  windows.contains(where: { CFEqual($0, owner) }) else { return nil }
+            let titles: [String?] = windows.map { Accessibility.attribute($0, kAXTitleAttribute) }
+            return sessionWindow(pid: pid, title: title, axTitles: titles, candidates: candidates)
+        }.value
+    }
+
+    static func sessionWindow(pid: pid_t, title: String, axTitles: [String?], candidates: [Window]) -> Window? {
+        guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !axTitles.contains(nil), axTitles.filter({ $0 == title }).count == 1 else { return nil }
+        let matches = candidates.filter { $0.pid == pid && $0.title == title }
+        guard matches.count == 1, let match = matches.first, match.providerID != nil else { return nil }
+        return match
+    }
+
+    /// A provider query can complete before AX catches up. Consult WindowServer
+    /// directly after the AX read, without waiting for another CLI round trip.
+    static func frontWindowID(pid: pid_t) -> CGWindowID? {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                    kCGNullWindowID) as? [[String: Any]] else { return nil }
+        return frontWindowID(pid: pid, windows: list)
+    }
+
+    static func frontWindowID(pid: pid_t, windows: [[String: Any]]) -> CGWindowID? {
+        for window in windows where window[kCGWindowOwnerPID as String] as? pid_t == pid
+            && window[kCGWindowLayer as String] as? Int == 0 {
+            return window[kCGWindowNumber as String] as? CGWindowID
+        }
+        return nil
     }
 
     static func focusedSpace() async -> String? {
@@ -65,7 +112,7 @@ enum WindowDirectory {
         }
         return windows.map { w in
             Window(app: w.app, pid: w.pid, bundleURL: urls[w.pid] ?? nil, title: w.title, frame: .zero,
-                   minimized: false, element: nil, providerID: w.id, space: w.space)
+                   minimized: false, element: nil, providerID: w.id, nativeWindowID: w.nativeWindowID, space: w.space)
         }
     }
 

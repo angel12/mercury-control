@@ -29,35 +29,57 @@ final class S1Service {
         case decide
     }
 
-    var mode: Mode = Mode(rawValue: UserDefaults.standard.string(forKey: "s1Mode") ?? "") ?? .shadow {
-        didSet { UserDefaults.standard.set(mode.rawValue, forKey: "s1Mode") }
+    private let defaults: UserDefaults
+    private let root: URL
+    private let logURL: URL
+    private let disabledByFlag: Bool
+
+    init(defaults: UserDefaults = .standard, root: URL = S1Service.defaultRoot,
+         logURL: URL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/MercuryControl-s1.log"),
+         disabledByFlag: Bool = CommandLine.arguments.contains("--no-s1")) {
+        self.defaults = defaults
+        self.root = root
+        self.logURL = logURL
+        self.disabledByFlag = disabledByFlag
+        mode = Mode(rawValue: defaults.string(forKey: "s1Mode") ?? "") ?? .shadow
     }
-    private var process: Process?
+
+    var mode: Mode {
+        didSet {
+            defaults.set(mode.rawValue, forKey: "s1Mode")
+            if mode != oldValue { start() }
+        }
+    }
+    private(set) var process: Process?
     private var input: FileHandle?
     private let writer = DispatchQueue(label: "com.mercurycontrol.s1.requests")
     private var pending: [UUID: CheckedContinuation<Reply, Error>] = [:]
     private let log = Log("s1")
 
-    static let root = FileManager.default.homeDirectoryForCurrentUser
+    static let defaultRoot = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent("Library/Application Support/MercuryControl/s1")
 
-    private var python: URL { Self.root.appendingPathComponent("venv/bin/python") }
-    private var server: URL { Self.root.appendingPathComponent("server.py") }
-    private var adapter: URL { Self.root.appendingPathComponent("models/cua-s1-4b-0.2") }
+    private var python: URL { root.appendingPathComponent("venv/bin/python") }
+    private var server: URL { root.appendingPathComponent("server.py") }
+    private var adapter: URL { root.appendingPathComponent("models/cua-s1-4b-0.2") }
 
     var isInstalled: Bool {
         [python, server, adapter].allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     func start() {
-        guard !CommandLine.arguments.contains("--no-s1") else { state = .disabled; return }
-        guard isInstalled else { state = .notInstalled; return }
+        guard !disabledByFlag, mode != .off else {
+            stop()
+            return
+        }
         guard process == nil else { return }
+        guard isInstalled else { state = .notInstalled; return }
         state = .starting
         launch()
     }
 
     func stop() {
+        state = .disabled
         let child = process
         process = nil
         input = nil
@@ -71,14 +93,13 @@ final class S1Service {
     }
 
     private func launch() {
-        let logURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/MercuryControl-s1.log")
         FileManager.default.createFile(atPath: logURL.path, contents: nil)
         let output = try? FileHandle(forWritingTo: logURL)
 
         let process = Process()
         process.executableURL = python
         process.arguments = [server.path, "--stdio"]
-        process.currentDirectoryURL = Self.root
+        process.currentDirectoryURL = root
         var environment = ProcessInfo.processInfo.environment
         environment["PYTORCH_ENABLE_MPS_FALLBACK"] = "1" // ops MPS lacks fall back to CPU
         environment["TOKENIZERS_PARALLELISM"] = "false"
@@ -112,8 +133,9 @@ final class S1Service {
                     }
                     // Drain the final ready/error response before reporting EOF.
                     guard let self, self.process === process else { return }
+                    let previous = self.state
                     self.stop()
-                    if case .failed = self.state { return }
+                    if case .failed = previous { self.state = previous; return }
                     self.state = .failed("S1 helper disconnected")
                     self.log.error("S1 helper disconnected; see ~/Library/Logs/MercuryControl-s1.log")
                 } catch {

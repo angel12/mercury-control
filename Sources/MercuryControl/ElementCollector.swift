@@ -7,6 +7,7 @@ import MercuryCore
 struct ScreenSnapshot: Sendable {
     let elements: [ScreenElement]
     let handles: [Int: AXHandle]
+    let navigationIDs: Set<Int>
     let appName: String
     let windowFrame: CGRect
     let takenAt: Date
@@ -67,7 +68,7 @@ enum ElementCollector {
                 }
                 walk(window, 0)
                 let pick = found.first { $0.2 } ?? found.max { $0.1.maxY < $1.1.maxY }
-                done.resume(returning: pick.map { (AXHandle(element: $0.0), $0.1, $0.2) })
+                done.resume(returning: pick.map { (AXHandle(element: $0.0, snapshotFrame: $0.1, window: window), $0.1, $0.2) })
             }
         }
     }
@@ -88,11 +89,12 @@ enum ElementCollector {
               let windowFrame = frame(of: window)
         else { return nil }
 
-        var walker = Walker(visible: windowFrame)
+        var walker = Walker(visible: windowFrame, window: window)
         walker.visit(window, depth: 0)
         return ScreenSnapshot(
             elements: walker.elements,
             handles: walker.handles,
+            navigationIDs: walker.navigationIDs,
             appName: appName,
             windowFrame: windowFrame,
             takenAt: Date(),
@@ -102,23 +104,25 @@ enum ElementCollector {
 
     private struct Walker {
         let visible: CGRect
+        let window: AXUIElement
+        var navigationIDs: Set<Int> = []
         var elements: [ScreenElement] = []
         var handles: [Int: AXHandle] = [:]
         var visited = 0
         /// Safari reaches some table cells through more than one parent.
         var seen: Set<String> = []
 
-        init(visible: CGRect) { self.visible = visible }
-
         /// Returns the subtree's text, so a link with no label of its own can be named by the
         /// text inside it ("What Manuel Neuer did in 2014…"), and the frame that text occupies.
         @discardableResult
-        mutating func visit(_ element: AXUIElement, depth: Int) -> (text: String, textFrame: CGRect?) {
+        mutating func visit(_ element: AXUIElement, depth: Int, inNavigation: Bool = false) -> (text: String, textFrame: CGRect?) {
             guard visited < ElementCollector.maxElements, depth < ElementCollector.maxDepth else { return ("", nil) }
             visited += 1
 
             let attrs = ElementCollector.attributes(element)
             let role = attrs.role
+            let navigation = inNavigation || ["AXSidebar", "AXLandmarkNavigation", "AXSourceList"].contains(attrs.subrole)
+                || role == "AXOutline"
             // Prune subtrees that are scrolled out of view. Zero-size groups are often just
             // wrappers, so only prune on a real frame.
             if let frame = attrs.frame, frame.width > 0, frame.height > 0, !frame.intersects(visible) { return ("", nil) }
@@ -126,7 +130,7 @@ enum ElementCollector {
             var childText: [String] = []
             var textFrame: CGRect?
             for child in attrs.children {
-                let result = visit(child, depth: depth + 1)
+                let result = visit(child, depth: depth + 1, inNavigation: navigation)
                 if !result.text.isEmpty { childText.append(result.text) }
                 if let f = result.textFrame { textFrame = textFrame.map { $0.union(f) } ?? f }
             }
@@ -151,7 +155,8 @@ enum ElementCollector {
                seen.insert("\(role)|\(label)|\(frame)").inserted {
                 let id = elements.count + 1
                 elements.append(ScreenElement(id: id, role: role, label: label, frame: frame.intersection(visible)))
-                handles[id] = AXHandle(element: element, snapshotFrame: attrs.frame)
+                if navigation { navigationIDs.insert(id) }
+                handles[id] = AXHandle(element: element, snapshotFrame: attrs.frame, window: window)
             }
 
             // Text bubbles up to the nearest labelled ancestor; actionable nodes consume it.
@@ -162,6 +167,7 @@ enum ElementCollector {
 
     private struct Attributes {
         var role = ""
+        var subrole = ""
         var label = ""
         var frame: CGRect?
         var children: [AXUIElement] = []
@@ -171,11 +177,11 @@ enum ElementCollector {
     private static func attributes(_ element: AXUIElement) -> Attributes {
         let names = [
             kAXRoleAttribute, kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute,
-            kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute, kAXPlaceholderValueAttribute,
+            kAXPositionAttribute, kAXSizeAttribute, kAXChildrenAttribute, kAXPlaceholderValueAttribute, kAXSubroleAttribute,
         ] as CFArray
         var values: CFArray?
         guard AXUIElementCopyMultipleAttributeValues(element, names, AXCopyMultipleAttributeOptions(), &values) == .success,
-              let array = values as? [Any], array.count == 8
+              let array = values as? [Any], array.count == CFArrayGetCount(names)
         else { return Attributes() }
 
         func string(_ i: Int) -> String {
@@ -183,6 +189,7 @@ enum ElementCollector {
         }
         var attrs = Attributes()
         attrs.role = string(0)
+        attrs.subrole = string(8)
         // Text fields' values are what the user typed — not a name for the field.
         let isField = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"].contains(attrs.role)
         let candidates = [string(1), string(2), isField ? "" : string(3), string(7)]

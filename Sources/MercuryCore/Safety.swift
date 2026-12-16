@@ -33,6 +33,12 @@ public enum RiskPolicy {
         let words = CommandParser.normalizedWords(label)
         if ["AXRow", "AXCell", "AXOutline", "AXOutlineItem"].contains(role), words == ["trash"] || words == ["archive"] { return nil }
         guard !words.isEmpty, (words.count <= maxWords || (actionRoles.contains(role) && role != "AXLink")) else { return nil }
+        return actionRisk(words: words)
+    }
+
+    /// Session navigation can activate even a long row or link. Do not apply the
+    /// ordinary content-length exemption when deciding whether to open it.
+    public static func actionRisk(words: [String]) -> String? {
         if let word = words.first(where: riskyWords.contains) { return word }
         for phrase in riskyPhrases {
             for start in 0...max(0, words.count - phrase.count) where Array(words.dropFirst(start).prefix(phrase.count)) == phrase {
@@ -73,7 +79,7 @@ extension CommandParser {
 /// Optional wake word for always-on listening: only utterances that start with "Mercury"
 /// (or "hey/ok Mercury") are treated as commands, so the TV and other people are ignored.
 public enum WakeWord {
-    public static let draftSendReplies: Set<String> = ["send it", "send", "send that", "yes send it", "send the message"]
+    public static let draftSendReplies: Set<String> = ["send it", "yes send it", "send the message"]
 
     public static func permitsDraftReply(_ text: String, until: Date?, now: Date) -> Bool {
         guard let until, now < until else { return false }

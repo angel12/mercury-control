@@ -82,7 +82,7 @@ Overlay (screen border, gaze dot, mascot) ◄── status
    <agent> to <message>", "start/stop typing" (or "dictation"; with "send it", "new line", "scratch that").
    Agents are found by window title across all apps (AX), then by session entries in agent apps'
    sidebars (Claude, Hermes, Codex, terminals, editors); sub-action buttons ("…, rename session")
-   are penalised. "tell" auto-sends only to agent apps; elsewhere (Messages, Teams…) it drafts and
+   are excluded. "tell" auto-sends only in recognized ChatGPT or Claude composers. Elsewhere it drafts and
    waits for "send it". "switch to X" / "go to X" / "open X" fall back from apps to windows/agents.
    AeroSpace (the AeroSpacePlugin, when the CLI is installed): windows listed and focused across all workspaces, plus voice
    workspace control — "switch to workspace 3 / C / charlie", next/previous/last workspace,

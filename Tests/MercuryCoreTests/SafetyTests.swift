@@ -127,3 +127,14 @@ import Testing
         #expect(WakeWord.permitsDraftReply("Send it!", until: expiry, now: now) == (offset < 0))
     }
 }
+
+@Test func bareAndVagueSendDoNotBypassWakeWord() {
+    let expiry = Date().addingTimeInterval(30)
+    let now = Date()
+    for phrase in ["send", "Send.", "send that", "send this", "send now", "yes send", "Mercury, send"] {
+        #expect(!WakeWord.permitsDraftReply(phrase, until: expiry, now: now))
+    }
+    for phrase in ["send it", "Yes, send it.", "send the message"] {
+        #expect(WakeWord.permitsDraftReply(phrase, until: expiry, now: now))
+    }
+}
