@@ -14,7 +14,7 @@ It's an open reimplementation of the idea shown in [@AxelMtbr's demo](https://x.
 - **Two ways to listen.** Always-on, with voice detection and an optional "Mercury" wake word. Or hold **Right Option** to talk.
 - **Click anything visible.** It collects the front window's clickable elements, fuzzy-matches what you said against their labels, and presses the best one. A misheard name usually still lands, because matching uses the labels on screen.
 - **Fixed commands.** Scroll, go back/forward, open/close/switch tabs, reload, undo, open a URL, type text, press keys, dictate, switch apps and windows, quit apps.
-- **Agent switching.** *"Talk to <agent>"* and *"tell <agent> to <message>"* find agent sessions by window title or by entries in the sidebar of apps like Claude, Codex, terminals and editors.
+- **Agent switching.** *"Talk to <agent>"* and *"tell <agent> to <message>"* find agent sessions by window title or by entries in the sidebar of apps like Claude, Codex, terminals and editors. Session lookup requires a visible navigation area in the accessibility tree and skips risky controls.
 - **[AeroSpace](https://github.com/nikitabobko/AeroSpace) integration** (when installed). Switch workspaces, move windows between workspaces and monitors, join and split windows, and change layouts by voice.
 - **Optional Cua S1 tie-breaker.** A local [Cua S1](https://github.com/trycua/cua/tree/main/libs/cua-s1) model on MLX picks the target when the fuzzy matcher is unsure. It decides in about 160–320 ms on an M4 Max.
 - **Optional eye tracking.** Webcam gaze via Apple Vision with 9-point calibration. It powers *"click this"*, *"focus this window"*, scrolling the window you're looking at, and breaking ties between identical buttons.
@@ -59,7 +59,7 @@ scripts/install-s1.sh
 
 This sets up a Python 3.12 environment, downloads Qwen3.5-4B and the `cua-s1-4b-0.2` adapter (about 10 GB), merges the adapter and converts the result to 8-bit MLX. Everything goes under `~/Library/Application Support/MercuryControl/s1`; delete that folder to uninstall. The app starts and stops the helper process and exchanges requests through private pipes.
 
-S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choice and logs what S1 would have picked. To let S1 make the decision, switch it to **Decide** in the menu or in Settings.
+S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choice and logs what S1 would have picked. To let S1 make the decision, switch it to **Decide** in the menu or in Settings. **Off** stops the helper and keeps it from loading at startup.
 
 ## Usage
 
@@ -83,7 +83,7 @@ S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choic
 | "Switch to Safari" / "switch to the mercury-control window" | Brings that app or window forward |
 | "Quit Discord" | Quits the app |
 | "Talk to the frontend agent" | Opens that agent session and focuses its input |
-| "Tell the frontend agent to run the tests" | Sends the message to the agent |
+| "Tell the frontend agent to run the tests" | Sends in a recognized ChatGPT or Claude composer. Elsewhere, review the draft and say "send it" within 30 seconds |
 | "Switch to workspace 3" / "move this window to workspace 2" | AeroSpace workspaces |
 | "Join with left" / "layout tiles" | AeroSpace layout |
 | "Click this" / "focus this window" | Acts on what you're looking at (eye tracking) |

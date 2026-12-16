@@ -50,8 +50,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             exit(0)
         }
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.5)
-        PluginRegistry.shared.start()
         overlay = OverlayController(model: model, mascot: mascot)
+        let args = CommandLine.arguments
+        if let i = args.firstIndex(of: "--resolve"), i + 1 < args.count {
+            // A diagnostic launch must not listen for or execute unrelated speech.
+            model.s1.start()
+            let phrase = args[i + 1]
+            Task { [model] in
+                try? await Task.sleep(for: .seconds(1))
+                await model.dryRunResolve(phrase)
+            }
+            return
+        }
+        PluginRegistry.shared.start()
         mascotController = MascotController(model: model, mascot: mascot) { [weak self] tab in self?.showSettings(tab) }
         hotkey = GlobalHotkey { [model] in model.send(.toggleMute) }
         model.start()
@@ -63,7 +74,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 : "\(names) found — their plugins are on. Turn them off in Settings → Plugins.")
         }
         _ = gazeDot
-        let args = CommandLine.arguments
         if let i = args.firstIndex(of: "--locate"), i + 1 < args.count {
             let names = args[i + 1].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }
             Task { [model] in await model.dryRunLocate(names) }
@@ -81,13 +91,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             Task { [model] in await model.gaze.refit(from: url) }
         } else if args.contains("--gaze-probe") {
             Task { [model] in await model.gaze.probe() }
-        } else if let i = args.firstIndex(of: "--resolve"), i + 1 < args.count {
-            // Dev aid: show what a phrase would click in the front window, without clicking.
-            let phrase = args[i + 1]
-            Task { [model] in
-                try? await Task.sleep(for: .seconds(1))
-                await model.dryRunResolve(phrase)
-            }
         } else if let i = args.firstIndex(of: "--say"), i + 1 < args.count {
             // Dev aid: run phrases ("a|b|c", 3 s apart) through the command path as if spoken.
             let phrases = args[i + 1].split(separator: "|").map(String.init)

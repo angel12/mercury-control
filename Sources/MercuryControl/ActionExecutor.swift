@@ -261,7 +261,8 @@ struct ActionExecutor {
             case let error: throw Failure.pressFailed(error)
             }
         }
-        await Self.click(at: CGPoint(x: element.frame.midX, y: element.frame.midY))
+        let point = CGPoint(x: element.frame.midX, y: element.frame.midY)
+        guard let handle, await Self.click(at: point, handle: handle) else { throw Failure.targetChanged }
         return "Clicked “\(element.label)”"
     }
 
@@ -273,9 +274,36 @@ struct ActionExecutor {
         }
     }
 
-    nonisolated private static func click(at point: CGPoint) async {
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+    /// AX hit testing may return a label inside the target. Never walk past a
+    /// different actionable child (for example a delete button inside a row).
+    nonisolated static func matchesHit(_ handle: AXHandle, point: CGPoint, frame: CGRect?,
+                                       focusedWindow: AXUIElement?, hit: AXUIElement?,
+                                       passiveParent: (AXUIElement) -> AXUIElement?) -> Bool {
+        guard let original = handle.snapshotFrame, let frame, frame.contains(point),
+              hypot(frame.minX - original.minX, frame.minY - original.minY) <= 10,
+              hypot(frame.maxX - original.maxX, frame.maxY - original.maxY) <= 10,
+              let window = handle.window, let focusedWindow, CFEqual(window, focusedWindow),
+              var current = hit else { return false }
+        for _ in 0..<12 {
+            if CFEqual(current, handle.element) { return true }
+            guard let parent = passiveParent(current) else { return false }
+            current = parent
+        }
+        return false
+    }
+
+    nonisolated private static func click(at point: CGPoint, handle: AXHandle) async -> Bool {
+        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
             DispatchQueue.global(qos: .userInteractive).async {
+                let frame = ElementCollector.frame(of: handle.element)
+                let window = focusedWindow()
+                var hit: AXUIElement?
+                guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit) == .success,
+                      matchesHit(handle, point: point, frame: frame, focusedWindow: window, hit: hit, passiveParent: { child in
+                          guard let role: String = Accessibility.attribute(child, kAXRoleAttribute),
+                                ["AXStaticText", "AXGroup", "AXHeading"].contains(role) else { return nil }
+                          return Accessibility.attribute(child, kAXParentAttribute)
+                      }) else { return done.resume(returning: false) }
                 let source = CGEventSource(stateID: .hidSystemState)
                 CGWarpMouseCursorPosition(point)
                 for type in [CGEventType.leftMouseDown, .leftMouseUp] {
@@ -283,7 +311,7 @@ struct ActionExecutor {
                         .post(tap: .cghidEventTap)
                     usleep(20_000)
                 }
-                done.resume()
+                done.resume(returning: true)
             }
         }
     }

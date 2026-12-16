@@ -41,6 +41,7 @@ enum Accessibility {
 struct AXHandle: @unchecked Sendable {
     let element: AXUIElement
     var snapshotFrame: CGRect? = nil
+    var window: AXUIElement? = nil
 }
 
 /// The focused editor and its conversation when Mercury typed a draft.
@@ -49,10 +50,27 @@ struct DraftFocus: Sendable {
     let window: AXHandle
     let input: AXHandle
     let title: String
+    var verifiedComposer = false
+
+    /// A terminal or editor can expose the same AX role as a chat composer.
+    static func isComposer(bundleID: String?, role: String, placeholder: String?) -> Bool {
+        guard role == "AXTextArea", let placeholder else { return false }
+        let hint = placeholder.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch bundleID {
+        case "com.openai.chat": return ["message chatgpt", "ask anything"].contains(hint)
+        case "com.anthropic.claudefordesktop": return ["message claude", "reply to claude...", "reply to claude…"].contains(hint)
+        default: return false
+        }
+    }
+
+    func matchesSelection(_ selected: AXHandle) -> Bool {
+        guard let selectedWindow = selected.window else { return false }
+        return CFEqual(selectedWindow, window.element) && CFEqual(selected.element, input.element)
+    }
 
     static func capture(pid: pid_t) async -> DraftFocus? {
         await Task.detached {
-            guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
+            guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier == pid else { return nil }
             let app = AXUIElementCreateApplication(pid)
             guard let window: AXUIElement = Accessibility.attribute(app, kAXFocusedWindowAttribute),
                   let input: AXUIElement = Accessibility.attribute(app, kAXFocusedUIElementAttribute),
@@ -61,7 +79,8 @@ struct DraftFocus: Sendable {
                   let title: String = Accessibility.attribute(window, kAXTitleAttribute)
             else { return nil }
             return DraftFocus(pid: pid, window: AXHandle(element: window), input: AXHandle(element: input),
-                              title: title)
+                              title: title, verifiedComposer: isComposer(bundleID: front.bundleIdentifier, role: role,
+                                  placeholder: Accessibility.attribute(input, kAXPlaceholderValueAttribute)))
         }.value
     }
 
