@@ -39,7 +39,7 @@ actor DraftDelivery {
         guard let provider else { return read(pid, nil, nil) }
         guard await providerMatches(provider), let first = read(pid, provider, nil),
               await providerMatches(provider), let last = read(pid, provider, nil),
-              first.sameInput(as: last), frontWindowID(pid) == provider.nativeWindowID else { return nil }
+              first.sameConversation(as: last), frontWindowID(pid) == provider.nativeWindowID else { return nil }
         return last
     }
 

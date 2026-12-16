@@ -82,39 +82,59 @@ struct DraftFocus: Sendable {
         return CFEqual(selectedWindow, window.element) && CFEqual(selected.element, input.element)
     }
 
+    /// Supplies each Accessibility copy. Tests use this to change attributes while one read is in progress.
+    protocol AXReader {
+        func frontmost() -> (pid: pid_t, bundleID: String?)?
+        func attribute<T>(_ element: AXUIElement, _ name: String) -> T?
+    }
+
     /// Synchronous so the delivery worker can post Return immediately after verification.
     static func read(pid: pid_t, provider: WindowDirectory.Window?, expectedDraft: String?) -> DraftFocus? {
-        guard let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier == pid else { return nil }
+        read(pid: pid, provider: provider, expectedDraft: expectedDraft, reader: LiveDraftAX())
+    }
+
+    static func read<R: AXReader>(pid: pid_t, provider: WindowDirectory.Window?, expectedDraft: String?, reader: R) -> DraftFocus? {
+        guard let front = reader.frontmost(), front.pid == pid else { return nil }
         let app = AXUIElementCreateApplication(pid)
-        guard let window: AXUIElement = Accessibility.attribute(app, kAXFocusedWindowAttribute),
-              let input: AXUIElement = Accessibility.attribute(app, kAXFocusedUIElementAttribute),
-              let role: String = Accessibility.attribute(input, kAXRoleAttribute),
+        guard let window: AXUIElement = reader.attribute(app, kAXFocusedWindowAttribute),
+              let input: AXUIElement = reader.attribute(app, kAXFocusedUIElementAttribute),
+              let role: String = reader.attribute(input, kAXRoleAttribute),
               ["AXTextArea", "AXTextField", "AXComboBox"].contains(role),
-              let title: String = Accessibility.attribute(window, kAXTitleAttribute)
+              let openingTitle: String = reader.attribute(window, kAXTitleAttribute)
         else { return nil }
-        let placeholder: String? = Accessibility.attribute(input, kAXPlaceholderValueAttribute)
-        var focus = DraftFocus(pid: pid, window: AXHandle(element: window), input: AXHandle(element: input),
-                               title: title, verifiedComposer: isComposer(bundleID: front.bundleIdentifier,
-                                                                        role: role, placeholder: placeholder),
-                               document: Accessibility.attribute(window, kAXDocumentAttribute),
-                               inputDescription: Accessibility.attribute(input, kAXDescriptionAttribute),
-                               placeholder: placeholder, providerID: provider?.providerID)
+        func snapshot(title: String) -> DraftFocus {
+            let document: String? = reader.attribute(window, kAXDocumentAttribute)
+            let description: String? = reader.attribute(input, kAXDescriptionAttribute)
+            let placeholder: String? = reader.attribute(input, kAXPlaceholderValueAttribute)
+            return DraftFocus(pid: pid, window: AXHandle(element: window), input: AXHandle(element: input),
+                              title: title, verifiedComposer: isComposer(bundleID: front.bundleID, role: role,
+                                                                       placeholder: placeholder),
+                              document: document, inputDescription: description,
+                              placeholder: placeholder, providerID: provider?.providerID)
+        }
+        let opening = snapshot(title: openingTitle)
         if let provider {
-            guard let windows: [AXUIElement] = Accessibility.attribute(app, kAXWindowsAttribute),
+            guard let windows: [AXUIElement] = reader.attribute(app, kAXWindowsAttribute),
                   windows.contains(where: { CFEqual($0, window) }) else { return nil }
-            let titles: [String] = windows.compactMap { Accessibility.attribute($0, kAXTitleAttribute) }
-            guard titles.count == windows.count, focus.matchesProviderWindow(provider, titles: titles) else { return nil }
+            let titles: [String] = windows.compactMap { reader.attribute($0, kAXTitleAttribute) }
+            guard titles.count == windows.count, opening.matchesProviderWindow(provider, titles: titles) else { return nil }
         }
-        // Never retain or log the contents of a different conversation.
+        // Keep only the comparison result, never another conversation's text.
+        let matchedAtStart = expectedDraft.map { matchesDraft(reader.attribute(input, kAXValueAttribute), expected: $0) }
+        guard reader.frontmost()?.pid == pid,
+              let liveWindow: AXUIElement = reader.attribute(app, kAXFocusedWindowAttribute),
+              let liveInput: AXUIElement = reader.attribute(app, kAXFocusedUIElementAttribute),
+              CFEqual(window, liveWindow), CFEqual(input, liveInput)
+        else { return nil }
+        guard let title: String = reader.attribute(window, kAXTitleAttribute) else { return nil }
+        var focus = snapshot(title: title)
+        guard opening.sameConversation(as: focus) else { return nil }
+        // A reused editor can change while AX is answering the focus queries.
+        // Read the value last and require both copies to match the intended draft.
         if let expectedDraft {
-            let value: String? = Accessibility.attribute(input, kAXValueAttribute)
-            focus.draftMatches = Self.matchesDraft(value, expected: expectedDraft)
+            let value: String? = reader.attribute(input, kAXValueAttribute)
+            focus.draftMatches = matchedAtStart == true && matchesDraft(value, expected: expectedDraft)
         }
-        // AX reads can take several round trips. Recheck focus after reading the draft.
-        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
-              let liveWindow: AXUIElement = Accessibility.attribute(app, kAXFocusedWindowAttribute),
-              let liveInput: AXUIElement = Accessibility.attribute(app, kAXFocusedUIElementAttribute),
-              CFEqual(window, liveWindow), CFEqual(input, liveInput) else { return nil }
         return focus
     }
 
@@ -141,9 +161,24 @@ struct DraftFocus: Sendable {
     }
 
     /// Editors may be reused across channels without a window title change.
-    func canSend(_ current: Self) -> Bool {
-        hasConversationContext && sameInput(as: current) && providerID == current.providerID && document == current.document
+    func sameConversation(as current: Self) -> Bool {
+        sameInput(as: current) && providerID == current.providerID && document == current.document
             && inputDescription == current.inputDescription && placeholder == current.placeholder
-            && verifiedComposer == current.verifiedComposer && current.draftMatches
+            && verifiedComposer == current.verifiedComposer
+    }
+
+    func canSend(_ current: Self) -> Bool {
+        hasConversationContext && sameConversation(as: current) && current.draftMatches
+    }
+}
+
+private struct LiveDraftAX: DraftFocus.AXReader {
+    func frontmost() -> (pid: pid_t, bundleID: String?)? {
+        guard let app = NSWorkspace.shared.frontmostApplication else { return nil }
+        return (app.processIdentifier, app.bundleIdentifier)
+    }
+
+    func attribute<T>(_ element: AXUIElement, _ name: String) -> T? {
+        Accessibility.attribute(element, name)
     }
 }
