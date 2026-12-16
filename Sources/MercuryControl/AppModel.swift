@@ -1210,6 +1210,13 @@ final class AppModel {
             await dictate(text, command: command)
             return
         }
+        // App activation alone may leave a window parked on another workspace.
+        if let query = CommandParser.windowAppQuery(command),
+           let window = WindowDirectory.uniqueAppWindow(query, in: await WindowDirectory.all()) {
+            snapshotTask = nil
+            await openTarget(.window(window, score: 1), heard: text, focusInput: false, message: nil, contextID: voiceContextID)
+            return
+        }
         switch command {
         case .type(let body, true):
             await keyboardAction(.pressKey(.enter), heard: text, typing: body)
@@ -1558,6 +1565,11 @@ final class AppModel {
             send(.actionFinished)
             return
         }
+        await openTarget(target, heard: text, focusInput: focusInput, message: message, contextID: contextID)
+    }
+
+    private func openTarget(_ target: AgentTarget, heard text: String, focusInput: Bool, message: String?, contextID: UUID) async {
+        let originalSession = desktopSession.generation
         var provider: WindowDirectory.Window?
         log.info(String(format: "Agent match score %.2f", target.score))
         send(.actionStarted)

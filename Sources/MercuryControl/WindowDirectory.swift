@@ -44,6 +44,26 @@ enum WindowDirectory {
         return await axWindows()
     }
 
+    /// Speech recognition can split letter-number names, e.g. “T three Code”.
+    /// Keep this separate from fuzzy app launching and message destinations.
+    static func uniqueAppWindow(_ query: String, in windows: [Window]) -> Window? {
+        func key(_ name: String) -> String {
+            var words = CommandParser.normalizedWords(name)
+            if words.last == "beta", words.count > 1 { words.removeLast() }
+            let digits = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+            if words.count >= 2, ["tea", "tee"].contains(words[0]),
+               digits.contains(words[1]) || Int(words[1]) != nil { words[0] = "t" }
+            for i in words.indices where i > 0 && words[i - 1].count == 1 {
+                if let digit = digits.firstIndex(of: words[i]) { words[i] = String(digit) }
+            }
+            return words.joined()
+        }
+        let spoken = key(query)
+        guard !spoken.isEmpty else { return nil }
+        let matches = windows.filter { key($0.app) == spoken }
+        return matches.count == 1 ? matches.first : nil
+    }
+
     /// Resolve the sidebar's owning window, even if another window of the
     /// same process appears first in the provider's list.
     static func sessionWindow(pid: pid_t, handle: AXHandle) async -> Window? {
