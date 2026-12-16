@@ -30,8 +30,14 @@ enum WindowDirectory {
         await MainActor.run { provider }
     }
 
+    /// A verification caller must distinguish provider failure from an AX fallback.
+    static func providerInventory() async -> [PluginWindow]? {
+        guard let provider = await currentProvider() else { return nil }
+        return await ask("windows", { await provider.windows() }) ?? nil
+    }
+
     static func all() async -> [Window] {
-        if let provider = await currentProvider(), let windows = await ask("windows", { await provider.windows() }) ?? nil, !windows.isEmpty {
+        if let windows = await providerInventory(), !windows.isEmpty {
             return await providerWindows(windows)
         }
         return await axWindows()

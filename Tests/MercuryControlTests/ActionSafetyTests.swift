@@ -156,16 +156,14 @@ private func session(_ label: String, role: String = "AXButton", navigation: Boo
     let titles = ["Frontend", "Billing"]
     func focus(_ title: String) -> DraftFocus {
         DraftFocus(pid: 170, window: AXHandle(element: AXUIElementCreateApplication(171)),
-                   input: AXHandle(element: AXUIElementCreateApplication(172)), title: title, verifiedComposer: true)
+                   input: AXHandle(element: AXUIElementCreateApplication(172)), title: title, verifiedComposer: true, providerID: "42")
     }
-    #expect(!focus("Billing").matchesProvider(target, focusedID: "42", titles: titles))
-    #expect(!focus("Frontend").matchesProvider(target, focusedID: "43", titles: titles))
-    #expect(!focus("Frontend").matchesProvider(target, focusedID: nil, titles: titles))
-    #expect(!focus("Frontend").matchesProvider(target, focusedID: "42", titles: titles + ["Frontend"]))
-    #expect(focus("Frontend").matchesProvider(target, focusedID: "42", titles: titles))
+    #expect(!focus("Billing").matchesProviderWindow(target, titles: titles))
+    #expect(!focus("Frontend").matchesProviderWindow(target, titles: titles + ["Frontend"]))
+    #expect(focus("Frontend").matchesProviderWindow(target, titles: titles))
     let unnamed = WindowDirectory.Window(app: target.app, pid: target.pid, bundleURL: nil, title: "",
                                      frame: .zero, minimized: false, element: nil, providerID: "42")
-    #expect(!focus("").matchesProvider(unnamed, focusedID: "42", titles: [""]))
+    #expect(!focus("").matchesProviderWindow(unnamed, titles: [""]))
 }
 
 @Test func sendItRejectsReusedEditorsAndChangedDrafts() async {
@@ -185,4 +183,16 @@ private func session(_ label: String, role: String = "AXButton", navigation: Boo
     #expect(await reply(value: "Edited Hello") == .focusChanged)
     #expect(await reply(value: "") == .focusChanged)
     #expect(await reply(value: nil) == .focusChanged)
+}
+
+@Test func navigationCommandsCannotMasqueradeAsSessions() {
+    for role in ["AXButton", "AXLink", "AXMenuItem", "AXRadioButton", "AXRow", "AXCell"] {
+        for label in ["Close the file", "Edit the draft", "Pin Frontend", "Share the document"] {
+            #expect(!session(label, role: role))
+        }
+    }
+    for role in ["AXButton", "AXLink", "AXMenuItem"] {
+        #expect(!session("Frontend, share with team", role: role))
+        #expect(session("Frontend", role: role))
+    }
 }

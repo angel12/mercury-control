@@ -56,6 +56,7 @@ final class AppModel {
         let provider: WindowDirectory.Window?
         let message: String
     }
+    private let delivery = DraftDelivery()
     private var pendingSend: PendingSend?
     /// The element about to be acted on, outlined by the overlay (global top-left coordinates).
     private(set) var highlight: CGRect?
@@ -359,17 +360,15 @@ final class AppModel {
         let hadDraft = pendingSend != nil
         if let pending = pendingSend {
             pendingSend = nil
-            switch await DraftReply.evaluate(text, until: pending.until, focusMatches: {
-                guard let current = await DraftFocus.capture(pid: pending.focus.pid, provider: pending.provider,
-                                                           expectedDraft: pending.message) else { return false }
-                return pending.focus.canSend(current)
+            switch await DraftReply.evaluate(text, until: pending.until, sendIfValid: { [delivery] in
+                await delivery.deliver(original: pending.focus, provider: pending.provider, message: pending.message,
+                                       confirmedUntil: pending.until) == .sent
             }) {
             case .focusChanged:
                 show(Feedback(heard: text, result: "Draft left unsent — couldn’t verify the text and destination", succeeded: false))
                 send(.actionFinished)
                 return
             case .send:
-                guard await execute(.pressKey(.enter), heard: text) else { return }
                 log.info("Sent draft to \(pending.to)")
                 show(Feedback(heard: text, result: "Sent to \(pending.to)", succeeded: true))
                 send(.actionFinished)
@@ -610,7 +609,7 @@ final class AppModel {
             return false
         }
         let words = CommandParser.normalizedWords(element.label)
-        return (1...10).contains(words.count) && RiskPolicy.actionRisk(words: words) == nil && !isSubAction(words)
+        return (1...10).contains(words.count) && RiskPolicy.actionRisk(words: words) == nil && !isSubAction(words, role: element.role)
     }
 
     nonisolated static func currentSession(_ original: ScreenElement, handle: AXHandle,
@@ -694,13 +693,15 @@ final class AppModel {
     }
 
     /// "Project clone plan, rename session", "More options for …": controls *about* an item.
-    nonisolated private static func isSubAction(_ words: [String]) -> Bool {
+    nonisolated private static func isSubAction(_ words: [String], role: String) -> Bool {
         let actions: Set<String> = ["rename", "pin", "unpin", "more", "options", "menu", "share", "close", "edit", "duplicate"]
-        let objects: Set<String> = ["session", "chat", "thread", "conversation", "project", "item", "options", "menu"]
+        let objects: Set<String> = ["session", "chat", "thread", "conversation", "project", "item", "options", "menu", "file", "document", "draft", "tab", "window"]
+        // Controls are ambiguous, so reserve action words for genuine row titles.
+        if !["AXRow", "AXCell"].contains(role) { return words.contains(where: actions.contains) }
         // Keep ordinary titles like “Share extension” and “Close the loop”.
         // Reject standalone actions, trailing action labels and “More options for …”.
         guard let last = words.last else { return true }
-        if actions.contains(last) { return true }
+        if actions.contains(last) || ["pin", "unpin"].contains(words.first ?? "") { return true }
         for index in words.indices where actions.contains(words[index]) {
             let rest = words.dropFirst(index + 1).drop(while: { $0 == "the" })
             if let object = rest.first, objects.contains(object) || ["for", "this", "current"].contains(object) { return true }
@@ -716,15 +717,18 @@ final class AppModel {
             send(.actionFinished)
             return
         }
+        var provider: WindowDirectory.Window?
         log.info(String(format: "Agent match score %.2f", target.score))
         send(.actionStarted)
         do {
             switch target {
             case .window(let window, _):
+                if window.providerID != nil { provider = window }
                 try await WindowDirectory.focus(window)
             case .session(let pid, _, let element, let handle, _):
                 // With a window provider the app may sit on another workspace: focus its window there.
                 if WindowDirectory.provider != nil, let window = await WindowDirectory.all().first(where: { $0.pid == pid }) {
+                    if window.providerID != nil { provider = window }
                     try await WindowDirectory.focus(window)
                 } else if let url = NSRunningApplication(processIdentifier: pid)?.bundleURL {
                     let configuration = NSWorkspace.OpenConfiguration()
@@ -739,6 +743,13 @@ final class AppModel {
                 }
                 _ = try await executor.press(live.element, handle: live.handle)
                 try? await Task.sleep(for: .milliseconds(400)) // let the session's view load
+                // Selecting a conversation may retitle the same provider window.
+                if message != nil, let id = provider?.providerID {
+                    guard let updated = await WindowDirectory.all().first(where: { $0.pid == pid && $0.providerID == id }) else {
+                        throw ActionExecutor.Failure.focusLost
+                    }
+                    provider = updated
+                }
             }
             var result = "Opened \(target.name)"
             var selectedInput: AXHandle?
@@ -753,37 +764,34 @@ final class AppModel {
             }
             if let message, let selectedInput {
                 try? await Task.sleep(for: .milliseconds(150))
-                let provider: WindowDirectory.Window?
                 let expectedWindow: AXUIElement?
                 switch target {
                 case .session(_, _, _, let handle, _):
-                    provider = nil
                     expectedWindow = handle.window
                 case .window(let window, _):
-                    provider = window.providerID == nil ? nil : window
                     expectedWindow = window.element
                 }
-                guard let original = await DraftFocus.capture(pid: target.pid, provider: provider),
+                guard let original = await delivery.capture(pid: target.pid, provider: provider),
                       original.matchesSelection(selectedInput) else { throw ActionExecutor.Failure.focusLost }
-                if provider == nil {
-                    guard let expectedWindow, CFEqual(expectedWindow, original.window.element) else {
-                        throw ActionExecutor.Failure.focusLost
-                    }
-                }
-                _ = try await executor.execute(.type(message, pressEnter: false))
-                guard let typed = await DraftFocus.capture(pid: target.pid, provider: provider, expectedDraft: message),
-                      original.sameInput(as: typed), original.document == typed.document else {
+                if let expectedWindow {
+                    guard CFEqual(expectedWindow, original.window.element) else { throw ActionExecutor.Failure.focusLost }
+                } else if provider == nil {
                     throw ActionExecutor.Failure.focusLost
                 }
-                if original.verifiedComposer && original.canSend(typed) {
-                    _ = try await executor.execute(.pressKey(.enter))
+                _ = try await executor.execute(.type(message, pressEnter: false))
+                switch await delivery.deliver(original: original, provider: provider, message: message) {
+                case .sent:
                     log.info("Sent message (\(message.count) characters)")
                     result = "Sent to \(target.name)"
-                } else {
+                case .awaitingConfirmation:
                     pendingSend = PendingSend(to: target.name, until: Date().addingTimeInterval(30),
                                               focus: original, provider: provider, message: message)
                     log.info("Draft awaiting confirmation (\(message.count) characters)")
-                    result = original.canSend(typed) ? "Drafted — say “send it” to send" : "Drafted — review and send manually"
+                    result = "Drafted — say “send it” to send"
+                case .manual:
+                    result = "Drafted — review and send manually"
+                case .changed:
+                    throw ActionExecutor.Failure.focusLost
                 }
             }
             recordLatency()
@@ -1311,9 +1319,9 @@ final class AppModel {
 enum DraftReply {
     case other, focusChanged, send
 
-    static func evaluate(_ text: String, until: Date, focusMatches: @Sendable () async -> Bool) async -> Self {
+    static func evaluate(_ text: String, until: Date, sendIfValid: @Sendable () async -> Bool) async -> Self {
         let words = CommandParser.normalizedWords(text).joined(separator: " ")
         guard Date() < until, WakeWord.draftSendReplies.contains(words) else { return .other }
-        return await focusMatches() && Date() < until ? .send : .focusChanged
+        return await sendIfValid() ? .send : .focusChanged
     }
 }

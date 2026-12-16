@@ -1,0 +1,58 @@
+import Foundation
+import MercuryPluginKit
+
+/// Serializes the final AX read and Return on a worker, away from the UI actor.
+/// Provider queries can suspend, so neither the initial AX read nor the provider
+/// focus observed before it can authorize a later send on its own.
+actor DraftDelivery {
+    enum Result { case sent, awaitingConfirmation, manual, changed }
+
+    private let inventory: @Sendable () async -> [PluginWindow]?
+    private let focusedID: @Sendable () async -> String?
+    private let read: @Sendable (pid_t, WindowDirectory.Window?, String?) -> DraftFocus?
+    private let postReturn: @Sendable (pid_t) -> Bool
+
+    init(inventory: @escaping @Sendable () async -> [PluginWindow]? = WindowDirectory.providerInventory,
+         focusedID: @escaping @Sendable () async -> String? = WindowDirectory.focusedWindowID,
+         read: @escaping @Sendable (pid_t, WindowDirectory.Window?, String?) -> DraftFocus? = DraftFocus.read,
+         postReturn: @escaping @Sendable (pid_t) -> Bool = ActionExecutor.postDraftReturn) {
+        self.inventory = inventory
+        self.focusedID = focusedID
+        self.read = read
+        self.postReturn = postReturn
+    }
+
+    /// AX can omit off-workspace windows. Require uniqueness in both inventories.
+    private func providerMatches(_ target: WindowDirectory.Window) async -> Bool {
+        guard let id = target.providerID, !target.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let windows = await inventory() else { return false }
+        let matches = windows.filter { $0.pid == target.pid && $0.title == target.title }
+        guard matches.count == 1, matches.first?.id == id else { return false }
+        return await focusedID() == id
+    }
+
+    func capture(pid: pid_t, provider: WindowDirectory.Window?) async -> DraftFocus? {
+        guard let provider else { return read(pid, nil, nil) }
+        guard await providerMatches(provider), let first = read(pid, provider, nil),
+              await providerMatches(provider), let last = read(pid, provider, nil),
+              first.sameInput(as: last) else { return nil }
+        return last
+    }
+
+    /// A nil deadline is the automatic path immediately after typing.
+    func deliver(original: DraftFocus, provider: WindowDirectory.Window?, message: String,
+                 confirmedUntil: Date? = nil) async -> Result {
+        guard original.providerID == provider?.providerID else { return .changed }
+        if let provider, !(await providerMatches(provider)) { return .changed }
+        guard let first = read(original.pid, provider, message), original.sameInput(as: first) else { return .changed }
+        guard original.canSend(first) else { return .manual }
+        if confirmedUntil == nil && !original.verifiedComposer { return .awaitingConfirmation }
+
+        if let provider, !(await providerMatches(provider)) { return .changed }
+        // No suspension between the last read and the targeted key events.
+        guard let last = read(original.pid, provider, message), original.canSend(last),
+              !Task.isCancelled, confirmedUntil.map({ Date() < $0 }) ?? true,
+              postReturn(original.pid) else { return .changed }
+        return .sent
+    }
+}

@@ -124,6 +124,18 @@ struct ActionExecutor {
 
     // MARK: - Keyboard
 
+    /// Keep a late application switch from redirecting a verified Return to another process.
+    nonisolated static func postDraftReturn(pid: pid_t) -> Bool {
+        guard AXIsProcessTrusted(), let source = CGEventSource(stateID: .hidSystemState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Return), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Return), keyDown: false) else { return false }
+        down.flags = []
+        up.flags = []
+        down.postToPid(pid)
+        up.postToPid(pid)
+        return true
+    }
+
     private func key(_ code: Int, _ flags: CGEventFlags) {
         let source = CGEventSource(stateID: .hidSystemState)
         for down in [true, false] {
