@@ -135,6 +135,13 @@ import Testing
         ("Chat with mercury chat", .talkTo("mercury")),
         ("Switch to the mercury control window.", .focusWindow("mercury control")),
         ("go to the Coding window", .focusWindow("coding")),
+        ("Select the Safari window.", .focusWindow("safari")),
+        ("choose the other Safari window", .otherWindow(app: "safari")),
+        ("Select the next window", .otherWindow(app: nil)),
+        ("Focus window called Project Notes", .focusWindow("project notes")),
+        ("switch to window named Frontend", .focusWindow("frontend")),
+        ("Select Profile", .other("Select Profile")),
+        ("select next item", .other("select next item")),
         ("Start dictation.", .startDictation),
         ("stop dictating", .stopDictation),
     ])
