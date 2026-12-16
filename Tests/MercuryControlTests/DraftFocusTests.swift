@@ -21,3 +21,26 @@ import Testing
     #expect(await DraftReply.evaluate("send it", until: .distantPast) { true } == .other)
     #expect(await DraftReply.evaluate("scroll down", until: .distantFuture) { true } == .other)
 }
+
+@Test func ambiguousRepliesNeverSendPendingDraft() async {
+    let sent = SendRecorder()
+    for phrase in ["send", "Send.", "send that", "send this", "send now", "yes send"] {
+        let reply = await DraftReply.evaluate(phrase, until: .distantFuture) {
+            await sent.record()
+            return true
+        }
+        #expect(reply == .clarify)
+    }
+    for phrase in ["ok", "yes", "scroll down"] {
+        #expect(await DraftReply.evaluate(phrase, until: .distantFuture) { true } == .other)
+    }
+    #expect(await sent.count == 0)
+    for phrase in ["send it", "Yes, send it.", "send the message"] {
+        #expect(await DraftReply.evaluate(phrase, until: .distantFuture) { true } == .send)
+    }
+}
+
+private actor SendRecorder {
+    private(set) var count = 0
+    func record() { count += 1 }
+}

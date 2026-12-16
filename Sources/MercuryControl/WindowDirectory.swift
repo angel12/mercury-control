@@ -16,6 +16,7 @@ enum WindowDirectory {
         let element: AXUIElement?
         /// Set when the window came from a plugin's window provider, which can focus it on any workspace.
         var providerID: String?
+        var nativeWindowID: CGWindowID?
         var space: String?
 
         /// What a spoken name is matched against: "Claude Code — mercury-control" etc.
@@ -41,6 +42,23 @@ enum WindowDirectory {
             return await providerWindows(windows)
         }
         return await axWindows()
+    }
+
+    /// A provider query can complete before AX catches up. Consult WindowServer
+    /// directly after the AX read, without waiting for another CLI round trip.
+    static func frontWindowID(pid: pid_t) -> CGWindowID? {
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+              let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                    kCGNullWindowID) as? [[String: Any]] else { return nil }
+        return frontWindowID(pid: pid, windows: list)
+    }
+
+    static func frontWindowID(pid: pid_t, windows: [[String: Any]]) -> CGWindowID? {
+        for window in windows where window[kCGWindowOwnerPID as String] as? pid_t == pid
+            && window[kCGWindowLayer as String] as? Int == 0 {
+            return window[kCGWindowNumber as String] as? CGWindowID
+        }
+        return nil
     }
 
     static func focusedSpace() async -> String? {
@@ -71,7 +89,7 @@ enum WindowDirectory {
         }
         return windows.map { w in
             Window(app: w.app, pid: w.pid, bundleURL: urls[w.pid] ?? nil, title: w.title, frame: .zero,
-                   minimized: false, element: nil, providerID: w.id, space: w.space)
+                   minimized: false, element: nil, providerID: w.id, nativeWindowID: w.nativeWindowID, space: w.space)
         }
     }
 

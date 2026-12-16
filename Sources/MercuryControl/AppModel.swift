@@ -373,6 +373,12 @@ final class AppModel {
                 show(Feedback(heard: text, result: "Sent to \(pending.to)", succeeded: true))
                 send(.actionFinished)
                 return
+            case .clarify:
+                // Never route a vague reply to a visible Send control.
+                pendingSend = pending
+                show(Feedback(heard: text, result: "Say “send it” to send the draft to \(pending.to)", succeeded: false))
+                send(.actionFinished)
+                return
             case .other:
                 break
             }
@@ -696,17 +702,15 @@ final class AppModel {
     nonisolated private static func isSubAction(_ words: [String], role: String) -> Bool {
         let actions: Set<String> = ["rename", "pin", "unpin", "more", "options", "menu", "share", "close", "edit", "duplicate"]
         let objects: Set<String> = ["session", "chat", "thread", "conversation", "project", "item", "options", "menu", "file", "document", "draft", "tab", "window"]
-        // Controls are ambiguous, so reserve action words for genuine row titles.
-        if !["AXRow", "AXCell"].contains(role) { return words.contains(where: actions.contains) }
-        // Keep ordinary titles like “Share extension” and “Close the loop”.
-        // Reject standalone actions, trailing action labels and “More options for …”.
-        guard let last = words.last else { return true }
-        if actions.contains(last) || ["pin", "unpin"].contains(words.first ?? "") { return true }
-        for index in words.indices where actions.contains(words[index]) {
-            let rest = words.dropFirst(index + 1).drop(while: { $0 == "the" })
-            if let object = rest.first, objects.contains(object) || ["for", "this", "current"].contains(object) { return true }
-        }
-        return false
+        // A row title can start with a noun like “Share extension”. An embedded
+        // action (“Frontend, share …”) or a management command is not a session.
+        guard let first = words.first else { return true }
+        if words.dropFirst().contains(where: actions.contains) { return true }
+        guard actions.contains(first) else { return false }
+        guard ["AXRow", "AXCell"].contains(role),
+              ["share", "close", "edit", "duplicate"].contains(first),
+              let object = words.dropFirst().drop(while: { $0 == "the" }).first else { return true }
+        return objects.contains(object) || ["for", "with", "this", "current", "to"].contains(object)
     }
 
     /// Opens an agent/window, optionally focuses its text input and sends a message.
@@ -1317,11 +1321,13 @@ final class AppModel {
 }
 
 enum DraftReply {
-    case other, focusChanged, send
+    case other, clarify, focusChanged, send
 
     static func evaluate(_ text: String, until: Date, sendIfValid: @Sendable () async -> Bool) async -> Self {
         let words = CommandParser.normalizedWords(text).joined(separator: " ")
-        guard Date() < until, WakeWord.draftSendReplies.contains(words) else { return .other }
+        guard Date() < until else { return .other }
+        if ["send", "send that", "send this", "send now", "yes send"].contains(words) { return .clarify }
+        guard WakeWord.draftSendReplies.contains(words) else { return .other }
         return await sendIfValid() ? .send : .focusChanged
     }
 }

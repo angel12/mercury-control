@@ -9,15 +9,18 @@ actor DraftDelivery {
 
     private let inventory: @Sendable () async -> [PluginWindow]?
     private let focusedID: @Sendable () async -> String?
+    private let frontWindowID: @Sendable (pid_t) -> UInt32?
     private let read: @Sendable (pid_t, WindowDirectory.Window?, String?) -> DraftFocus?
     private let postReturn: @Sendable (pid_t) -> Bool
 
     init(inventory: @escaping @Sendable () async -> [PluginWindow]? = WindowDirectory.providerInventory,
          focusedID: @escaping @Sendable () async -> String? = WindowDirectory.focusedWindowID,
+         frontWindowID: @escaping @Sendable (pid_t) -> UInt32? = WindowDirectory.frontWindowID(pid:),
          read: @escaping @Sendable (pid_t, WindowDirectory.Window?, String?) -> DraftFocus? = DraftFocus.read,
          postReturn: @escaping @Sendable (pid_t) -> Bool = ActionExecutor.postDraftReturn) {
         self.inventory = inventory
         self.focusedID = focusedID
+        self.frontWindowID = frontWindowID
         self.read = read
         self.postReturn = postReturn
     }
@@ -27,7 +30,8 @@ actor DraftDelivery {
         guard let id = target.providerID, !target.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let windows = await inventory() else { return false }
         let matches = windows.filter { $0.pid == target.pid && $0.title == target.title }
-        guard matches.count == 1, matches.first?.id == id else { return false }
+        guard matches.count == 1, matches.first?.id == id, let nativeID = target.nativeWindowID,
+              nativeID != 0, matches.first?.nativeWindowID == nativeID else { return false }
         return await focusedID() == id
     }
 
@@ -35,7 +39,7 @@ actor DraftDelivery {
         guard let provider else { return read(pid, nil, nil) }
         guard await providerMatches(provider), let first = read(pid, provider, nil),
               await providerMatches(provider), let last = read(pid, provider, nil),
-              first.sameInput(as: last) else { return nil }
+              first.sameInput(as: last), frontWindowID(pid) == provider.nativeWindowID else { return nil }
         return last
     }
 
@@ -51,6 +55,7 @@ actor DraftDelivery {
         if let provider, !(await providerMatches(provider)) { return .changed }
         // No suspension between the last read and the targeted key events.
         guard let last = read(original.pid, provider, message), original.canSend(last),
+              provider.map({ frontWindowID(original.pid) == $0.nativeWindowID }) ?? true,
               !Task.isCancelled, confirmedUntil.map({ Date() < $0 }) ?? true,
               postReturn(original.pid) else { return .changed }
         return .sent

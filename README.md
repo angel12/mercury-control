@@ -14,7 +14,7 @@ It's an open reimplementation of the idea shown in [@AxelMtbr's demo](https://x.
 - **Two ways to listen.** Always-on, with voice detection and an optional "Mercury" wake word. Or hold **Right Option** to talk.
 - **Click anything visible.** It collects the front window's clickable elements, fuzzy-matches what you said against their labels, and presses the best one. A misheard name usually still lands, because matching uses the labels on screen.
 - **Fixed commands.** Scroll, go back/forward, open/close/switch tabs, reload, undo, open a URL, type text, press keys, dictate, switch apps and windows, quit apps.
-- **Agent switching.** *"Talk to <agent>"* and *"tell <agent> to <message>"* find agent sessions by window title or by entries in the sidebar of apps like Claude, Codex, terminals and editors. Session lookup accepts visible navigation entries, including menu items, and skips risky controls. When AeroSpace selects a window for a message, its title must be unique in both AeroSpace and Accessibility for that app. Mercury rechecks focus and the exact draft before pressing Return. Automatic and voice-confirmed sends also require a document identifier or an editor description that names the recipient or channel. If Mercury cannot verify the destination or text, review and send manually.
+- **Agent switching.** *"Talk to <agent>"* and *"tell <agent> to <message>"* find agent sessions by window title or by entries in the sidebar of apps like Claude, Codex, terminals and editors. Session lookup accepts visible navigation entries, including menu items, and skips risky controls. When AeroSpace selects a window for a message, its title must be unique in both AeroSpace and Accessibility for that app. Mercury rechecks the conversation, draft text, and front window before pressing Return. For AeroSpace it also checks the native macOS window ID. Automatic and voice-confirmed sends also require a document identifier or an editor description that names the recipient or channel. If Mercury cannot verify the destination or text, review and send manually.
 - **[AeroSpace](https://github.com/nikitabobko/AeroSpace) integration** (when installed). Switch workspaces, move windows between workspaces and monitors, join and split windows, and change layouts by voice.
 - **Optional Cua S1 tie-breaker.** A local [Cua S1](https://github.com/trycua/cua/tree/main/libs/cua-s1) model on MLX picks the target when the fuzzy matcher is unsure. It decides in about 160–320 ms on an M4 Max.
 - **Optional eye tracking.** Webcam gaze via Apple Vision with 9-point calibration. It powers *"click this"*, *"focus this window"*, scrolling the window you're looking at, and breaking ties between identical buttons.
@@ -87,6 +87,7 @@ S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choic
 | "Switch to workspace 3" / "move this window to workspace 2" | AeroSpace workspaces |
 | "Join with left" / "layout tiles" | AeroSpace layout |
 | "Click this" / "focus this window" | Acts on what you're looking at (eye tracking) |
+| "Send it" / "yes send it" / "send the message" | Confirms a pending draft within 30 seconds. “Send” and “send that” leave the draft unsent. |
 | "Stop" / "cancel" / "never mind" | Drops a pending confirmation, draft or dictation |
 | "Stop listening" | Mutes |
 

@@ -22,7 +22,10 @@ added by pull request: see [CONTRIBUTING.md](../../../../CONTRIBUTING.md).
      `Utterance.rawWords` keeps articles; `words` is the core's article-free view.
    - `perform(_:host:)` — do the work; return `.done`, `.refused` (nothing tried) or `.failed`.
      You get 5 seconds. The app shows the result and handles status and latency.
-   - `windowProvider` — optional; each call gets 2 seconds before the app falls back to Accessibility.
+   - `windowProvider` — optional. For window discovery, the app falls back to Accessibility after 2 seconds.
+     Set `PluginWindow.nativeWindowID` to the macOS `CGWindowID` when available. The provider's own
+     `id` stays opaque. Mercury requires the native ID to verify the front window before typing or
+     sending a message to a provider-selected window. Listing and focusing still work without it.
 3. Export the entry point:
 
        @_cdecl("mercury_plugin_entry")

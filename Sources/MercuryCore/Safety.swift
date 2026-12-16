@@ -79,7 +79,7 @@ extension CommandParser {
 /// Optional wake word for always-on listening: only utterances that start with "Mercury"
 /// (or "hey/ok Mercury") are treated as commands, so the TV and other people are ignored.
 public enum WakeWord {
-    public static let draftSendReplies: Set<String> = ["send it", "send", "send that", "yes send it", "send the message"]
+    public static let draftSendReplies: Set<String> = ["send it", "yes send it", "send the message"]
 
     public static func permitsDraftReply(_ text: String, until: Date?, now: Date) -> Bool {
         guard let until, now < until else { return false }

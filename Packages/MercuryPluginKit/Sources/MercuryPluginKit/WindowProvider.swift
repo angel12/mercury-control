@@ -3,6 +3,9 @@
 public struct PluginWindow: Equatable, Sendable {
     /// Opaque to the core; the provider's own handle (AeroSpace: its window-id).
     public let id: String
+    /// WindowServer identity for synchronous focus verification during message delivery.
+    /// Providers without a native ID can still list and focus windows.
+    public let nativeWindowID: UInt32?
     public let app: String
     public let pid: Int32
     public let title: String
@@ -10,6 +13,11 @@ public struct PluginWindow: Equatable, Sendable {
     public let space: String?
 
     public init(id: String, app: String, pid: Int32, title: String, space: String?) {
+        self.init(id: id, app: app, pid: pid, title: title, space: space, nativeWindowID: nil)
+    }
+
+    public init(id: String, app: String, pid: Int32, title: String, space: String?, nativeWindowID: UInt32?) {
+        self.nativeWindowID = nativeWindowID
         self.id = id
         self.app = app
         self.pid = pid

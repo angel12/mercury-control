@@ -9,13 +9,13 @@ import Testing
 /// replies. The event recorder replaces the only operation that posts a key.
 private final class DeliveryFixture: Sendable {
     let target = WindowDirectory.Window(app: "ChatGPT", pid: 201, bundleURL: nil, title: "Frontend",
-                                        frame: .zero, minimized: false, element: nil, providerID: "42")
+                                        frame: .zero, minimized: false, element: nil, providerID: "42", nativeWindowID: 42)
     let original = DraftFocus(pid: 201, window: AXHandle(element: AXUIElementCreateApplication(201)),
                               input: AXHandle(element: AXUIElementCreateApplication(202)), title: "Frontend",
                               verifiedComposer: true, document: "chat/1", placeholder: "Message ChatGPT", providerID: "42")
     let events = Mutex<[String]>([])
 
-    func worker(ids: [String?] = ["42", "42"], duplicate: Bool = false,
+    func worker(ids: [String?] = ["42", "42"], duplicate: Bool = false, frontID: UInt32? = 42,
                 reads: [DraftFocus], values: [String] = ["Hello", "Hello"]) -> DraftDelivery {
         let focus = Mutex(ids)
         let snapshots = Mutex(reads)
@@ -24,12 +24,15 @@ private final class DeliveryFixture: Sendable {
             events.withLock { $0.append("windows") }
             await Task.yield()
             return (duplicate ? ["42", "99"] : ["42"]).map {
-                PluginWindow(id: $0, app: target.app, pid: target.pid, title: target.title, space: nil)
+                PluginWindow(id: $0, app: target.app, pid: target.pid, title: target.title, space: nil, nativeWindowID: UInt32($0))
             }
         }, focusedID: { [self] in
             events.withLock { $0.append("provider") }
             await Task.yield()
             return focus.withLock { $0.isEmpty ? nil : $0.removeFirst() }
+        }, frontWindowID: { [self] _ in
+            events.withLock { $0.append("native") }
+            return frontID
         }, read: { [self] pid, provider, expected in
             events.withLock { $0.append("AX") }
             guard var snapshot = snapshots.withLock({ $0.isEmpty ? nil : $0.removeFirst() }),
@@ -117,7 +120,7 @@ private final class DeliveryFixture: Sendable {
     let f = DeliveryFixture()
     let worker = f.worker(reads: [f.original, f.original])
     #expect(await worker.deliver(original: f.original, provider: f.target, message: "Hello") == .sent)
-    #expect(f.recorded == ["windows", "provider", "AX", "windows", "provider", "AX", "Return 201"])
+    #expect(f.recorded == ["windows", "provider", "AX", "windows", "provider", "AX", "native", "Return 201"])
 }
 
 @Test func spokenConfirmationRevalidatesDraftAndDeadline() async {
@@ -157,4 +160,41 @@ private final class DeliveryFixture: Sendable {
     }
     #expect(reply == .send)
     #expect(f.recorded.last == "Return 201")
+}
+
+@Test func nativeWindowChangeDuringLastAXReadBlocksTypingAndReturn() async {
+    for frontID in [nil, 99] as [UInt32?] {
+        let f = DeliveryFixture()
+        let capture = f.worker(frontID: frontID, reads: [f.original, f.original])
+        #expect(await capture.capture(pid: 201, provider: f.target) == nil)
+        for confirmation in [nil, Date.distantFuture] as [Date?] {
+            let worker = f.worker(frontID: frontID, reads: [f.original, f.original])
+            let result = await worker.deliver(original: f.original, provider: f.target, message: "Hello",
+                                              confirmedUntil: confirmation)
+            #expect(result == .changed)
+        }
+        #expect(f.recorded.filter { $0 == "native" }.count == 3)
+        #expect(!f.recorded.contains("Return 201"))
+    }
+}
+
+@Test func nativeFocusUsesFrontmostNormalWindowOfVerifiedProcess() {
+    func entry(_ pid: pid_t, _ layer: Int, _ id: CGWindowID) -> [String: Any] {
+        [kCGWindowOwnerPID as String: pid, kCGWindowLayer as String: layer, kCGWindowNumber as String: id]
+    }
+    let windows = [entry(12, 0, 1), entry(201, 8, 2), entry(201, 0, 99), entry(201, 0, 42)]
+    #expect(WindowDirectory.frontWindowID(pid: 201, windows: windows) == 99)
+    #expect(WindowDirectory.frontWindowID(pid: 7, windows: windows) == nil)
+}
+
+@Test func providerCannotSubstituteOrOmitNativeWindowIdentity() async {
+    let f = DeliveryFixture()
+    for id in [nil, 0, 99] as [UInt32?] {
+        var target = f.target
+        target.nativeWindowID = id
+        let worker = f.worker(reads: [f.original, f.original])
+        #expect(await worker.capture(pid: 201, provider: target) == nil)
+        #expect(await worker.deliver(original: f.original, provider: target, message: "Hello") == .changed)
+    }
+    #expect(f.recorded.allSatisfy { $0 == "windows" })
 }

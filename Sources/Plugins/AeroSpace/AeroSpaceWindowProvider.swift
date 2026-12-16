@@ -28,8 +28,8 @@ struct AeroSpaceWindowProvider: WindowProvider {
     static func parseWindows(_ output: String) -> [PluginWindow] {
         output.split(separator: "\n").compactMap { line in
             let parts = line.split(separator: "\t", maxSplits: 4, omittingEmptySubsequences: false).map(String.init)
-            guard parts.count == 5, Int(parts[0]) != nil, let pid = Int32(parts[2]) else { return nil }
-            return PluginWindow(id: parts[0], app: parts[1], pid: pid, title: parts[4], space: parts[3])
+            guard parts.count == 5, let nativeID = UInt32(parts[0]), nativeID != 0, let pid = Int32(parts[2]) else { return nil }
+            return PluginWindow(id: parts[0], app: parts[1], pid: pid, title: parts[4], space: parts[3], nativeWindowID: nativeID)
         }
     }
 

@@ -146,8 +146,20 @@ private func session(_ label: String, role: String = "AXButton", navigation: Boo
         }
     }
     #expect(accepts([]))
+    #expect(!accepts(["AXShowMenu"]))
     #expect(!accepts(["AXShowMenu", "AXPress"]))
     #expect(!accepts(nil))
+}
+
+@Test func rowAndCellSessionTitlesRejectContextMenuActions() {
+    for role in ["AXRow", "AXCell"] {
+        for label in ["Frontend, share with team", "Share with team", "Rename Frontend"] {
+            #expect(!session(label, role: role))
+        }
+        for title in ["Share extension", "Close the loop", "Edit mode bot", "Duplicate content analysis"] {
+            #expect(session(title, role: role))
+        }
+    }
 }
 
 @Test func providerFocusMustAgreeWithUniqueAccessibilityWindow() {
@@ -191,7 +203,7 @@ private func session(_ label: String, role: String = "AXButton", navigation: Boo
             #expect(!session(label, role: role))
         }
     }
-    for role in ["AXButton", "AXLink", "AXMenuItem"] {
+    for role in ["AXButton", "AXLink", "AXMenuItem", "AXRow", "AXCell"] {
         #expect(!session("Frontend, share with team", role: role))
         #expect(session("Frontend", role: role))
     }

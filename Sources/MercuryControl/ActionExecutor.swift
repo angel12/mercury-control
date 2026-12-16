@@ -299,6 +299,7 @@ struct ActionExecutor {
     /// insufficient evidence that a child is just part of the row's label.
     nonisolated static func isPassiveChild(role: String, actions: [String]?) -> Bool {
         guard ["AXStaticText", "AXGroup", "AXHeading"].contains(role), let actions else { return false }
+        if actions.contains(kAXShowMenuAction as String) { return false }
         return !actions.contains(kAXPressAction as String)
     }
 
