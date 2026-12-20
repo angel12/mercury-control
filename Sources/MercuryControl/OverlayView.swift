@@ -8,8 +8,8 @@ struct OverlayView: View {
     let mascot: MascotState
     /// This display's frame in Cocoa (bottom-left origin) coordinates.
     let screenFrame: CGRect
-    /// Height of the primary display, which anchors global top-left coordinates.
-    let primaryScreenHeight: CGFloat
+    /// This display in the same global point space as the target.
+    let globalFrame: CGRect
 
     var body: some View {
         let status = model.status
@@ -25,6 +25,12 @@ struct OverlayView: View {
                     .stroke(Color.accentColor, lineWidth: 3)
                     .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                     .frame(width: rect.width + 8, height: rect.height + 8)
+                    .overlay {
+                        if model.visualMarker {
+                            Circle().fill(.white).frame(width: 5, height: 5)
+                                .overlay(Circle().stroke(.black, lineWidth: 1.5))
+                        }
+                    }
                     .position(x: rect.midX, y: rect.midY)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .transition(.opacity)
@@ -59,9 +65,8 @@ extension OverlayView {
     /// Converts a global top-left-origin rect into this display's SwiftUI coordinates, or nil
     /// if it's on another display.
     private func localRect(_ global: CGRect) -> CGRect? {
-        let top = global.minY - (primaryScreenHeight - screenFrame.maxY)
-        let local = CGRect(x: global.minX - screenFrame.minX, y: top, width: global.width, height: global.height)
-        return local.intersects(CGRect(origin: .zero, size: screenFrame.size)) ? local : nil
+        guard globalFrame.intersects(global) else { return nil }
+        return global.offsetBy(dx: -globalFrame.minX, dy: -globalFrame.minY)
     }
 
     /// The mascot's frame in this display's SwiftUI coordinates, or nil if it's on another display.

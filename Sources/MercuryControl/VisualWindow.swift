@@ -11,15 +11,18 @@ struct VisualWindow: Sendable {
     let source: AXHandle
     let session: DesktopSession
     let generation: UUID
+    let layout: DisplayLayout
 
-    @MainActor static func bind(_ snapshot: ScreenSnapshot, endpoint: ModelEndpoint, session: DesktopSession) async throws -> Self {
-        guard session.available else { throw VisualFailure.stale }
+    @MainActor static func bind(_ snapshot: ScreenSnapshot, endpoint: ModelEndpoint, session: DesktopSession,
+                                layout: DisplayLayout) async throws -> Self {
+        guard session.available, !layout.displays.isEmpty, layout == .current else { throw VisualFailure.stale }
+        guard layout.canShowWindow(snapshot.windowFrame) else { throw VisualFailure.offscreen }
         let generation = session.generation
         guard endpoint.allowsCapture else { throw VisualFailure.unavailable }
         guard CGPreflightScreenCaptureAccess() else { throw VisualFailure.permission }
         guard let source = snapshot.sourceWindow, let window = await ActionExecutor.driverWindow(at: nil),
               window.frame == snapshot.windowFrame else { throw VisualFailure.stale }
-        let context = Self(endpoint: endpoint, window: window, source: source, session: session, generation: generation)
+        let context = Self(endpoint: endpoint, window: window, source: source, session: session, generation: generation, layout: layout)
         guard await context.current() else { throw VisualFailure.stale }
         return context
     }
@@ -45,7 +48,7 @@ struct VisualWindow: Sendable {
               role != "AXSecureTextField",
               (Accessibility.attribute(input, kAXSubroleAttribute) as String?) != "AXSecureTextField"
         else { return false }
-        return await session.permits(generation)
+        return await MainActor.run { session.permits(generation) && layout == .current }
     }
 
     func capture() async throws -> VisualFrame {

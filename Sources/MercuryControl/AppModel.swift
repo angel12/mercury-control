@@ -195,7 +195,15 @@ final class AppModel {
     private var visualID: UUID?
     private var visualAccessSince = ContinuousClock.now
     private var visualDelivery: InputInterlock?
-    private var visualMarker = false
+    private(set) var visualMarker = false
+    private var overlayLayout = DisplayLayout(displays: [])
+
+    func updateOverlayLayout(_ layout: DisplayLayout) {
+        guard layout != overlayLayout else { return }
+        overlayLayout = layout
+        invalidateVisualAccess()
+    }
+
     private var interruptedVisual = false
     /// The element about to be acted on, outlined by the overlay (global top-left coordinates).
     private(set) var highlight: CGRect? { didSet { visualMarker = false } }
@@ -1528,7 +1536,7 @@ final class AppModel {
     private func previewVisualTarget(_ text: String, snapshot: ScreenSnapshot, endpoint: ModelEndpoint) async {
         do {
             try ActionExecutor.checkInput()
-            let context = try await VisualWindow.bind(snapshot, endpoint: endpoint, session: desktopSession)
+            let context = try await VisualWindow.bind(snapshot, endpoint: endpoint, session: desktopSession, layout: overlayLayout)
             let provider: any ModelProvider
             if endpoint.managedSession != nil {
                 provider = try LlamaServerRuntime.shared.provider(validate: context.current)
@@ -1538,6 +1546,8 @@ final class AppModel {
             let proposal = try await VisualTarget.propose(text, provider: provider, consent: endpoint.allowsCapture,
                                                           capture: context.capture, current: context.current)
             try ActionExecutor.checkInput()
+            guard context.layout == .current else { throw VisualFailure.stale }
+            guard context.layout.supportsPreview(at: proposal.point) else { throw VisualFailure.offscreen }
             guard let owner = ActionExecutor.windowOwner(at: proposal.point),
                   owner.pid == context.window.pid, owner.id == context.window.id else { throw VisualFailure.stale }
             let marker = CGRect(x: proposal.point.x - 14, y: proposal.point.y - 14, width: 28, height: 28)
@@ -1550,6 +1560,7 @@ final class AppModel {
             }
             let hit = try await context.hit(at: proposal.point)
             try ActionExecutor.checkInput()
+            guard context.layout == .current else { throw VisualFailure.stale }
             let deadline = desktop.now().advanced(by: .seconds(8))
             confirmVisualPoint(marker, effect: hit.effect, heard: text, deadline: deadline) { [weak self] in
                 guard let self else { throw VisualFailure.stale }

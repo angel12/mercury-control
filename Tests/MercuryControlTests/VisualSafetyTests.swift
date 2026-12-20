@@ -72,3 +72,50 @@ private struct MarkerModel: ModelProvider {
         }
     }
 }
+
+extension VisualSafetyTests {
+    @Test func mixedScaleDisplaysUseGlobalPointsAndRejectGaps() throws {
+        let main = DisplayLayout.Display(id: 1, frame: CGRect(x: 0, y: 0, width: 1440, height: 900), scale: 2)
+        let left = DisplayLayout.Display(id: 2, frame: CGRect(x: -1920, y: 200, width: 1920, height: 1080), scale: 1)
+        let above = DisplayLayout.Display(id: 3, frame: CGRect(x: 200, y: 900, width: 800, height: 600), scale: 2)
+        let layout = DisplayLayout(displays: [main, left, above])
+        #expect(layout.globalFrame(of: left).origin == CGPoint(x: -1920, y: -380))
+        #expect(layout.globalFrame(of: above).origin == CGPoint(x: 200, y: -600))
+        // A single captured window crosses from a 1x display to a 2x display.
+        let frame = VisualFrame(bounds: CGRect(x: -100, y: 600, width: 300, height: 200),
+                                width: 600, height: 400, png: Data())
+        #expect(layout.canShowWindow(frame.bounds))
+        #expect(!layout.canShowWindow(CGRect(x: -100, y: 700, width: 100, height: 100)))
+        #expect(try layout.supportsPreview(at: frame.point(x: 199, y: 100)))
+        #expect(try layout.supportsPreview(at: frame.point(x: 200, y: 300)))
+        #expect(try !layout.supportsPreview(at: frame.point(x: 199, y: 300)))
+        #expect(layout.supportsPreview(at: CGPoint(x: 200, y: -600)))
+        #expect(!layout.supportsPreview(at: CGPoint(x: 199, y: -600)))
+        #expect(!layout.supportsPreview(at: CGPoint(x: 1440, y: 899)))
+        #expect(!DisplayLayout(displays: []).supportsPreview(at: .zero))
+    }
+
+    @Test @MainActor func displayChangesRetirePendingVisualApproval() async {
+        let model = AppModel()
+        let frame = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let original = DisplayLayout(displays: [.init(id: 1, frame: frame, scale: 2)])
+        model.updateOverlayLayout(original)
+        for replacement in [
+            DisplayLayout.Display(id: 2, frame: frame, scale: 2),
+            .init(id: 1, frame: frame, scale: 1),
+            .init(id: 1, frame: frame, scale: 2, rotation: 180),
+            .init(id: 1, frame: frame.offsetBy(dx: 50, dy: 0), scale: 2)
+        ] {
+            model.confirmVisualPoint(CGRect(x: 50, y: 50, width: 28, height: 28),
+                                     effect: "unknown", heard: "click gear") {
+                Issue.record("An approval survived a display change")
+            }
+            model.updateOverlayLayout(original)
+            #expect(model.visualMarker && model.confirmationPrompt != nil)
+            model.updateOverlayLayout(.init(displays: [replacement]))
+            model.updateOverlayLayout(original)
+            #expect(!model.visualMarker && model.highlight == nil && model.confirmationPrompt == nil)
+            await model.dispatchAcceptedTranscript("yes", addressedVoice: true)
+        }
+    }
+}

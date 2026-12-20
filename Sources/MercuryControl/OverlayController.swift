@@ -24,11 +24,13 @@ final class OverlayController {
     }
 
     private func rebuild() {
+        let layout = DisplayLayout.current
+        model.updateOverlayLayout(layout)
         panels.forEach { $0.orderOut(nil) }
-        panels = NSScreen.screens.map(makePanel)
+        panels = layout.displays.map { makePanel(for: $0, globalFrame: layout.globalFrame(of: $0)) }
     }
 
-    private func makePanel(for screen: NSScreen) -> NSPanel {
+    private func makePanel(for screen: DisplayLayout.Display, globalFrame: CGRect) -> NSPanel {
         let panel = NSPanel(
             contentRect: screen.frame,
             styleMask: [.borderless, .nonactivatingPanel],
@@ -45,9 +47,8 @@ final class OverlayController {
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary, .ignoresCycle]
 
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? screen.frame.height
         let host = NSHostingView(rootView: OverlayView(
-            model: model, mascot: mascot, screenFrame: screen.frame, primaryScreenHeight: primaryHeight
+            model: model, mascot: mascot, screenFrame: screen.frame, globalFrame: globalFrame
         ))
         // Keep the panel at screen size whatever the SwiftUI content measures.
         host.sizingOptions = []
