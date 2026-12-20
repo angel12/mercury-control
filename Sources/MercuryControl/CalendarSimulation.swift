@@ -1,0 +1,174 @@
+import MercuryCore
+import SwiftUI
+
+/// The only effects available here are transitions of a fictional Calendar.
+/// No AX handles, screen capture, calendar access or real input sink.
+@MainActor @Observable
+final class CalendarSimulation {
+    enum Stage: Equatable {
+        case desktop, calendar, composer, recipient, review(String), approval(String), finished(String)
+    }
+    nonisolated static let names = ["Sam Lee", "Sam Patel"]
+    private(set) var stage = Stage.desktop
+    private(set) var progress: [String] = []
+    private(set) var session: AgentSession
+    private let now: () -> ContinuousClock.Instant
+    private(set) var worker: Task<Void, Never>?
+    private var timer: Task<Void, Never>?
+    private var provider: (any ModelProvider)?
+    private(set) var generation = UUID()
+
+    init(now: @escaping () -> ContinuousClock.Instant = { .now }) {
+        self.now = now
+        session = AgentSession(start: now())
+    }
+
+    var active: Bool {
+        if case .finished = stage { return false }
+        return true
+    }
+
+    func start(_ provider: any ModelProvider) {
+        guard active, self.provider == nil else { return }
+        self.provider = provider
+        let deadline = session.deadline
+        timer = Task { [weak self] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            self?.expire()
+        }
+        advance()
+    }
+
+    func stop(_ message: String = "Simulation stopped.", reason: AgentSession.Stop = .cancelled) {
+        guard active else { return }
+        generation = UUID()
+        session.stop(reason)
+        stage = .finished(message)
+        timer?.cancel()
+        worker?.cancel()
+        provider = nil
+    }
+
+    private func expire() {
+        stop("Simulation timed out.", reason: .expired)
+    }
+
+    private func current() -> Bool {
+        guard active else { return false }
+        guard now() < session.deadline else { expire(); return false }
+        return true
+    }
+
+    func choose(_ name: String) {
+        guard current(), stage == .recipient, Self.names.contains(name) else { return }
+        progress.append("Selected " + name)
+        stage = .review(name)
+        advance()
+    }
+
+    func changeRecipient() {
+        guard current(), case .approval = stage else { return }
+        session.correct()
+        stage = .recipient
+    }
+
+    func answer(_ approved: Bool, id: UUID) {
+        guard current(), generation == id, case .approval(let recipient) = stage else { return }
+        stop(approved ? "Simulated invitation to \(recipient). Nothing was sent." : "Invitation declined.",
+             reason: approved ? .completed : .declined)
+    }
+
+    private func advance() {
+        guard current(), let provider else { return }
+        let goal: String, buttons: [String], expected: Int, next: Stage
+        switch stage {
+        case .desktop:
+            (goal, buttons, expected, next) = ("Open Calendar", ["Mail", "Calendar"], 1, .calendar)
+        case .calendar:
+            (goal, buttons, expected, next) = ("Create a new event", ["New event", "Search"], 0, .composer)
+        case .composer:
+            (goal, buttons, expected, next) = ("Schedule lunch tomorrow at noon", ["Lunch tomorrow at 1 PM", "Lunch tomorrow at noon"], 1, .recipient)
+        case .review(let name):
+            (goal, buttons, expected, next) = ("Send invitation to " + name, ["Send invitation to " + name, "Discard draft"], 0, .approval(name))
+        default: return
+        }
+        let observation: AgentSession.Observation
+        do {
+            observation = try session.observe(goal: goal, app: "Fictional Calendar", buttons: buttons, at: now())
+        } catch { stop("Simulation limit reached."); return }
+        let token = UUID()
+        generation = token
+        worker = Task { [weak self] in
+            let proposal: TargetProposal?
+            do {
+                proposal = try await TargetProposal.ask(provider, request: observation.request, current: { !Task.isCancelled })
+            } catch is TargetProposal.Failure {
+                proposal = nil
+            } catch {
+                guard let self, generation == token else { return }
+                stop((error as? ModelError)?.rawValue ?? "Model request interrupted.", reason: .failed)
+                return
+            }
+            guard let self, generation == token, current(), !Task.isCancelled else { return }
+            do {
+                guard let index = try session.consume(proposal, from: observation, at: now()) else {
+                    progress.append("No valid target. Observing again.")
+                    advance()
+                    return
+                }
+                let label = buttons[index]
+                if index != expected { progress.append("No progress after choosing " + label) }
+                else if case .approval(let name) = next { progress.append("Proposed inviting " + name) }
+                else { progress.append(label) }
+                // A wrong choice leaves this fixture unchanged. Observe it
+                // again so a repeated action trips the no-progress guard.
+                if index == expected { stage = next }
+                advance()
+            } catch { stop("Stopped without progress.") }
+        }
+    }
+}
+
+struct CalendarSimulationView: View {
+    let makeProvider: @MainActor () async throws -> any ModelProvider
+    @State private var run = CalendarSimulation()
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Calendar simulation").font(.headline)
+            Text("Schedule lunch with Sam tomorrow at noon. All events and contacts are fictional.")
+            ForEach(run.progress.indices, id: \.self) { index in
+                Text("\(index + 1). \(run.progress[index])")
+            }
+            switch run.stage {
+            case .recipient:
+                Text("Which Sam?")
+                HStack {
+                    ForEach(CalendarSimulation.names, id: \.self) { name in
+                        Button(name) { run.choose(name) }
+                    }
+                }
+            case .approval(let name):
+                let id = run.generation
+                Text("Simulate inviting \(name) to lunch tomorrow at noon?")
+                HStack {
+                    Button("Approve simulation") { run.answer(true, id: id) }
+                    Button("Decline") { run.answer(false, id: id) }
+                    Button("Change recipient") { run.changeRecipient() }
+                }
+            case .finished(let message): Text(message)
+            default: ProgressView("Choosing the next control…")
+            }
+            Button(run.active ? "Stop" : "Close") {
+                if run.active { run.stop() } else { dismiss() }
+            }.keyboardShortcut(.cancelAction)
+        }
+        .padding(24).frame(width: 490, alignment: .leading)
+        .task {
+            do { run.start(try await makeProvider()) }
+            catch { run.stop((error as? ModelError)?.rawValue ?? "Model unavailable.", reason: .failed) }
+        }
+        .onDisappear { run.stop() }
+    }
+}

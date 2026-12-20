@@ -299,6 +299,19 @@ import Testing
             #expect(score.hits + score.wrong + score.correctSkips + score.missed == ModelComparison.scenes.count)
             #expect(runtime.endpoint?.allowsCapture == false)
         }
+        if managed && env["MERCURY_TEST_CALENDAR"] == "1" {
+            let simulation = CalendarSimulation()
+            defer { simulation.stop() }
+            simulation.start(provider)
+            try await wait(seconds: 90) { simulation.stage == .recipient || !simulation.active }
+            try #require(simulation.stage == .recipient)
+            simulation.choose("Sam Lee")
+            try await wait(seconds: 90) { simulation.stage == .approval("Sam Lee") || !simulation.active }
+            try #require(simulation.stage == .approval("Sam Lee"))
+            print("Calendar simulation:", simulation.progress)
+            simulation.answer(false, id: simulation.generation)
+            #expect(simulation.stage == .finished("Invitation declined."))
+        }
         if testVision {
             try #require(provider.capabilities.contains(.vision))
             let calibration = ContinuousClock.now

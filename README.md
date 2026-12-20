@@ -116,6 +116,14 @@ Mercury offers the smaller models from [Kelpie’s Mac tiers](https://github.com
 
 Mercury saves completed ranges under `~/Library/Application Support/MercuryControl/models/`. After cancellation, interruption or quitting, return to Models and approve the download again to resume. Mercury excludes this model folder from backups. All text shards must pass SHA-256 verification before installation. Resuming rechecks complete staged shards, which can take a while. If a checksum fails, Mercury discards that shard and downloads it in full on the next attempt. A failed projector download leaves the text weights intact. **Remove files** deletes the selected model’s download and partial files without affecting S1 or your server. Developers can check the first and last 32 bytes of each published file with `MERCURY_TEST_HF=1 swift test --filter ModelInstallerTests` against Hugging Face.
 
+### Calendar task simulation
+
+In **Settings → Models → Task simulation**, choose **Simulate lunch with Sam**. The selected model receives only fictional Calendar button labels and goals. A configured network server still requires network consent. Each step uses a fresh set of target IDs. Choose between two fictional contacts, then change the recipient, decline or approve the simulated invitation. Changing the recipient invalidates the old approval.
+
+The simulation stops after 12 model steps, 90 seconds, two consecutive invalid choices or a repeated action on the same screen. **Stop** and closing the sheet discard pending results. This exercise has no desktop input, Calendar access or invitation delivery. Ordinary voice commands are unchanged.
+
+To exercise this scenario with an installed model, add `MERCURY_TEST_CALENDAR=1` to one of the managed test commands below. The test chooses Sam Lee and declines the simulated invitation.
+
 ### Managed local model on Apple silicon
 
 In **Settings → Models → Managed local model**, choose **Start local model** after installing the weights. Wait for **Ready on this Mac**, then choose **Test local model** or **Compare local model**. This selection lasts for the app session. It leaves your saved server and API key unchanged. Mercury keeps ordinary commands and S1 available independently. The managed model is used for explicit tests, synthetic comparisons and optional visual targeting. It does not replace S1 for ordinary clicks.
