@@ -21,13 +21,16 @@ final class MCPAccess {
     // grants, throttling, socket checks and receipts stay on the real worker.
     typealias KeyRequest = @MainActor (AppModel, MCPKey, UUID, @escaping @MainActor () -> Bool) async -> MCPReply
     private let requestKey: KeyRequest
+    typealias VoiceState = @MainActor (AppModel) -> (engine: AppModel.EngineState, microphoneFailure: String?)
+    private let voiceState: VoiceState
 
     init(now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
          connect: @escaping @Sendable (String) throws -> MCPChannel = MCPChannel.connect,
+         voiceState: @escaping VoiceState = { ($0.engineState, $0.microphoneFailure) },
          requestKey: @escaping KeyRequest = { model, key, session, current in
-             guard model.engineState == .ready, model.microphoneFailure == nil else { return .voiceOff }
              return await model.requestMCP(key, owner: session, current: current)
          }) {
+        self.voiceState = voiceState
         self.requestKey = requestKey
         self.now = now
         self.connect = connect
@@ -153,8 +156,9 @@ final class MCPAccess {
                     case .observe:
                         reply = await model.observeForMCP()
                     case .execute(let key):
+                        let voice = voiceState(model)
                         if !commands { reply = .denied }
-                        else if model.status.isMuted {
+                        else if model.status.isMuted || voice.engine != .ready || voice.microphoneFailure != nil {
                             reply = .voiceOff
                         } else if now() < nextPrompt { reply = .cooldown }
                         else {
