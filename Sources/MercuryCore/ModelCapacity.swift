@@ -11,12 +11,13 @@ public struct ModelCapacity: Sendable {
                                  residentBytes: UInt64? = nil) -> Recommendation {
         guard appleSilicon else { return .unsupported }
         let weights = residentBytes ?? textBytes
+        // Decimal GB for runtime overhead, binary GiB to match the installer’s disk check.
         let memoryReserve: UInt64 = 4_000_000_000
         let diskReserve: UInt64 = 4 << 30
         let budget = physical / 4 * 3
         guard budget >= memoryReserve, budget - memoryReserve >= weights else { return .lowMemory }
         guard disk >= diskReserve, disk - diskReserve >= textBytes - min(textBytesOnDisk, textBytes) else { return .lowDisk }
-        guard available >= weights + memoryReserve else { return .busy }
+        guard available >= memoryReserve, available - memoryReserve >= weights else { return .busy }
         return .fits
     }
 }

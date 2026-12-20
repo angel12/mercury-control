@@ -135,7 +135,7 @@ struct ModelSettings: View {
                                              textBytesOnDisk: UInt64(state.textBytesOnDisk),
                                              textBytes: choice.textBytes, residentBytes: choice.residentBytes)
         advice = switch result {
-        case .fits: "This Mac meets the estimated memory and storage requirements."
+        case .fits: "Estimated to fit including vision. Mapped files can increase memory use."
         case .busy: "Free up memory before running this model locally."
         case .lowDisk: "Insufficient disk space or disk capacity unavailable."
         case .lowMemory: "This model exceeds the recommended memory budget."

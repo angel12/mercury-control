@@ -107,10 +107,10 @@ S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choic
 | Mac memory | Suggested model | Text download | Optional F16 projector |
 | --- | --- | ---: | ---: |
 | 16–24 GB | [Qwen3.5-9B Q4_K_M](https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/tree/3885219b6810b007914f3a7950a8d1b469d598a5) | 5.68 GB | 918 MB |
-| 32 GB | [Qwen4-35B-A3B UD-IQ4_XS](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-IQ4_XS) | 32.04 GB | 899 MB |
-| 36 GB and up | [Qwen4-35B-A3B UD-Q4_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_XL) | 36.24 GB | 899 MB |
+| 32–47 GB | [Qwen4-35B-A3B UD-IQ4_XS](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-IQ4_XS) | 32.04 GB | 899 MB |
+| 48 GB and up | [Qwen4-35B-A3B UD-Q4_K_XL](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad/UD-Q4_K_XL) | 36.24 GB | 899 MB |
 
-The lower-memory recommendations follow [Kelpie’s Mac tiers](https://github.com/HenriGrimm/Kelpie#which-model-runs-on-my-machine). The estimate budgets the compact model or Qwen4’s first shard plus 4 GB of overhead within 75% of physical memory. Qwen4’s second shard uses CPU-mapped tables that can still consume memory. Free plus inactive memory is an estimate. If memory pressure stops the server, try the smaller model. Disk advice counts all text shards, credits partial and installed text files, and reserves 4 GiB. The installer checks the optional projector as well.
+Mercury offers the smaller models from [Kelpie’s Mac tiers](https://github.com/HenriGrimm/Kelpie#which-model-runs-on-my-machine) and recommends IQ4_XS through 47 GB to leave room for vision. The estimate budgets the compact model or Qwen4’s first shard, the optional projector even for text-only installs, and 4 GB of runtime overhead within 75% of physical memory. Qwen4’s second shard uses CPU-mapped tables that can still consume memory. Free plus inactive memory is an estimate. If memory pressure stops the server, try the smaller model. Disk advice counts all text shards, credits partial and installed text files, and reserves 4 GiB. The installer checks the optional projector as well.
 
 **Download** asks for approval before fetching the selected Apache 2.0 files from Unsloth. Installation leaves the model stopped until you choose **Start local model**.
 

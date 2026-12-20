@@ -61,11 +61,13 @@ enum LocalModel: String, CaseIterable, Sendable {
 
     // Qwen4's second shard contains CPU-mapped token tables. Budget the
     // first shard for GPU residency, but both shards for storage.
-    var residentBytes: UInt64 { UInt64(catalog.shards[0].bytes) }
+    // Reserve the projector even for text-only installs so adding vision
+    // later doesn't invalidate the recommendation.
+    var residentBytes: UInt64 { UInt64(catalog.shards[0].bytes + catalog.projector.bytes) }
     var textBytes: UInt64 { UInt64(ModelInstaller.Selection.text.bytes(in: catalog)) }
 
     static func suggested(physical: UInt64) -> Self {
-        if physical >= 36 << 30 { return .standard }
+        if physical >= 48 << 30 { return .standard }
         if physical >= 32 << 30 { return .iq4 }
         return .compact
     }

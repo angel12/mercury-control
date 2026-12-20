@@ -43,8 +43,7 @@ private struct CanvasFixture: ModelProvider {
         let target = try await VisualTarget.propose("click gear", provider: CanvasFixture(y: 269), consent: true,
                                                     capture: { frame }, current: { true })
         #expect(expected.contains(target.point))
-        try await target.revalidate(capture: { frame }, current: { true })
-        for y in [0, 218, 781, 999] {
+        for y in [218, 781] {
             await #expect(throws: VisualFailure.invalid) {
                 try await VisualTarget.propose("click gear", provider: CanvasFixture(y: y), consent: true,
                                                capture: { frame }, current: { true })

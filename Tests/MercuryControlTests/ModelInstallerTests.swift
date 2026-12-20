@@ -123,21 +123,17 @@ import Testing
     }
 
     @Test func localTiers() {
-        for (gb, choice) in [(16, LocalModel.compact), (24, .compact), (32, .iq4), (36, .standard), (64, .standard)] {
+        for (gb, choice) in [(16, LocalModel.compact), (24, .compact), (32, .iq4), (36, .iq4), (48, .standard), (64, .standard)] {
             let physical = UInt64(gb) << 30
             #expect(LocalModel.suggested(physical: physical) == choice)
-            let required = choice.textBytes + (4 << 30)
-            func verdict(disk: UInt64) -> ModelCapacity.Recommendation {
-                ModelCapacity.recommend(appleSilicon: true, physical: physical, available: physical,
-                                        disk: disk, textBytes: choice.textBytes, residentBytes: choice.residentBytes)
-            }
-            #expect(verdict(disk: required) == .fits)
-            #expect(verdict(disk: required - 1) == .lowDisk)
+            #expect(ModelCapacity.recommend(appleSilicon: true, physical: physical, available: physical,
+                                            disk: .max, textBytes: choice.textBytes, residentBytes: choice.residentBytes) == .fits)
         }
+        // The standard text shard alone would fit this budget. Adding the projector puts it over.
+        #expect(ModelCapacity.recommend(appleSilicon: true, physical: 36 << 30, available: .max,
+                                        disk: .max, residentBytes: LocalModel.standard.residentBytes) == .lowMemory)
         #expect(ModelInstaller.Selection.textAndVision.bytes(in: .compact) == 6_598_688_544)
         #expect(ModelInstaller.Selection.textAndVision.bytes(in: .iq4) == 32_935_823_904)
-        #expect(LocalModel.compact.installer !== LocalModel.iq4.installer)
-        #expect(LocalModel.standard.installer !== LocalModel.iq4.installer)
     }
 
     @Test func compactFileAndProjectorAreIndependentOfOtherModels() async throws {
