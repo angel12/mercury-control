@@ -17,8 +17,18 @@ final class MCPAccess {
     fileprivate let now: @MainActor () -> ContinuousClock.Instant
     private let connect: @Sendable (String) throws -> MCPChannel
 
+    // Fixtures supply a synthetic keyboard and voice engine. Pairing, command
+    // grants, throttling, socket checks and receipts stay on the real worker.
+    typealias KeyRequest = @MainActor (AppModel, MCPKey, UUID, @escaping @MainActor () -> Bool) async -> MCPReply
+    private let requestKey: KeyRequest
+
     init(now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
-         connect: @escaping @Sendable (String) throws -> MCPChannel = MCPChannel.connect) {
+         connect: @escaping @Sendable (String) throws -> MCPChannel = MCPChannel.connect,
+         requestKey: @escaping KeyRequest = { model, key, session, current in
+             guard model.engineState == .ready, model.microphoneFailure == nil else { return .voiceOff }
+             return await model.requestMCP(key, owner: session, current: current)
+         }) {
+        self.requestKey = requestKey
         self.now = now
         self.connect = connect
     }
@@ -144,11 +154,11 @@ final class MCPAccess {
                         reply = await model.observeForMCP()
                     case .execute(let key):
                         if !commands { reply = .denied }
-                        else if model.status.isMuted || model.engineState != .ready || model.microphoneFailure != nil {
+                        else if model.status.isMuted {
                             reply = .voiceOff
                         } else if now() < nextPrompt { reply = .cooldown }
                         else {
-                            reply = await model.requestMCP(key, owner: session, current: { [weak self = self, desktop = model.desktopSession] in
+                            reply = await requestKey(model, key, session, { [weak self = self, desktop = model.desktopSession] in
                                 guard let self else { return false }
                                 return self.generation == session && self.commands && self.connected && !self.receiving &&
                                     self.now() < hardEnd && desktop.available && socket.quiet

@@ -248,7 +248,8 @@ import Testing
         #expect(launches.count == 1)
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["MERCURY_TEST_LLAMA_MODEL"] != nil))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MERCURY_TEST_LLAMA_MODEL"] != nil ||
+                       ProcessInfo.processInfo.environment["MERCURY_TEST_MANAGED_QWEN"] == "1"))
     func bundledServer() async throws {
         let env = ProcessInfo.processInfo.environment
         let executable = URL(fileURLWithPath: env["MERCURY_TEST_LLAMA_GUARD"] ??
@@ -256,9 +257,17 @@ import Testing
         if env["MERCURY_TEST_LLAMA_GUARD"] == nil {
             try LlamaProcess.validateBundle(executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())
         }
-        let file = URL(fileURLWithPath: try #require(env["MERCURY_TEST_LLAMA_MODEL"]))
-        let runtime = LlamaServerRuntime(executable: executable) {
-            .init(model: file, projector: nil, lease: nil)
+        let managed = env["MERCURY_TEST_MANAGED_QWEN"] == "1"
+        let runtime: LlamaServerRuntime
+        if managed {
+            // Exercise the production installation lease, shard receipts and projector.
+            try #require(env["MERCURY_TEST_LLAMA_GUARD"] == nil && env["MERCURY_TEST_LLAMA_MODEL"] == nil)
+            runtime = LlamaServerRuntime(executable: executable)
+        } else {
+            let file = URL(fileURLWithPath: try #require(env["MERCURY_TEST_LLAMA_MODEL"]))
+            runtime = LlamaServerRuntime(executable: executable) {
+                .init(model: file, projector: nil, lease: nil)
+            }
         }
         defer { runtime.stop() }
         let start = ContinuousClock.now
@@ -278,6 +287,26 @@ import Testing
             let answer = try await provider.complete(request)
             samples.append(sent.duration(to: .now))
             #expect(try JSONDecoder().decode([String: Bool].self, from: Data(answer.utf8))["ok"] != nil)
+        }
+        if managed {
+            print("Managed Qwen4 UD-Q4_K_XL revision \(ModelCatalog.qwen.revision), physical memory \(ProcessInfo.processInfo.physicalMemory) bytes")
+            try #require(provider.capabilities.contains(.vision))
+            let report = try await ModelComparison.run(provider: provider, scorer: nil)
+            print(report.summary)
+            let calibration = ContinuousClock.now
+            try await runtime.calibrate()
+            #expect(runtime.endpoint?.pixelTestPassed == true)
+            #expect(runtime.endpoint?.allowsCapture == false)
+            print("Two generated visual probes passed in \(calibration.duration(to: .now))")
+            // Only this test runtime sees the temporary preview grant.
+            let (frame, expected) = try VisualToolbar.fixture()
+            runtime.setVisualMode(.preview)
+            defer { runtime.setVisualMode(nil) }
+            let vision = try runtime.provider(validate: { true })
+            let target = try await VisualTarget.propose("click the gear icon", provider: vision,
+                                                        consent: true, capture: { frame }, current: { true })
+            #expect(expected.contains(target.point))
+            print("Generated toolbar target \(target.point), expected \(expected)")
         }
         var info = rusage_info_v4()
         let code = withUnsafeMutablePointer(to: &info) {

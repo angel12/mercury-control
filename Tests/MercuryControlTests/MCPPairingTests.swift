@@ -1,3 +1,4 @@
+import ApplicationServices
 import Darwin
 import Foundation
 import Testing
@@ -30,6 +31,72 @@ import Testing
             else { try await Task.sleep(for: .milliseconds(10)) }
         }
         return try JSONDecoder().decode(MCPReply.self, from: data)
+    }
+
+    @Test(arguments: ["approve", "deny", "stop", "disconnect", "voice", "queuedStop"])
+    func commandSession(_ scenario: String) async throws {
+        let (app, client) = try sockets()
+        let model = AppModel()
+        let handle = AXHandle(element: AXUIElementCreateApplication(40))
+        let target = KeyboardFocus(window: handle, input: handle, pid: 40, app: "test.fixture",
+                                   role: "AXButton", secure: false, button: nil, title: nil, document: nil,
+                                   value: nil, inputDescription: nil, defaultControl: nil, selection: nil)
+        var posts: [MCPKey] = []
+        var queuedStop: Data?
+        let access = MCPAccess(connect: { _ in app }, requestKey: { model, key, owner, current in
+            await model.requestMCP(key, owner: owner, current: current, read: {
+                // Queue stop during the last focus read, before the worker can drain it.
+                if let queuedStop {
+                    do { try client.write(queuedStop) } catch { Issue.record(error) }
+                }
+                return target
+            }, post: { key, _ in posts.append(key) })
+        })
+        defer { access.disconnect() }
+        access.pair("fixture", model: model)
+        try await waitFor { access.approval != nil }
+        let grant = try #require(access.approval)
+        access.approve(grant.id, commands: true)
+        if scenario == "voice" { model.send(.speechStarted) }
+        try client.write(MCPRequest.execute(.tab).frame)
+        let response = try await reply(client)
+        if scenario == "voice" {
+            guard case .busy = response else { Issue.record("Expected busy"); return }
+            #expect(model.confirmationPrompt == nil && posts.isEmpty)
+            return
+        }
+        guard case .accepted(let id) = response else { Issue.record("Expected local prompt"); return }
+        #expect(model.confirmationPrompt != nil && posts.isEmpty)
+        let expected: MCPKeyStatus
+        switch scenario {
+        case "stop":
+            try client.write(MCPRequest.stop(id).frame)
+            guard case .stopped(id) = try await reply(client) else { Issue.record("Stop failed"); return }
+            expected = .stopped
+        case "disconnect":
+            client.disconnect()
+            try await waitFor { !access.active }
+            #expect(model.mcpStatus(owner: grant.id, id: id) == nil)
+            #expect(model.confirmationPrompt == nil && posts.isEmpty)
+            return
+        case "deny":
+            await model.dispatchAcceptedTranscript("no", addressedVoice: true)
+            expected = .declined
+        case "queuedStop":
+            queuedStop = try MCPRequest.stop(id).frame
+            await model.dispatchAcceptedTranscript("approve tab", addressedVoice: true)
+            guard case .status(id, .cancelled) = try await reply(client) else {
+                Issue.record("Queued stop did not inhibit delivery"); return
+            }
+            expected = .cancelled
+        default:
+            await model.dispatchAcceptedTranscript("approve tab", addressedVoice: true)
+            expected = .posted
+        }
+        try client.write(MCPRequest.status(id).frame)
+        guard case .status(id, expected) = try await reply(client) else { Issue.record("Wrong receipt"); return }
+        #expect(model.confirmationPrompt == nil)
+        #expect(posts == (expected == .posted ? [.tab] : []))
     }
 
     @Test func deadlineAndStaleApproval() async throws {

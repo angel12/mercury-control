@@ -3,7 +3,7 @@ import Foundation
 /// A wake phrase opens a fixed interval. Ordinary speech never extends it.
 public struct WakeSession: Sendable {
     public enum Decision: Equatable, Sendable {
-        case ignore, armed, dismissed, needsWakeWord, command(String)
+        case ignore, armed, dismissed, needsWakeWord, repeatWithWakeWord, command(String)
     }
 
     public enum Speaker: Sendable, Equatable {
@@ -64,7 +64,7 @@ public struct WakeSession: Sendable {
         }
         guard confirmation || !requireSpeaker || speaker == .match(utterance: utterance) else {
             close()
-            return .ignore
+            return .repeatWithWakeWord
         }
         switch mode {
         case .single:

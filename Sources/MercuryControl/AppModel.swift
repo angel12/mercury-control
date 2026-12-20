@@ -1754,6 +1754,9 @@ final class AppModel {
         case .command(let rest): return rest
         case .armed: show(Feedback(heard: text, result: "Go ahead…", succeeded: true))
         case .dismissed: show(Feedback(heard: text, result: "Follow-up window closed", succeeded: true))
+        case .repeatWithWakeWord:
+            // The rejected speech may belong to someone else. Never echo it or add it to history.
+            show(Feedback(heard: "", result: "Voice not matched. Say “Mercury” with your command.", succeeded: false))
         case .needsWakeWord: show(Feedback(heard: text, result: "Say “Mercury, start dictation” to keep typing", succeeded: false))
         case .ignore: break
         }
