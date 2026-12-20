@@ -14,11 +14,16 @@ final class CalendarSimulation {
     private(set) var session: AgentSession
     private let now: () -> ContinuousClock.Instant
     private(set) var worker: Task<Void, Never>?
+    private let sleepUntil: @MainActor (ContinuousClock.Instant) async throws -> Void
     private var timer: Task<Void, Never>?
     private var provider: (any ModelProvider)?
     private(set) var generation = UUID()
 
-    init(now: @escaping () -> ContinuousClock.Instant = { .now }) {
+    init(now: @escaping () -> ContinuousClock.Instant = { .now },
+         sleepUntil: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void = {
+             try await Task.sleep(until: $0, clock: .continuous)
+         }) {
+        self.sleepUntil = sleepUntil
         self.now = now
         session = AgentSession(start: now())
     }
@@ -29,14 +34,29 @@ final class CalendarSimulation {
     }
 
     func start(_ provider: any ModelProvider) {
-        guard active, self.provider == nil else { return }
-        self.provider = provider
+        start { provider }
+    }
+
+    func start(makeProvider: @escaping @MainActor () async throws -> any ModelProvider) {
+        guard current(), worker == nil else { return }
         let deadline = session.deadline
-        timer = Task { [weak self] in
-            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+        timer = Task { [weak self, sleepUntil] in
+            do { try await sleepUntil(deadline) } catch { return }
+            guard !Task.isCancelled else { return }
             self?.expire()
         }
-        advance()
+        worker = Task { [weak self] in
+            guard !Task.isCancelled, self?.current() == true else { return }
+            do {
+                let resolved = try await makeProvider()
+                guard let self, current(), !Task.isCancelled else { return }
+                provider = resolved
+                advance()
+            } catch {
+                guard let self, current() else { return }
+                stop((error as? ModelError)?.rawValue ?? "Model unavailable.", reason: .failed)
+            }
+        }
     }
 
     func stop(_ message: String = "Simulation stopped.", reason: AgentSession.Stop = .cancelled) {
@@ -78,6 +98,16 @@ final class CalendarSimulation {
              reason: approved ? .completed : .declined)
     }
 
+    private func finish(_ error: Error) {
+        let reason = error as? AgentSession.Stop ?? .failed
+        switch reason {
+        case .expired: expire()
+        case .stale: stop("The simulated screen changed.", reason: reason)
+        case .stepLimit: stop("Simulation step limit reached.", reason: reason)
+        default: stop("Stopped without progress.", reason: reason)
+        }
+    }
+
     private func advance() {
         guard current(), let provider else { return }
         let goal: String, buttons: [String], expected: Int, next: Stage
@@ -95,7 +125,7 @@ final class CalendarSimulation {
         let observation: AgentSession.Observation
         do {
             observation = try session.observe(goal: goal, app: "Fictional Calendar", buttons: buttons, at: now())
-        } catch { stop("Simulation limit reached."); return }
+        } catch { finish(error); return }
         let token = UUID()
         generation = token
         worker = Task { [weak self] in
@@ -105,7 +135,7 @@ final class CalendarSimulation {
             } catch is TargetProposal.Failure {
                 proposal = nil
             } catch {
-                guard let self, generation == token else { return }
+                guard let self, generation == token, current() else { return }
                 stop((error as? ModelError)?.rawValue ?? "Model request interrupted.", reason: .failed)
                 return
             }
@@ -124,7 +154,7 @@ final class CalendarSimulation {
                 // again so a repeated action trips the no-progress guard.
                 if index == expected { stage = next }
                 advance()
-            } catch { stop("Stopped without progress.") }
+            } catch { finish(error) }
         }
     }
 }
@@ -165,10 +195,7 @@ struct CalendarSimulationView: View {
             }.keyboardShortcut(.cancelAction)
         }
         .padding(24).frame(width: 490, alignment: .leading)
-        .task {
-            do { run.start(try await makeProvider()) }
-            catch { run.stop((error as? ModelError)?.rawValue ?? "Model unavailable.", reason: .failed) }
-        }
+        .onAppear { run.start(makeProvider: makeProvider) }
         .onDisappear { run.stop() }
     }
 }

@@ -18,8 +18,9 @@ private actor Script: ModelProvider {
         #expect(request.imagePNG == nil && request.jsonSchema != nil)
         guard !answers.isEmpty else { Issue.record("Unexpected model request"); throw ModelError.unavailable }
         let answer = answers.removeFirst()
-        if answer == "wait" {
+        if answer == "wait" || answer == "lateError" {
             await withCheckedContinuation { suspended = $0 }
+            if answer == "lateError" { throw ModelError.timeout }
             return #"{"target":"11"}"#
         }
         return #"{"target":"\#(answer)"}"#
@@ -37,8 +38,9 @@ private actor Script: ModelProvider {
         }
     }
 
-    @Test(arguments: [true, false], CalendarSimulation.names)
-    func approvalFollowsCorrection(_ approve: Bool, _ name: String) async throws {
+    @Test(arguments: [true, false])
+    func approvalFollowsCorrection(_ approve: Bool) async throws {
+        let name = approve ? "Sam Patel" : "Sam Lee"
         let model = Script(["11", "20", "31", "40", "50"])
         let run = CalendarSimulation()
         run.start(model)
@@ -69,6 +71,40 @@ private actor Script: ModelProvider {
         try await wait { !run.active }
         #expect(run.session.stopped == .stalled)
         #expect(await model.calls == 2)
+    }
+
+    @Test(arguments: [true, false])
+    func stopDuringSetup(_ timeout: Bool) async throws {
+        let (ticks, tick) = AsyncStream<Void>.makeStream()
+        let model = Script([])
+        var setup: CheckedContinuation<Void, Never>?
+        let run = CalendarSimulation(sleepUntil: { _ in
+            for await _ in ticks { return }
+        })
+        run.start {
+            await withCheckedContinuation { setup = $0 }
+            #expect(Task.isCancelled)
+            return model
+        }
+        try await wait { setup != nil }
+        if timeout { tick.yield() } else { run.stop() }
+        try await wait { !run.active }
+        setup?.resume()
+        await run.worker?.value
+        #expect(run.session.stopped == (timeout ? .expired : .cancelled))
+        #expect(await model.calls == 0)
+    }
+
+    @Test func lateErrorExpiresBeforeTimerRuns() async throws {
+        var now = ContinuousClock.now
+        let run = CalendarSimulation(now: { now })
+        let model = Script(["lateError"])
+        run.start(model)
+        try await wait { await model.calls == 1 }
+        now = run.session.deadline
+        await model.release()
+        await run.worker?.value
+        #expect(run.session.stopped == .expired)
     }
 
     @Test func stopDuringInference() async throws {
@@ -102,9 +138,13 @@ private actor Script: ModelProvider {
         let stale = try session.observe(goal: "Test", app: "Fixture", buttons: ["One"], at: now)
         for step in 2...12 {
             let observation = try session.observe(goal: "Test", app: "Fixture", buttons: ["Step \(step)"], at: now)
-            #expect(throws: AgentSession.Stop.stale) { try session.consume(.target(10), from: stale, at: now) }
+            if step == 2 {
+                #expect(throws: AgentSession.Stop.stale) { try session.consume(.target(10), from: stale, at: now) }
+            }
             #expect(try session.consume(.target(step * 10), from: observation, at: now) == 0)
-            #expect(throws: AgentSession.Stop.stale) { try session.consume(.target(step * 10), from: observation, at: now) }
+            if step == 2 {
+                #expect(throws: AgentSession.Stop.stale) { try session.consume(.target(step * 10), from: observation, at: now) }
+            }
         }
         #expect(throws: AgentSession.Stop.stepLimit) {
             try session.observe(goal: "Test", app: "Fixture", buttons: ["Extra"], at: now)

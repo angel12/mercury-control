@@ -65,7 +65,7 @@ public struct AgentSession: Sendable {
         revision = nil
         let request = observation.request
         guard case .target(let id) = proposal,
-              let index = request.options.firstIndex(where: { $0.id == String(id) }) else {
+              let index = request.options.dropLast().firstIndex(where: { $0.id == String(id) }) else {
             failures += 1
             if failures >= 2 { stop(.stalled); throw Stop.stalled }
             return nil
