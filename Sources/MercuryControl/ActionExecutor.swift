@@ -2,11 +2,13 @@ import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import MercuryCore
+import MercuryMCPKit
 
 /// Turns fixed `Command`s into synthetic input. Posting events requires Accessibility.
 @MainActor
 struct ActionExecutor {
     enum Failure: LocalizedError {
+        case interrupted
         case needsAccessibility
         case noSuchApp(String)
         case noTabs
@@ -19,6 +21,7 @@ struct ActionExecutor {
 
         var errorDescription: String? {
             switch self {
+            case .interrupted: "Input interrupted — review any partial text before continuing"
             case .needsAccessibility: "Needs Accessibility permission"
             case .noSuchApp(let name): "No app called “\(name)”"
             case .noTabs: "No tabs in this window"
@@ -32,64 +35,91 @@ struct ActionExecutor {
         }
     }
 
+    static func checkInput() throws {
+        try Task.checkCancellation()
+        try InputInterlock.current?.check()
+    }
+
     /// Performs the command and returns a short description of what was done.
-    func execute(_ command: Command, gaze: GazePoint? = nil) async throws -> String {
+    func execute(_ command: Command, gaze: GazePoint? = nil, verifiedTarget: KeyboardFocus? = nil) async throws -> String {
+        try Self.checkInput()
         if case .switchToApp(let name) = command {
             return try await switchToApp(named: name)
         }
         guard AXIsProcessTrusted() else { throw Failure.needsAccessibility }
 
         switch command {
+        case .pressKey(.enter), .pressKey(.delete), .closeTab:
+            guard let verifiedTarget, let actual = await KeyboardFocus.read(), actual.matches(verifiedTarget, for: command) else {
+                throw Failure.focusLost
+            }
+
+        default: break
+        }
+        switch command {
         case .scroll(let direction, let amount):
+            if UserDefaults.standard.bool(forKey: CuaDriver.preference) {
+                let point = gaze?.point
+                guard let window = await Self.driverWindow(at: point) else { throw CuaDriver.Failure.stale }
+                return try await CuaDriver().scroll(direction, amount: amount, window: window, point: point) {
+                    guard UserDefaults.standard.bool(forKey: CuaDriver.preference) else { return false }
+                    return await Self.driverWindow(at: point) == window
+                }
+            }
             await scroll(direction, amount, at: gaze?.point)
+            try Self.checkInput()
             return gaze == nil ? "Scrolled \(direction)" : "Scrolled \(direction) where you're looking"
         case .scrollToTop:
-            key(kVK_UpArrow, .maskCommand)
+            try key(kVK_UpArrow, .maskCommand)
             return "Scrolled to top"
         case .scrollToBottom:
-            key(kVK_DownArrow, .maskCommand)
+            try key(kVK_DownArrow, .maskCommand)
             return "Scrolled to bottom"
         case .goBack:
-            key(kVK_ANSI_LeftBracket, .maskCommand)
+            try key(kVK_ANSI_LeftBracket, .maskCommand)
             return "Went back"
         case .goForward:
-            key(kVK_ANSI_RightBracket, .maskCommand)
+            try key(kVK_ANSI_RightBracket, .maskCommand)
             return "Went forward"
         case .closeTab:
-            key(kVK_ANSI_W, .maskCommand)
+            try key(kVK_ANSI_W, .maskCommand, pid: verifiedTarget?.pid)
             return "Closed tab"
         case .newTab:
-            key(kVK_ANSI_T, .maskCommand)
+            try key(kVK_ANSI_T, .maskCommand)
             return "Opened a new tab"
         case .nextTab:
-            key(kVK_Tab, .maskControl)
+            try key(kVK_Tab, .maskControl)
             return "Next tab"
         case .previousTab:
-            key(kVK_Tab, [.maskControl, .maskShift])
+            try key(kVK_Tab, [.maskControl, .maskShift])
             return "Previous tab"
         case .reload:
-            key(kVK_ANSI_R, .maskCommand)
+            try key(kVK_ANSI_R, .maskCommand)
             return "Reloaded"
         case .undo:
-            key(kVK_ANSI_Z, .maskCommand)
+            try key(kVK_ANSI_Z, .maskCommand)
             return "Undone"
         case .nextAppWindow:
-            key(kVK_ANSI_Grave, .maskCommand)
+            try key(kVK_ANSI_Grave, .maskCommand)
             return "Next window"
         case .closeWindow, .minimizeWindow:
             let close = command == .closeWindow
+            let token = InputInterlock.current
             let result = await Task.detached {
                 guard let window = Self.focusedWindow() else { return AXError.attributeUnsupported }
                 if close {
                     guard let button: AXUIElement = Accessibility.attribute(window, kAXCloseButtonAttribute) else { return .attributeUnsupported }
+                    guard token?.stopped != true else { return .cannotComplete }
                     return AXUIElementPerformAction(button, kAXPressAction as CFString)
                 }
+                guard token?.stopped != true else { return .cannotComplete }
                 return AXUIElementSetAttributeValue(window, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
             }.value
+            try Self.checkInput()
             switch result {
             case .success: break
             case .actionUnsupported, .attributeUnsupported, .notImplemented:
-                key(close ? kVK_ANSI_W : kVK_ANSI_M, .maskCommand)
+                try key(close ? kVK_ANSI_W : kVK_ANSI_M, .maskCommand)
             default: throw Failure.windowAction(result)
             }
             return close ? "Closed window" : "Minimised window"
@@ -98,15 +128,24 @@ struct ActionExecutor {
         case .switchToTab(let name):
             return try await switchToTab(named: name)
         case .openURL(let url):
-            key(kVK_ANSI_L, .maskCommand) // address bar in Safari, Chrome, Arc, Firefox
-            try? await Task.sleep(for: .milliseconds(120))
-            await Self.typeText(url)
-            key(kVK_Return, [])
+            // Cmd-L can leave focus in an unrelated composer. Never send
+            // keystrokes or Return to open a web address.
+            guard let destination = Self.webAddress(url), NSWorkspace.shared.open(destination) else {
+                throw Failure.notHandled
+            }
             return "Opened \(url)"
         case .type(let text, let pressEnter):
-            await Self.typeText(text)
-            if pressEnter { key(kVK_Return, []) }
-            return pressEnter ? "Typed and sent" : "Typed “\(text)”"
+            // Submit is a separate, freshly classified step in AppModel.
+            guard !pressEnter else { throw Failure.notHandled }
+            guard let target = await KeyboardFocus.read(), target.decision(command) == .allow,
+                  verifiedTarget?.matches(target) != false else { throw Failure.focusLost }
+            if UserDefaults.standard.bool(forKey: CuaDriver.typing) {
+                try await Self.insertWithDriver(text, target: target)
+            } else {
+                try await Self.typeText(text, target: target)
+                try Self.checkInput()
+            }
+            return "Typed “\(text)”"
         case .pressKey(let k):
             let (code, name): (Int, String) = switch k {
             case .enter: (kVK_Return, "Enter")
@@ -115,18 +154,29 @@ struct ActionExecutor {
             case .space: (kVK_Space, "Space")
             case .delete: (kVK_Delete, "Delete")
             }
-            key(code, [])
+            if k == .enter, let verifiedTarget {
+                guard Self.postDraftReturn(pid: verifiedTarget.pid) else { throw Failure.focusLost }
+            } else {
+                try key(code, [], pid: verifiedTarget?.pid)
+            }
             return "Pressed \(name)"
         case .switchToApp, .mute, .cancel, .other, .clickGaze, .focusGazeWindow, .focusWindow, .talkTo, .tell, .startDictation, .stopDictation, .dictate, .otherWindow, .quitApp, .plugin:
             throw Failure.notHandled
         }
     }
 
+    nonisolated static func webAddress(_ text: String) -> URL? {
+        guard !text.contains("://"), !text.contains(where: { $0.isWhitespace }),
+              let parts = URLComponents(string: "https://" + text),
+              let host = parts.host, host.contains("."), parts.user == nil, parts.password == nil else { return nil }
+        return parts.url
+    }
+
     // MARK: - Keyboard
 
     /// Keep a late application switch from redirecting a verified Return to another process.
     nonisolated static func postDraftReturn(pid: pid_t) -> Bool {
-        guard AXIsProcessTrusted(), let source = CGEventSource(stateID: .hidSystemState),
+        guard InputInterlock.current?.stopped != true, AXIsProcessTrusted(), let source = CGEventSource(stateID: .hidSystemState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Return), keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Return), keyDown: false) else { return false }
         down.flags = []
@@ -136,38 +186,79 @@ struct ActionExecutor {
         return true
     }
 
-    private func key(_ code: Int, _ flags: CGEventFlags) {
-        let source = CGEventSource(stateID: .hidSystemState)
-        for down in [true, false] {
-            let event = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: down)
-            event?.flags = flags
-            event?.post(tap: .cghidEventTap)
+    func postMCPKey(_ request: MCPKey, target: KeyboardFocus) throws {
+        guard AXIsProcessTrusted(), InputInterlock.current != nil,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid else { throw Failure.focusLost }
+        try key(request == .tab ? kVK_Tab : kVK_Escape, [], pid: target.pid)
+    }
+
+    private func key(_ code: Int, _ flags: CGEventFlags, pid: pid_t? = nil) throws {
+        try Self.checkInput()
+        guard let source = CGEventSource(stateID: .hidSystemState),
+              let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(code), keyDown: false)
+        else { throw Failure.focusLost }
+        for event in [down, up] {
+            event.flags = flags
+            if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
+        }
+    }
+
+    private static func insertWithDriver(_ text: String, target: KeyboardFocus) async throws {
+        guard !target.secure, target.value != nil, let window = await driverWindow(at: nil), window.pid == target.pid,
+              let frame = await Task.detached(operation: { ElementCollector.frame(of: target.input.element) }).value
+        else { throw Failure.focusLost }
+        _ = try await CuaDriver().perform(.type(target.role, frame, text), window: window) {
+            guard UserDefaults.standard.bool(forKey: CuaDriver.typing),
+                  let live = await KeyboardFocus.read(), target.matches(live),
+                  let owner: AXUIElement = Accessibility.attribute(live.input.element, kAXWindowAttribute),
+                  CFEqual(owner, live.window.element),
+                  ElementCollector.frame(of: live.input.element) == frame else { return false }
+            return await driverWindow(at: nil) == window
+        }
+        try await CuaDriver.observe {
+            guard let final = await KeyboardFocus.read(), target.sameDestination(final),
+                  await driverWindow(at: nil) == window else { throw CuaDriver.Failure.uncertain }
+            // Event-backed editors can expose partial text while applying the
+            // insertion. Only an exact edit can authorize the next step.
+            return KeyboardFocus.verifiedEdit(before: target.value, selection: target.selection,
+                                              inserted: text, after: final.value)
         }
     }
 
     /// Types arbitrary text (any script, emoji) as unicode keyboard events, a few characters
     /// per event, from a background thread.
-    nonisolated private static func typeText(_ text: String) async {
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            DispatchQueue.global(qos: .userInteractive).async {
+    nonisolated private static func typeText(_ text: String, target: KeyboardFocus) async throws {
+        let token = InputInterlock.current
+        try Task.checkCancellation()
+        try await withTaskCancellationHandler {
+            try await Task.detached(priority: .userInitiated) {
                 let source = CGEventSource(stateID: .hidSystemState)
-                let units = Array(text.utf16)
-                var i = 0
-                while i < units.count {
-                    // Don't split a surrogate pair across events.
-                    var end = min(i + 16, units.count)
-                    if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
-                    var chunk = Array(units[i..<end])
-                    for down in [true, false] {
-                        let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down)
-                        event?.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: &chunk)
-                        event?.post(tap: .cghidEventTap)
+                try sendChunks(text, token: token, focused: target.stillFocused) { chunk in
+                    guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+                          let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false)
+                    else { throw Failure.focusLost }
+                    for event in [down, up] {
+                        event.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: chunk)
+                        event.postToPid(target.pid)
                     }
                     usleep(8_000)
-                    i = end
                 }
-                done.resume()
-            }
+            }.value
+        } onCancel: { token?.interrupt() }
+    }
+
+    nonisolated static func sendChunks(_ text: String, token: InputInterlock?,
+                                       focused: () -> Bool, send: ([UInt16]) throws -> Void) throws {
+        let units = Array(text.utf16)
+        var i = 0
+        while i < units.count {
+            var end = min(i + 16, units.count)
+            if end < units.count, UTF16.isLeadSurrogate(units[end - 1]) { end -= 1 }
+            guard focused() else { throw Failure.focusLost }
+            guard token?.stopped != true else { throw Failure.interrupted }
+            try send(Array(units[i..<end]))
+            i = end
         }
     }
 
@@ -191,7 +282,7 @@ struct ActionExecutor {
             // No readable tab strip: fall back to ⌘1…⌘8, ⌘9 (= last tab) in most browsers.
             guard position == -1 || (1...8).contains(position) else { throw Failure.noTabs }
             let codes = [kVK_ANSI_1, kVK_ANSI_2, kVK_ANSI_3, kVK_ANSI_4, kVK_ANSI_5, kVK_ANSI_6, kVK_ANSI_7, kVK_ANSI_8]
-            key(position == -1 ? kVK_ANSI_9 : codes[position - 1], .maskCommand)
+            try key(position == -1 ? kVK_ANSI_9 : codes[position - 1], .maskCommand)
             return position == -1 ? "Last tab" : "Tab \(position)"
         }
         let index = position > 0 ? position - 1 : tabs.count + position
@@ -207,10 +298,31 @@ struct ActionExecutor {
 
     // MARK: - Scrolling
 
+    nonisolated static func driverWindow(at point: CGPoint?) async -> CuaDriver.Window? {
+        if let point {
+            guard let owner = await windowOwner(at: point) else { return nil }
+            return .init(pid: owner.pid, id: owner.id, frame: owner.frame)
+        }
+        guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+              let before = visibleWindows(pid: pid).first,
+              let frame = Accessibility.focusedWindowFrame(),
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return nil }
+        return stableWindow(before, focusedFrame: frame, visible: visibleWindows(pid: pid))
+    }
+
+    /// An AX frame alone cannot distinguish stacked windows with identical bounds.
+    nonisolated static func stableWindow(_ before: CuaDriver.Window, focusedFrame: CGRect,
+                                         visible: [CuaDriver.Window]) -> CuaDriver.Window? {
+        guard before.frame == focusedFrame, visible.first == before,
+              !visible.dropFirst().contains(where: { $0.frame == focusedFrame }) else { return nil }
+        return before
+    }
+
     private func scroll(_ direction: ScrollDirection, _ amount: ScrollAmount, at gazePoint: CGPoint?) async {
         // Scroll events go to the window under the pointer, so park it where the user is looking
         // (macOS scrolls background windows too), or else over the focused window.
         let window = await Task.detached { Accessibility.focusedWindowFrame() }.value
+        guard InputInterlock.current?.stopped != true else { return }
         if let gazePoint, Self.windowOwner(at: gazePoint) != nil {
             CGWarpMouseCursorPosition(gazePoint)
         } else if let window, let pointer = CGEvent(source: nil)?.location, !window.contains(pointer) {
@@ -241,10 +353,12 @@ struct ActionExecutor {
     /// Posts the steps from a background thread with real sleeps, so pacing doesn't depend on
     /// how busy the main thread is with UI.
     nonisolated private static func postScrollSteps(_ steps: Int, dy: Int32, dx: Int32) async {
+        let token = InputInterlock.current
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             DispatchQueue.global(qos: .userInteractive).async {
                 let source = CGEventSource(stateID: .hidSystemState)
                 for _ in 0..<steps {
+                    if token?.stopped == true { break }
                     CGEvent(scrollWheelEvent2Source: source, units: .pixel, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0)?
                         .post(tap: .cghidEventTap)
                     usleep(12_000)
@@ -256,6 +370,28 @@ struct ActionExecutor {
 
     // MARK: - Elements
 
+    /// Only standalone clicks use the driver. A compound command must never
+    /// continue to type or submit after an unverified click.
+    func targetedPress(_ element: ScreenElement, handle: AXHandle?, confirmed: Bool) async throws -> String {
+        guard UserDefaults.standard.bool(forKey: CuaDriver.clicks) else {
+            return try await press(element, handle: handle, confirmed: confirmed)
+        }
+        guard AXIsProcessTrusted(), let handle, let original = handle.snapshotFrame,
+              let expected = handle.window, let window = await Self.driverWindow(at: nil)
+        else { throw Failure.targetChanged }
+        let owner = AXHandle(element: expected)
+        return try await CuaDriver().perform(.click(element.role, original, element.label), window: window) {
+            var pid: pid_t = 0
+            guard UserDefaults.standard.bool(forKey: CuaDriver.clicks),
+                  AXUIElementGetPid(owner.element, &pid) == .success, pid == window.pid,
+                  let focused = Self.focusedWindow(), CFEqual(owner.element, focused),
+                  let actual: AXUIElement = Accessibility.attribute(handle.element, kAXWindowAttribute),
+                  CFEqual(actual, focused), ElementCollector.frame(of: handle.element) == original,
+                  ElementCollector.matchesLabel(handle.element, target: element) else { return false }
+            return await Self.driverWindow(at: nil) == window
+        }
+    }
+
     /// Activates an on-screen element: `AXPress` for buttons and links (no pointer movement),
     /// otherwise — or if the press is refused — a real click at its centre.
     func press(_ element: ScreenElement, handle: AXHandle?, confirmed: Bool = false) async throws -> String {
@@ -266,6 +402,7 @@ struct ActionExecutor {
                   hypot(frame.minX - original.minX, frame.minY - original.minY) <= 10,
                   hypot(frame.maxX - original.maxX, frame.maxY - original.maxY) <= 10 else { throw Failure.targetChanged }
         }
+        try Self.checkInput()
         if let handle, pressable.contains(element.role) {
             switch try await Self.performPress(handle) {
             case .success: return "Pressed “\(element.label)”"
@@ -287,10 +424,12 @@ struct ActionExecutor {
     }
 
     nonisolated private static func performPress(_ handle: AXHandle) async throws -> AXError {
-        try await Task.detached(priority: .userInitiated) {
+        let token = InputInterlock.current
+        return try await Task.detached(priority: .userInitiated) {
             let owner: AXUIElement? = Accessibility.attribute(handle.element, kAXWindowAttribute)
             return try checkedPress(handle, focused: focusedWindow(), owner: owner) {
-                AXUIElementPerformAction(handle.element, kAXPressAction as CFString)
+                if token?.stopped == true { return .cannotComplete }
+                return AXUIElementPerformAction(handle.element, kAXPressAction as CFString)
             }
         }.value
     }
@@ -321,14 +460,43 @@ struct ActionExecutor {
         return false
     }
 
-    nonisolated static func postClickIfFocused(_ handle: AXHandle, focused: AXUIElement?, post: () -> Void) -> Bool {
+    nonisolated static func postClickIfFocused(_ handle: AXHandle, focused: AXUIElement?, token: InputInterlock? = nil, post: () -> Void) -> Bool {
         guard let window = handle.window, let focused, CFEqual(window, focused) else { return false }
+        do { try token?.check() } catch { return false }
         post()
         return true
     }
 
+    func confirmedVisualClick(_ target: VisualTarget, context: VisualWindow, original: VisualWindow.Hit,
+                              stillApproved: @MainActor () -> Bool) async throws {
+        try Self.checkInput()
+        guard context.endpoint.visualMode == .confirm, stillApproved() else { throw VisualFailure.stale }
+        try await target.revalidate(capture: context.capture, current: context.current)
+        let point = target.point
+        let source = CGEventSource(stateID: .hidSystemState)
+        guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
+              let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
+        else { throw VisualFailure.stale }
+        for event in [down, up] {
+            event.setIntegerValueField(.mouseEventClickState, value: 1)
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(context.window.id))
+            event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(context.window.id))
+        }
+        let live = try await context.hit(at: point)
+        guard original.matches(live), let owner = Self.windowOwner(at: point),
+              owner.id == context.window.id, owner.pid == context.window.pid, owner.frame == context.window.frame,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == owner.pid,
+              LlamaServerRuntime.shared.visualEndpoint == context.endpoint, context.session.permits(context.generation), stillApproved() else { throw VisualFailure.stale }
+        // A pointer warp can reveal a different control. Send one complete
+        // pair directly to the verified process without a global fallback.
+        try Self.checkInput()
+        down.postToPid(owner.pid)
+        up.postToPid(owner.pid)
+    }
+
     nonisolated private static func click(at point: CGPoint, handle: AXHandle) async -> Bool {
-        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+        let token = InputInterlock.current
+        return await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
             DispatchQueue.global(qos: .userInteractive).async {
                 let frame = ElementCollector.frame(of: handle.element)
                 let window = focusedWindow()
@@ -345,8 +513,9 @@ struct ActionExecutor {
                 guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: point, mouseButton: .left),
                       let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: point, mouseButton: .left)
                 else { return done.resume(returning: false) }
+                do { try token?.check() } catch { return done.resume(returning: false) }
                 CGWarpMouseCursorPosition(point)
-                let posted = postClickIfFocused(handle, focused: focusedWindow()) {
+                let posted = postClickIfFocused(handle, focused: focusedWindow(), token: token) {
                     down.post(tap: .cghidEventTap)
                     usleep(20_000)
                     up.post(tap: .cghidEventTap)
@@ -365,32 +534,65 @@ struct ActionExecutor {
 
     /// The frontmost normal window containing a point (global top-left coordinates), skipping
     /// our own overlay panels and system chrome.
-    static func windowOwner(at point: CGPoint) -> (pid: pid_t, frame: CGRect, owner: String)? {
+    static func windowOwner(at point: CGPoint) -> (pid: pid_t, frame: CGRect, owner: String, id: CGWindowID)? {
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
         else { return nil }
         let me = ProcessInfo.processInfo.processIdentifier
         for info in list { // front to back
             guard (info[kCGWindowLayer as String] as? Int) == 0,
                   let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+                  let id = info[kCGWindowNumber as String] as? CGWindowID,
                   let bounds = info[kCGWindowBounds as String] as? [String: CGFloat],
                   let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   frame.contains(point), frame.width > 50, frame.height > 50
             else { continue }
-            return (pid, frame, info[kCGWindowOwnerName as String] as? String ?? "app")
+            return (pid, frame, info[kCGWindowOwnerName as String] as? String ?? "app", id)
         }
         return nil
     }
 
+    /// Resolve the front ordinary window of a running app without activating it.
+    nonisolated static func visibleWindows(pid: pid_t) -> [CuaDriver.Window] {
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                              kCGNullWindowID) as? [[String: Any]] ?? []
+        return list.compactMap { row in
+            guard row[kCGWindowOwnerPID as String] as? pid_t == pid,
+                  row[kCGWindowLayer as String] as? Int == 0,
+                  let id = row[kCGWindowNumber as String] as? CGWindowID,
+                  let bounds = row[kCGWindowBounds as String] as? [String: CGFloat],
+                  let frame = CGRect(dictionaryRepresentation: bounds as CFDictionary),
+                  frame.width > 50, frame.height > 50,
+                  (row[kCGWindowAlpha as String] as? Double ?? 1) > 0 else { return nil }
+            return .init(pid: pid, id: id, frame: frame)
+        }
+    }
+
+    static func focusWithDriver(_ window: CuaDriver.Window, current: @escaping CuaDriver.Validation) async throws {
+        let action = CuaDriver.Action.focus { await driverWindow(at: nil) == window }
+        _ = try await CuaDriver().perform(action, window: window) {
+            guard UserDefaults.standard.bool(forKey: CuaDriver.focus) else { return false }
+            return await current()
+        }
+    }
+
     /// Brings forward the window being looked at: activates its app, then raises that window.
     func focusWindow(at point: CGPoint) async throws -> String {
+        try Self.checkInput()
         guard let target = Self.windowOwner(at: point),
               let app = NSRunningApplication(processIdentifier: target.pid), let url = app.bundleURL
         else { throw Failure.notHandled }
+        if UserDefaults.standard.bool(forKey: CuaDriver.focus) {
+            let window = CuaDriver.Window(pid: target.pid, id: target.id, frame: target.frame)
+            try await Self.focusWithDriver(window) { await Self.driverWindow(at: point) == window }
+            return "Focused \(target.owner)"
+        }
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         // Raise the specific window: an app's other window may have been in front.
-        let matched = try await Task.detached {
+        try Self.checkInput()
+        let matched = try await Task.detached { [token = InputInterlock.current] in
             let appElement = AXUIElementCreateApplication(target.pid)
             if let windows: [AXUIElement] = Accessibility.attribute(appElement, kAXWindowsAttribute) {
                 for window in windows {
@@ -400,7 +602,7 @@ struct ActionExecutor {
                     AXValueGetValue(p, .cgPoint, &origin)
                     AXValueGetValue(s, .cgSize, &size)
                     if abs(origin.x - target.frame.minX) < 2, abs(origin.y - target.frame.minY) < 2, abs(size.width - target.frame.width) < 2 {
-                        try Accessibility.raiseWindow(window, pid: target.pid)
+                        try Accessibility.raiseWindow(window, pid: target.pid, token: token)
                         return true
                     }
                 }
@@ -419,6 +621,16 @@ struct ActionExecutor {
             + (await Self.installedApps())
 
         guard let match = Self.bestApp(for: name, in: candidates) else { throw Failure.noSuchApp(name) }
+        if UserDefaults.standard.bool(forKey: CuaDriver.focus),
+           let app = running.first(where: { $0.bundleURL == match.url }),
+           let window = Self.visibleWindows(pid: app.processIdentifier).first {
+            let pid = app.processIdentifier
+            try await Self.focusWithDriver(window) {
+                Self.visibleWindows(pid: pid).first == window
+            }
+            return "Switched to \(match.name)"
+        }
+        try Self.checkInput()
         // `openApplication` also brings an already-running app forward, and unlike
         // `NSRunningApplication.activate` it works from a background (menu-bar) app.
         let configuration = NSWorkspace.OpenConfiguration()

@@ -239,3 +239,32 @@ private final class DeliveryFixture: Sendable {
     #expect(pick(["Frontend", nil], windows) == nil)
     #expect(pick(["Frontend"], Array(windows.dropLast())) == nil)
 }
+
+@Test func sameTitleAndEditorWithChangedRecipientNeverReceivesReturn() async {
+    let fixture = DeliveryFixture()
+    var other = fixture.original
+    other.document = "chat/2"
+    let worker = fixture.worker(reads: [fixture.original, other])
+    let result = await worker.deliver(original: fixture.original, provider: fixture.target, message: "Hello",
+                                      confirmedUntil: .distantFuture)
+    #expect(result == .changed)
+    #expect(fixture.recorded == ["windows", "provider", "AX", "windows", "provider", "AX"])
+}
+
+@Test func takeoverBeforeReturnRequiresFreshDraftVerification() async {
+    let fixture = DeliveryFixture()
+    let worker = fixture.worker(ids: Array(repeating: "42", count: 4),
+                                reads: Array(repeating: fixture.original, count: 4),
+                                values: ["Hello", "Hello", "Hello", "Edited"])
+    let token = InputInterlock()
+    token.interrupt()
+    let result = await InputInterlock.$current.withValue(token) {
+        await worker.deliver(original: fixture.original, provider: fixture.target, message: "Hello")
+    }
+    #expect(result == .awaitingConfirmation)
+    #expect(!fixture.recorded.contains("Return 201"))
+    let retry = await worker.deliver(original: fixture.original, provider: fixture.target, message: "Hello",
+                                     confirmedUntil: .distantFuture)
+    #expect(retry == .changed)
+    #expect(!fixture.recorded.contains("Return 201"))
+}

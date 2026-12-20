@@ -7,7 +7,7 @@ import Observation
 /// scripts/install-s1.sh) as a child process and talks to it over inherited pipes.
 @MainActor
 @Observable
-final class S1Service {
+final class S1Service: TargetScorer {
     enum State: Equatable {
         case notInstalled
         case disabled

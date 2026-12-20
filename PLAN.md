@@ -1,5 +1,7 @@
 # Mercury Control — Plan
 
+See the [implementation plan for issues 69–79](docs/implementation-plan.md) for the proposed execution, safety, voice, MCP and model work after this roadmap.
+
 A local-first macOS app that lets you control your Mac with your voice (and later, your eyes).
 Clone of the project shown in [@AxelMtbr's demo](https://x.com/AxelMtbr/status/2104936368119943469)
 (Parakeet speech-to-text + Cua S1 action selection, 100% on-device). The original is not
@@ -98,7 +100,11 @@ Overlay (screen border, gaze dot, mascot) ◄── status
    command within 6 s; everything else is ignored. Settings window (General / Eyes / Recent Actions /
    Plugins, ⌘,), open at login. Recent actions are kept in memory only (last 200).
 
-## Deferred: Cua Driver for input delivery
+## Cua Driver for input delivery
+
+Mercury uses the signed installed CLI and local service for opt-in background scrolling, targeted clicks, visible window focus and text insertion. See [setup and limitations](README.md#optional-cua-driver). The live fixture checks scroll offset, checkbox state and text. Focus verification uses simulated window state. Evaluate the C ABI against CLI latency and deployment costs before switching transports.
+
+### Original assessment
 
 Reviewed 2026-10-01; paused. [Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver)
 (MIT, Rust, stable C ABI `cua_driver_*_v1`, in-process embedding inherits the host app's

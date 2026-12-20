@@ -65,8 +65,11 @@ actor DraftDelivery {
         // No suspension between the last read and the targeted key events.
         guard let last = read(original.pid, provider, message), original.canSend(last),
               frontWindowID(original.pid) == expectedID,
-              !Task.isCancelled, confirmedUntil.map({ Date() < $0 }) ?? true,
-              postReturn(original.pid) else { return .changed }
+              !Task.isCancelled, confirmedUntil.map({ Date() < $0 }) ?? true else { return .changed }
+        if InputInterlock.current?.stopped == true {
+            return confirmedUntil == nil ? .awaitingConfirmation : .changed
+        }
+        guard postReturn(original.pid) else { return .changed }
         return .sent
     }
 }

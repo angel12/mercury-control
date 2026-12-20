@@ -77,6 +77,14 @@ else
   ENTITLEMENTS=(--entitlements Resources/MercuryControl-development.entitlements)
 fi
 # Inside out: nested code first, the app last.
+mkdir -p "$APP/Contents/Helpers"
+cp "$BIN_DIR/MercuryMCP" "$APP/Contents/Helpers/MercuryMCP"
+strip_rpaths "$APP/Contents/Helpers/MercuryMCP"
+codesign "${SIGN[@]}" --identifier com.mercurycontrol.MercuryMCP "$APP/Contents/Helpers/MercuryMCP"
+if [[ "$(uname -m)" == arm64 && "${MERCURY_BUNDLE_LLAMA:-1}" == 1 ]]; then
+  source scripts/bundle-llama.sh
+  bundle_llama
+fi
 codesign "${SIGN[@]}" "$APP/Contents/Frameworks/libMercuryPluginKit.dylib"
 for bundle in "$APP"/Contents/PlugIns/*.mercuryplugin; do
   codesign "${SIGN[@]}" "$bundle"

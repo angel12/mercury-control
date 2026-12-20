@@ -5,6 +5,7 @@ import FluidAudio
 import Foundation
 import MercuryCore
 import MercuryPluginKit
+import MercuryMCPKit
 import Observation
 
 /// Single source of truth for the assistant's status. Every subsystem (audio, router, actions)
@@ -38,8 +39,139 @@ final class AppModel {
     private struct PendingConfirmation {
         let label: String
         let heard: String
-        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        let deadline: ContinuousClock.Instant
+        let paused: Bool
+        let requiresVoice: Bool
+        let mcpID: UUID?
         let run: @MainActor () async -> Void
+    }
+
+    let mcp = MCPAccess()
+    let desktopSession = DesktopSession()
+    @ObservationIgnored private var voiceGeneration: UInt64 = 0
+
+    private var canObserve: Bool {
+        !desktopSession.suspended && !enrolling && activeInput == nil && pendingConfirmation == nil && visualTask == nil && !dictating &&
+        (pendingSend?.until ?? .distantPast) <= Date() &&
+        status != .hearing && status != .thinking && status != .acting
+    }
+
+    func observeForMCP(read: @MainActor () async -> MCPReply = MCPReader.observe) async -> MCPReply {
+        guard canObserve else { return .busy }
+        let generation = voiceGeneration
+        let result = await read()
+        guard !Task.isCancelled, generation == voiceGeneration, canObserve else { return .busy }
+        return result
+    }
+
+    private struct MCPAction {
+        let owner: UUID
+        let key: MCPKey
+        var deadline: ContinuousClock.Instant?
+        var approval: String { key == .tab ? "approve tab" : "approve escape" }
+        let id = UUID()
+    }
+    private var mcpAction: MCPAction?
+    // Retain only opaque receipts. Never store focus, app or voice data here.
+    private var mcpReceipts: [(owner: UUID, id: UUID, state: MCPKeyStatus)] = []
+
+    func mcpStatus(owner: UUID, id: UUID) -> MCPKeyStatus? {
+        // Approval dismisses the prompt timer, but the final AX read can still
+        // be in flight. Resolve expiry before exposing or stopping a request.
+        if let action = mcpAction, action.owner == owner, action.id == id,
+           let deadline = action.deadline, desktop.now() >= deadline {
+            finishMCP(id: id, state: .expired)
+            if pendingConfirmation?.mcpID == id { endConfirmation() }
+        }
+        return mcpReceipts.first { $0.owner == owner && $0.id == id }?.state
+    }
+
+    func stopMCP(owner: UUID, id: UUID) -> MCPReply {
+        guard let state = mcpStatus(owner: owner, id: id) else { return .noRequest }
+        guard state == .pending else { return .status(id, state) }
+        return cancelMCP(owner: owner, id: id) ? .stopped(id) : .noRequest
+    }
+
+    func disconnectMCP(owner: UUID) {
+        cancelMCP(owner: owner)
+        mcpReceipts.removeAll { $0.owner == owner }
+    }
+
+    private func finishMCP(id: UUID, state: MCPKeyStatus) {
+        // A stop during the final focus read wins over its late completion.
+        guard mcpAction?.id == id else { return }
+        mcpAction = nil
+        if let index = mcpReceipts.firstIndex(where: { $0.id == id }) {
+            mcpReceipts[index].state = state
+        }
+    }
+
+    /// A client can withdraw only its own pending request. Keep ownership during
+    /// the final asynchronous focus read so a racing stop still prevents delivery.
+    @discardableResult
+    func cancelMCP(owner: UUID, id: UUID? = nil) -> Bool {
+        guard let action = mcpAction, owner == action.owner, id == nil || id == action.id else { return false }
+        finishMCP(id: action.id, state: id == nil ? .cancelled : .stopped)
+        if pendingConfirmation?.mcpID == action.id { endConfirmation() }
+        return true
+    }
+
+    func requestMCP(_ key: MCPKey, owner: UUID, current: @escaping @MainActor () -> Bool,
+                    read: @escaping @MainActor () async -> KeyboardFocus? = {
+                        guard let app = NSWorkspace.shared.frontmostApplication,
+                              VisualWindow.permitsApp(app.bundleIdentifier, pid: app.processIdentifier),
+                              let focus = await KeyboardFocus.read(mcpPID: app.processIdentifier) else { return nil }
+                        return focus
+                    },
+                    post: @escaping @MainActor (MCPKey, KeyboardFocus) throws -> Void = { key, target in
+                        try ActionExecutor().postMCPKey(key, target: target)
+                    }) async -> MCPReply {
+        guard canObserve, status == .listening, mcpAction == nil, current() else { return .busy }
+        let action = MCPAction(owner: owner, key: key)
+        mcpAction = action
+        let generation = voiceGeneration
+        let focus = await read()
+        guard mcpAction?.id == action.id, generation == voiceGeneration, current(), canObserve,
+              status == .listening else {
+            finishMCP(id: action.id, state: .cancelled)
+            return .busy
+        }
+        let command = Command.pressKey(key == .tab ? .tab : .escape)
+        guard let focus, VisualWindow.permitsApp(focus.app, pid: focus.pid),
+              focus.decision(command) == .allow else {
+            finishMCP(id: action.id, state: .cancelled)
+            return .unavailable
+        }
+        let deadline = desktop.now() + .seconds(8)
+        let app = NSRunningApplication(processIdentifier: focus.pid)?.localizedName ?? focus.app
+        let effect = key == .tab && ["AXTextField", "AXTextArea"].contains(focus.role) ? " (may insert a tab)" : ""
+        let label = "MCP: " + key.rawValue + " in " + String(app.prefix(40)) + effect
+        mcpAction?.deadline = deadline
+        mcpReceipts.append((owner, action.id, .pending))
+        if mcpReceipts.count > 16 { mcpReceipts.removeFirst() }
+        askToConfirm(nil, risk: label, heard: "MCP", requiresVoice: true, expires: deadline,
+                     mcpID: action.id) { [weak self] in
+            guard let self else { return }
+            var outcome = MCPKeyStatus.cancelled
+            defer {
+                self.finishMCP(id: action.id, state: outcome)
+                self.send(.actionFinished)
+            }
+            let generation = self.voiceGeneration
+            do {
+                guard let actual = await read(), focus.matches(actual), self.mcpAction?.id == action.id,
+                      self.voiceGeneration == generation, !self.status.isMuted,
+                      self.desktop.now() < deadline, current() else { throw ActionExecutor.Failure.focusLost }
+                try ActionExecutor.checkInput()
+                try post(key, actual)
+                outcome = .posted
+                self.show(Feedback(heard: "MCP", result: "Sent " + key.rawValue, succeeded: true))
+            } catch {
+                if self.desktop.now() >= deadline { outcome = .expired }
+                self.show(Feedback(heard: "MCP", result: "Cancelled key request", succeeded: false))
+            }
+        }
+        return .accepted(action.id)
     }
 
     private(set) var status: AssistantStatus = .listening
@@ -58,8 +190,15 @@ final class AppModel {
     }
     private let delivery = DraftDelivery()
     private var pendingSend: PendingSend?
+    private var activeInput: InputInterlock?
+    @ObservationIgnored private var visualTask: Task<Void, Never>?
+    private var visualID: UUID?
+    private var visualAccessSince = ContinuousClock.now
+    private var visualDelivery: InputInterlock?
+    private var visualMarker = false
+    private var interruptedVisual = false
     /// The element about to be acted on, outlined by the overlay (global top-left coordinates).
-    private(set) var highlight: CGRect?
+    private(set) var highlight: CGRect? { didSet { visualMarker = false } }
     /// End of speech → action done, for the most recent command.
     private(set) var lastLatency: TimeInterval?
     /// Everything heard and done this session, newest first (in memory only).
@@ -68,18 +207,129 @@ final class AppModel {
     private(set) var confirmationPrompt: String?
     private var pendingConfirmation: PendingConfirmation?
     private var confirmationTask: Task<Void, Never>?
-    /// "Mercury" said on its own: the next utterance is a command even without the wake word.
-    private var wakeArmedUntil: Date?
+    private(set) var wakeSession = WakeSession()
+    private var wakeExpiry: Task<Void, Never>?
+    var followUpSeconds: Int? { wakeSession.remaining(at: desktop.now()) }
+
+    private func scheduleWakeExpiry() {
+        wakeExpiry?.cancel()
+        guard let deadline = wakeSession.deadline else { return }
+        wakeExpiry = Task { [weak self, waitUntil = desktop.waitUntil] in
+            do { try await waitUntil(deadline) } catch { return }
+            guard !Task.isCancelled, let self, self.wakeSession.deadline == deadline else { return }
+            self.wakeSession.close()
+        }
+    }
+
+    let speaker: SpeakerMatching
+    var requireSpeaker: Bool {
+        didSet {
+            listeningDefaults.set(requireSpeaker, forKey: "requireSpeaker")
+            resetVoiceContext()
+            if requireSpeaker && !speaker.enrolled {
+                Task { await speaker.prepare(download: false) }
+            }
+        }
+    }
+    private var enrollment: Task<Void, Never>?
+    private(set) var enrollmentMessage = ""
+    var enrolling: Bool { enrollment != nil }
+    var canEnroll: Bool {
+        engineState == .ready && listeningMode == .alwaysOn && requireWakeWord && allowFollowUps &&
+        status == .listening && microphone.isRunning && canObserve && speaker.ready && !speaker.busy
+    }
+
+    func deleteSpeaker() async {
+        guard !enrolling, !speaker.busy else { return }
+        resetVoiceContext()
+        enrollmentMessage = ""
+        await speaker.delete()
+    }
+
+    func cancelEnrollment() { enrollment?.cancel() }
+
+    func recordSpeaker() {
+        guard canEnroll else { return }
+        resetVoiceContext()
+        stopMicrophone()
+        enrollmentMessage = "Starting microphone…"
+        enrollment = Task {
+            defer {
+                enrollment = nil
+                resetVoiceContext()
+                updateMicrophone()
+            }
+            do {
+                let samples = try await recordSamples()
+                try Task.checkCancellation()
+                enrollmentMessage = ""
+                try await speaker.enroll(samples)
+                requireSpeaker = true
+            } catch is CancellationError {
+                enrollmentMessage = "Recording cancelled."
+            } catch SpeakerProfile.Failure.mixed {
+                enrollmentMessage = "Multiple voices detected. Try again in a quiet room."
+            } catch SpeakerProfile.Failure.inconsistent {
+                enrollmentMessage = "Samples did not match each other. Try speaking steadily."
+            } catch SpeakerProfile.Failure.unclear {
+                enrollmentMessage = "Not enough clear speech. Speak throughout the recording."
+            } catch {
+                enrollmentMessage = "Enrollment failed. Check microphone and Keychain access."
+            }
+        }
+    }
+
+    /// A separate tap keeps enrollment audio out of transcription, command
+    /// handling and the normal microphone stream's pre-roll and backlog.
+    private func recordSamples() async throws -> [Float] {
+        try Task.checkCancellation()
+        let capture = MicrophoneCapture()
+        capture.enrollmentOnly = true
+        capture.recoveryFailed = { [weak self] in self?.cancelEnrollment() }
+        capture.preferredDeviceUID = microphoneUID
+        try capture.start()
+        let timeout = Task { [weak self] in
+            try await Task.sleep(for: .seconds(20))
+            self?.cancelEnrollment()
+        }
+        defer { timeout.cancel(); capture.stop() }
+        var samples = [Float]()
+        for await chunk in capture.chunks {
+            try Task.checkCancellation()
+            samples.append(contentsOf: chunk.samples.prefix(240_000 - samples.count))
+            enrollmentMessage = "Recording — keep speaking for \(15 - samples.count / 16_000) seconds"
+            if samples.count == 240_000 { return samples }
+        }
+        throw CancellationError()
+    }
+
+    private func speakerEvidence(_ samples: [Float], id: UUID, text: String) async -> WakeSession.Speaker {
+        guard requireSpeaker, requireWakeWord, listeningMode == .alwaysOn, !dictating,
+              !status.isMuted, pendingConfirmation == nil, let deadline = wakeSession.deadline,
+              desktop.now() < deadline, case .absent = WakeWord.match(text) else { return .unchecked }
+        let result = await speaker.verdict(samples, id: id)
+        guard wakeSession.deadline == deadline, desktop.now() < deadline else { return .unavailable }
+        return result
+    }
+
+    private let listeningDefaults: UserDefaults
+    var allowFollowUps: Bool {
+        didSet {
+            resetVoiceContext()
+            listeningDefaults.set(allowFollowUps, forKey: "allowFollowUps")
+        }
+    }
 
     /// Ask "yes or no" before clicking controls that delete, send, post, buy or sign out.
     var confirmRiskyClicks: Bool = UserDefaults.standard.object(forKey: "confirmRiskyClicks") as? Bool ?? true {
         didSet { UserDefaults.standard.set(confirmRiskyClicks, forKey: "confirmRiskyClicks") }
     }
     /// Always-on only: act on utterances that start with "Mercury"; ignore the rest of the room.
-    var requireWakeWord: Bool = UserDefaults.standard.bool(forKey: "requireWakeWord") {
+    var requireWakeWord: Bool {
         didSet {
-            UserDefaults.standard.set(requireWakeWord, forKey: "requireWakeWord")
-            wakeArmedUntil = nil
+            listeningDefaults.set(requireWakeWord, forKey: "requireWakeWord")
+            if !requireWakeWord && allowFollowUps { allowFollowUps = false }
+            resetVoiceContext()
             log.info("Wake word \(requireWakeWord ? "required" : "off")")
         }
     }
@@ -97,6 +347,7 @@ final class AppModel {
     var microphoneUID: String? = UserDefaults.standard.string(forKey: "microphoneUID") {
         didSet {
             UserDefaults.standard.set(microphoneUID, forKey: "microphoneUID")
+            resetVoiceContext()
             microphone.preferredDeviceUID = microphoneUID
             log.info("Microphone: \(microphoneUID.flatMap { uid in AudioDevices.inputs().first { $0.uid == uid }?.name } ?? "system default")")
             // Apply the selected input even when the previous device failed.
@@ -107,9 +358,10 @@ final class AppModel {
         }
     }
 
-    var listeningMode: ListeningMode = ListeningMode(rawValue: UserDefaults.standard.string(forKey: "listeningMode") ?? "") ?? .alwaysOn {
+    var listeningMode: ListeningMode {
         didSet {
-            UserDefaults.standard.set(listeningMode.rawValue, forKey: "listeningMode")
+            listeningDefaults.set(listeningMode.rawValue, forKey: "listeningMode")
+            resetVoiceContext()
             applyListeningMode()
         }
     }
@@ -120,6 +372,25 @@ final class AppModel {
     private let speech = SpeechEngine()
     private let microphone = MicrophoneCapture()
     private let executor = ActionExecutor()
+    private let injectedDesktop: ClickDesktop?
+    init(desktop: ClickDesktop? = nil, listeningDefaults: UserDefaults = .standard, speaker: SpeakerMatching = SpeakerMatching()) {
+        self.speaker = speaker
+        self.listeningDefaults = listeningDefaults
+        self.requireSpeaker = listeningDefaults.bool(forKey: "requireSpeaker")
+        self.allowFollowUps = listeningDefaults.bool(forKey: "requireWakeWord") && listeningDefaults.bool(forKey: "allowFollowUps")
+        self.requireWakeWord = listeningDefaults.bool(forKey: "requireWakeWord")
+        self.listeningMode = ListeningMode(rawValue: listeningDefaults.string(forKey: "listeningMode") ?? "") ?? .alwaysOn
+        injectedDesktop = desktop
+    }
+
+    @ObservationIgnored private lazy var desktop: ClickDesktop = injectedDesktop ?? ClickDesktop(
+        trusted: { AXIsProcessTrusted() },
+        snapshot: { await ElementCollector.snapshot() },
+        navigate: { [weak self] name, text in await self?.openAgentOrApp(name, heard: text) },
+        press: { [executor] in try await executor.targetedPress($0, handle: $1, confirmed: $2) },
+        scoring: { [s1] in s1.state == .ready ? (s1, s1.mode) : nil },
+        confirmRiskyClicks: { [weak self] in self?.confirmRiskyClicks ?? true })
+
     private let log = Log("app")
 
     private var recoveryTask: Task<Void, Never>?
@@ -134,8 +405,71 @@ final class AppModel {
 
     private(set) var microphoneFailure: String?
     private var deviceObserver: NSObjectProtocol?
+    private var speechReset: Task<Void, Never>?
+    private var resumeListeningTask: Task<Void, Never>?
+
+    func desktopChanged(_ reason: DesktopSession.Interruption, active: Bool) {
+        guard desktopSession.update(reason, active: active) else {
+            // Mercury may have launched after the corresponding lock notification.
+            if !active && !desktopSession.suspended { resumeListening() }
+            return
+        }
+        resetVoiceContext()
+        if active {
+            resumeListeningTask?.cancel()
+            mcp.disconnect()
+            releaseTask?.cancel()
+            holdActive = false
+            snapshotTask?.cancel()
+            snapshotTask = nil
+            highlightTask?.cancel()
+            highlight = nil
+            if status == .hearing { send(.speechEnded) }
+            send(.actionFinished)
+            updateMicrophone()
+        } else {
+            resumeListening()
+        }
+    }
+
+    private func resumeListening() {
+        resumeListeningTask?.cancel()
+        // Unlock notifications can arrive before the console state catches up.
+        guard !desktopSession.available else { updateMicrophone(); return }
+        resumeListeningTask = Task { [weak self] in
+            var delay = 250
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                delay = min(delay * 2, 5000)
+                guard let self, !desktopSession.suspended else { return }
+                if desktopSession.available {
+                    updateMicrophone()
+                    return
+                }
+            }
+        }
+    }
+
+    // A physical takeover may still offer draft review. A reset (including
+    // mute followed by unmute) must permanently retire the old approval.
+    @ObservationIgnored private var voiceContextID = UUID()
+
+    private func resetVoiceContext() {
+        voiceContextID = UUID()
+        cancelEnrollment()
+        if let action = mcpAction { finishMCP(id: action.id, state: .cancelled) }
+        cancelVisualWork()
+        session.invalidateEarlierSpeech(at: Date())
+        wakeSession.close()
+        pendingSend = nil
+        if pendingConfirmation != nil { endConfirmation() }
+        dictating = false
+        dictatedSinceStart = false
+        activeInput?.interrupt()
+    }
 
     private func microphoneFailed(_ reason: String) {
+        resetVoiceContext()
         microphoneFailure = reason
         if !status.isMuted { send(.failed(reason)) }
     }
@@ -146,8 +480,15 @@ final class AppModel {
     }
 
     func send(_ event: AssistantEvent) {
+        voiceGeneration &+= 1
+        if event == .speechStarted {
+            interruptedVisual = visualTask != nil
+            cancelVisualWork()
+        }
         let previous = status
         status = status.applying(event)
+        if case .failed = event { wakeSession.close() }
+        if status.isMuted && !previous.isMuted { resetVoiceContext() }
         if previous.isMuted != status.isMuted {
             session.changedMute(to: status.isMuted, at: Date())
             releaseTask?.cancel()
@@ -155,7 +496,6 @@ final class AppModel {
             updateMicrophone()
         }
         if let microphoneFailure, !status.isMuted { status = .error(microphoneFailure) }
-        if status.isMuted, pendingConfirmation != nil { endConfirmation() }
 
         recoveryTask?.cancel()
         if case .error = status, microphoneFailure == nil {
@@ -180,15 +520,20 @@ final class AppModel {
     }
 
     private func handleHold(_ event: HoldToTalkTracker.Event) {
-        guard listeningMode == .holdToTalk, !status.isMuted, engineState == .ready else { return }
+        guard desktopSession.available, listeningMode == .holdToTalk, !status.isMuted, engineState == .ready else { return }
         releaseTask?.cancel()
         switch event {
         case .began:
+            let pressedAt = ContinuousClock.now
             holdActive = true
             updateMicrophone() // opens the mic now; Bluetooth headsets take ~0.5 s to switch
             let id = UUID()
             holdID = id
-            Task { await speech.beginHold(id) }
+            Task { [speechReset] in
+                await speechReset?.value
+                guard holdActive, holdID == id, desktopSession.available else { return }
+                await speech.beginHold(id, at: pressedAt)
+            }
             send(.speechStarted)
             prefetchSnapshot()
         case .ended:
@@ -217,6 +562,7 @@ final class AppModel {
     }
 
     func start() {
+        LlamaServerRuntime.shared.visualAccessChanged = { [weak self] in self?.invalidateVisualAccess() }
         deviceObserver = NotificationCenter.default.addObserver(forName: AVCaptureDevice.wasConnectedNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.retryMicrophone() }
         }
@@ -235,10 +581,14 @@ final class AppModel {
         s1.start()
         gaze.start()
         let speech = speech
+        if requireSpeaker { Task { await speaker.prepare(download: false) } }
         let chunks = microphone.chunks
         // Pump microphone audio into the engine off the main actor.
-        Task.detached {
-            for await chunk in chunks { await speech.process(chunk) }
+        Task.detached { [weak self] in
+            await speech.setSpeakerCheck { [weak self] samples, id, text in
+                await self?.speakerEvidence(samples, id: id, text: text) ?? .unavailable
+            }
+            for await chunk in chunks { await speech.process(chunk.samples, capturedAt: chunk.start) }
         }
         Task { [weak self] in
             for await event in speech.events { await self?.handle(event) }
@@ -279,11 +629,13 @@ final class AppModel {
     /// The mic runs only while unmuted and models are ready, so the orange privacy dot means
     /// Mercury is actually listening.
     private func updateMicrophone() {
-        let shouldRun = !status.isMuted && engineState == .ready && (listeningMode == .alwaysOn || holdActive)
+        let shouldRun = !enrolling && !status.isMuted && engineState == .ready &&
+            (listeningMode == .alwaysOn || holdActive) && desktopSession.available
         if shouldRun && !microphone.isRunning {
             switch AVCaptureDevice.authorizationStatus(for: .audio) {
             case .authorized:
                 do {
+                    if listeningMode == .alwaysOn { resetVoiceContext() }
                     try microphone.start()
                     if microphoneFailure != nil { microphoneFailure = nil; send(.recovered) }
                     listeningActivity = ProcessInfo.processInfo.beginActivity(
@@ -310,17 +662,19 @@ final class AppModel {
     }
 
     private func stopMicrophone() {
+        wakeSession.close()
         microphone.stop()
         if let listeningActivity { ProcessInfo.processInfo.endActivity(listeningActivity) }
         listeningActivity = nil
         log.info("Microphone stopped")
-        let stoppedHold = holdID
-        Task { await speech.reset(stoppedHold: stoppedHold) }
+        let stoppedHold = holdID, cutoff = ContinuousClock.now
+        speechReset = Task { [speech] in await speech.reset(stoppedHold: stoppedHold, cutoff: cutoff) }
     }
 
     // MARK: - Speech → action
 
     private func handle(_ event: SpeechEngine.Event) async {
+        guard !enrolling, desktopSession.available else { return }
         switch event {
         case .speechStarted:
             send(.speechStarted)
@@ -332,33 +686,104 @@ final class AppModel {
             log.error(message)
             send(.failed(message))
         case .simulated(let text):
+            guard pendingConfirmation?.requiresVoice != true else { return }
             send(.speechStarted)
             prefetchSnapshot()
             gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
             send(.speechEnded)
             speechEndedAt = Date()
             await perform(text)
-        case .transcript(let text, let seconds, let endedAt):
-            guard session.accepts(endedAt: endedAt) else { return }
+        case .transcript(let text, let seconds, let endedAt, let utterance, let spokenAt, let speaker):
+            guard session.accepts(endedAt: endedAt, capturedAt: spokenAt) else {
+                snapshotTask = nil
+                send(.actionFinished)
+                return
+            }
             speechEndedAt = endedAt
             log.info("Recognized \(text.count) characters (ASR \(Int(seconds * 1000)) ms)")
-            await perform(text)
+            await perform(text, utterance: utterance, spokenAt: spokenAt, speaker: speaker)
         }
     }
 
-    private func perform(_ heard: String) async {
+    private func perform(_ heard: String, utterance: UUID = UUID(), spokenAt: ContinuousClock.Instant? = nil, speaker: WakeSession.Speaker = .unchecked) async {
         guard !heard.isEmpty else {
             send(.actionFinished) // noise, a cough, etc.
             return
         }
         if let pendingSend, Date() >= pendingSend.until { self.pendingSend = nil }
-        guard let text = applyWakeWord(heard) else { return }
+        // An always-on MCP approval needs its own wake phrase even when ordinary
+        // voice commands don't. Never send a near miss to the on-screen matcher.
+        if pendingConfirmation?.mcpID != nil, let reply = Self.mcpApprovalAttempt(heard, hold: listeningMode == .holdToTalk) {
+            await InputInterlock.watch {
+                await dispatchAcceptedTranscript(reply.text, addressedVoice: spokenAt != nil && reply.addressed)
+            }
+            return
+        }
+        guard let text = applyWakeWord(heard, utterance: utterance, spokenAt: spokenAt, speaker: speaker) else { return }
+        await InputInterlock.watch {
+            let addressed: Bool
+            if case .command = WakeWord.match(heard) { addressed = true }
+            else { addressed = !requireWakeWord || listeningMode == .holdToTalk }
+            await dispatchAcceptedTranscript(text, addressedVoice: spokenAt != nil && addressed, spokenAt: spokenAt)
+        }
+    }
+
+    static func mcpApprovalAttempt(_ heard: String, hold: Bool) -> (text: String, addressed: Bool)? {
+        let text: String
+        let addressed: Bool
+        if case .command(let body) = WakeWord.match(heard) { text = body; addressed = true }
+        else { text = heard; addressed = hold }
+        let words = CommandParser.normalizedWords(text)
+        guard SpeechEngine.containsApproval(words) || words == ["tab"] || words == ["escape"] else { return nil }
+        return (text, addressed)
+    }
+
+    /// Scenarios enter after speech eligibility, before parsing. Never let an
+    /// unsupported fixture command fall through to the real keyboard or apps.
+    func dispatchAcceptedTranscript(_ text: String, addressedVoice: Bool = false,
+                                    spokenAt: ContinuousClock.Instant? = nil) async {
+        voiceGeneration &+= 1
+        activeInput = InputInterlock.current
+        defer { activeInput = nil }
+        if !dictating {
+            let phrase = CommandParser.normalizedWords(text).joined(separator: " ")
+            if let action = mcpAction, pendingConfirmation?.mcpID == action.id,
+               Self.mcpApprovalAttempt(text, hold: false) != nil || CommandParser.confirmationReply(text) == .yes {
+                if addressedVoice && phrase == action.approval {
+                    _ = await answerConfirmation("yes")
+                } else {
+                    let prefix = listeningMode == .alwaysOn ? "Mercury, " : ""
+                    confirmationPrompt = "\(pendingConfirmation?.label ?? "MCP") still waiting. Say “\(prefix)\(action.approval)” or “\(prefix)no”."
+                    send(.actionFinished)
+                }
+                return
+            }
+            // A late reply can arrive after stop/expiry, including with the
+            // optional wake word still attached. Never turn it into a click.
+            if let attempt = Self.mcpApprovalAttempt(text, hold: false) {
+                let words = CommandParser.normalizedWords(attempt.text)
+                if SpeechEngine.containsApproval(words) && (words.contains("tab") || words.contains("escape")) {
+                    send(.actionFinished)
+                    return
+                }
+            }
+        }
         if pendingConfirmation != nil, await answerConfirmation(text) { return }
-        let command = CommandParser.parse(text, plugins: dictating ? [] : PluginRegistry.shared.active) { [log] phrase, ids in
+        let command = CommandParser.parse(text, plugins: dictating || injectedDesktop != nil ? [] : PluginRegistry.shared.active) { [log] phrase, ids in
             log.info("Plugin conflict on \(phrase.count) characters: \(ids[0]) (used), \(ids.dropFirst().joined(separator: ", "))")
+        }
+        if interruptedVisual, command == .cancel {
+            interruptedVisual = false
+            send(.actionFinished)
+            return
+        }
+        interruptedVisual = false
+        if injectedDesktop != nil {
+            guard case .other = command else { return }
         }
         let hadDraft = pendingSend != nil
         if let pending = pendingSend {
+            let contextID = voiceContextID
             pendingSend = nil
             switch await DraftReply.evaluate(text, command: command, until: pending.until, sendIfValid: { [delivery] in
                 await delivery.deliver(original: pending.focus, provider: pending.provider, message: pending.message,
@@ -375,6 +800,7 @@ final class AppModel {
                 return
             case .clarify:
                 // Never route a vague reply to a visible Send control.
+                guard voiceContextID == contextID, !status.isMuted else { send(.actionFinished); return }
                 pendingSend = pending
                 show(Feedback(heard: text, result: "Say “send it” to send the draft to \(pending.to)", succeeded: false))
                 send(.actionFinished)
@@ -389,14 +815,20 @@ final class AppModel {
             return
         }
         switch command {
+        case .type(let body, true):
+            await keyboardAction(.pressKey(.enter), heard: text, typing: body)
+        case .pressKey(.enter), .pressKey(.delete), .closeTab:
+            await keyboardAction(command, heard: text)
         case .mute:
             show(Feedback(heard: text, result: "Muted", succeeded: true))
             send(.actionFinished)
             send(.toggleMute)
         case .cancel:
+            wakeSession.close()
             await cancel(heard: text, hadDraft: hadDraft)
         case .dictate(let body, let thenStop):
             guard await execute(.type(body, pressEnter: false), heard: text) else { return }
+            if !thenStop { wakeSession.close() }
             dictating = !thenStop
             dictatedSinceStart = !thenStop
             log.info("Dictated \(body.count) characters\(thenStop ? "" : "; still dictating")")
@@ -410,6 +842,7 @@ final class AppModel {
         case .quitApp(let name):
             await quitApp(name, heard: text)
         case .startDictation:
+            wakeSession.close()
             dictating = true
             dictatedSinceStart = false
             log.info("Dictation on")
@@ -445,7 +878,7 @@ final class AppModel {
             snapshotTask = nil
             send(.actionFinished)
         case .other:
-            await performOnScreen(text)
+            await performOnScreen(text, visualRequest: addressedVoice ? spokenAt : nil)
         case .clickGaze:
             await performGazeClick(text)
         case .focusGazeWindow:
@@ -461,7 +894,7 @@ final class AppModel {
                 show(Feedback(heard: text, result: result, succeeded: true))
                 send(.actionFinished)
             } catch {
-                show(Feedback(heard: text, result: "No window there", succeeded: false))
+                show(Feedback(heard: text, result: error is CuaDriver.Failure ? error.localizedDescription : "No window there", succeeded: false))
                 send(.actionFinished)
             }
         default:
@@ -688,14 +1121,19 @@ final class AppModel {
     /// Apps first (what "go to Safari" usually means), then windows and agent sessions.
     private func openAgentOrApp(_ name: String, heard text: String) async {
         send(.actionStarted)
-        if let result = try? await executor.execute(.switchToApp(name)) {
+        do {
+            let result = try await executor.execute(.switchToApp(name))
             recordLatency()
             show(Feedback(heard: text, result: result, succeeded: true))
             send(.actionFinished)
             return
+        } catch ActionExecutor.Failure.noSuchApp {
+            send(.actionFinished)
+            await openAgent(name, heard: text)
+        } catch {
+            show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
+            send(.failed(error.localizedDescription))
         }
-        send(.actionFinished)
-        await openAgent(name, heard: text)
     }
 
     /// "Project clone plan, rename session", "More options for …": controls *about* an item.
@@ -715,7 +1153,11 @@ final class AppModel {
 
     /// Opens an agent/window, optionally focuses its text input and sends a message.
     private func openAgent(_ name: String, heard text: String, windowsOnly: Bool = false, focusInput: Bool = false, message: String? = nil) async {
-        guard let target = await locateAgent(name, windowsOnly: windowsOnly) else {
+        let originalSession = desktopSession.generation
+        let contextID = voiceContextID
+        let located = await locateAgent(name, windowsOnly: windowsOnly)
+        guard desktopSession.matches(originalSession) else { return }
+        guard let target = located else {
             log.info("No matching window or agent")
             show(Feedback(heard: text, result: "Couldn't find “\(name)”", succeeded: false))
             send(.actionFinished)
@@ -725,6 +1167,7 @@ final class AppModel {
         log.info(String(format: "Agent match score %.2f", target.score))
         send(.actionStarted)
         do {
+            try ActionExecutor.checkInput()
             switch target {
             case .window(let window, _):
                 if window.providerID != nil { provider = window }
@@ -748,6 +1191,7 @@ final class AppModel {
                       let live = Self.currentSession(element, handle: handle, snapshot: current) else {
                     throw ActionExecutor.Failure.targetChanged
                 }
+                try ActionExecutor.checkInput()
                 _ = try await executor.press(live.element, handle: live.handle)
                 try? await Task.sleep(for: .milliseconds(400)) // let the session's view load
                 // Selecting a conversation may retitle the same provider window.
@@ -759,10 +1203,11 @@ final class AppModel {
                     provider = updated
                 }
             }
+            try ActionExecutor.checkInput()
             var result = "Opened \(target.name)"
             var selectedInput: AXHandle?
             if focusInput || message != nil {
-                guard let input = await focusTextInput(pid: target.pid) else {
+                guard let input = try await focusTextInput(pid: target.pid) else {
                     show(Feedback(heard: text, result: "Opened \(target.name), but found no text box", succeeded: false))
                     send(.actionFinished)
                     return
@@ -786,12 +1231,18 @@ final class AppModel {
                 } else if provider == nil {
                     throw ActionExecutor.Failure.focusLost
                 }
-                _ = try await executor.execute(.type(message, pressEnter: false))
+                guard let field = await KeyboardFocus.read(), field.matchesDraft(original) else {
+                    throw ActionExecutor.Failure.focusLost
+                }
+                _ = try await executor.execute(.type(message, pressEnter: false), verifiedTarget: field)
                 switch await delivery.deliver(original: original, provider: provider, message: message) {
                 case .sent:
                     log.info("Sent message (\(message.count) characters)")
                     result = "Sent to \(target.name)"
                 case .awaitingConfirmation:
+                    guard voiceContextID == contextID, !status.isMuted else { send(.actionFinished); return }
+                    wakeSession.close()
+                    session.invalidateEarlierSpeech(at: Date())
                     pendingSend = PendingSend(to: target.name, until: Date().addingTimeInterval(30),
                                               focus: original, provider: provider, message: message)
                     log.info("Draft awaiting confirmation (\(message.count) characters)")
@@ -806,6 +1257,7 @@ final class AppModel {
             show(Feedback(heard: text, result: result, succeeded: true))
             send(.actionFinished)
         } catch {
+            guard desktopSession.matches(originalSession) else { return }
             log.error("Opening \(target.name) failed: \(error.localizedDescription)")
             show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
             send(.failed(error.localizedDescription))
@@ -813,17 +1265,62 @@ final class AppModel {
     }
 
     /// Focuses the app's text box: AXFocused first, a click on it if the app ignores that.
-    private func focusTextInput(pid: pid_t) async -> AXHandle? {
+    private func focusTextInput(pid: pid_t) async throws -> AXHandle? {
         guard let input = await ElementCollector.textInput(pid: pid) else { return nil }
         if input.focused { return input.handle }
-        let status = await Task.detached { AXUIElementSetAttributeValue(input.handle.element, kAXFocusedAttribute as CFString, kCFBooleanTrue) }.value
+        let status = try await Task.detached { [token = InputInterlock.current] in
+            try token?.check()
+            return AXUIElementSetAttributeValue(input.handle.element, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+        }.value
         try? await Task.sleep(for: .milliseconds(80))
         let nowFocused = await Task.detached { Accessibility.attribute(input.handle.element, kAXFocusedAttribute) as Bool? ?? false }.value
         if status == .success && nowFocused { return input.handle }
         let element = ScreenElement(id: 0, role: "AXTextArea", label: "text box", frame: input.frame)
+        try ActionExecutor.checkInput()
         guard (try? await executor.press(element, handle: input.handle)) != nil else { return nil }
         let focused = await Task.detached { Accessibility.attribute(input.handle.element, kAXFocusedAttribute) as Bool? ?? false }.value
         return focused ? input.handle : nil
+    }
+
+    /// Keep the approval tied to the field and contents observed after typing.
+    private func keyboardAction(_ command: Command, heard: String, typing: String? = nil,
+                                approved: KeyboardFocus? = nil) async {
+        do {
+            try ActionExecutor.checkInput()
+            guard var focus = await KeyboardFocus.read(), focus.decision(command) != .block else {
+                throw ActionExecutor.Failure.focusLost
+            }
+            if let typing {
+                _ = try await executor.execute(.type(typing, pressEnter: false), verifiedTarget: focus)
+                try await Task.sleep(for: .milliseconds(100))
+                guard let updated = await KeyboardFocus.read(), focus.sameDestination(updated),
+                      KeyboardFocus.verifiedEdit(before: focus.value, selection: focus.selection,
+                                                 inserted: typing, after: updated.value) else {
+                    show(Feedback(heard: heard, result: "Couldn’t verify the typed text. Return wasn’t sent. Check the field before retrying.", succeeded: false))
+                    send(.actionFinished)
+                    return
+                }
+                focus = updated
+            }
+            try ActionExecutor.checkInput()
+            if let approved {
+                guard approved.matches(focus, for: command) else { throw ActionExecutor.Failure.focusLost }
+            } else if case .confirm(let effect) = focus.decision(command) {
+                askToConfirm(nil, risk: effect, heard: heard) { [weak self, focus] in
+                    await self?.keyboardAction(command, heard: heard, approved: focus)
+                }
+                return
+            }
+            try ActionExecutor.checkInput()
+            guard let final = await KeyboardFocus.read(), focus.matches(final, for: command) else { throw ActionExecutor.Failure.focusLost }
+            let result = try await executor.execute(command, verifiedTarget: final)
+            if dictating { dictatedSinceStart = false }
+            show(Feedback(heard: heard, result: result, succeeded: true))
+            send(.actionFinished)
+        } catch {
+            show(Feedback(heard: heard, result: error.localizedDescription, succeeded: false))
+            send(.actionFinished)
+        }
     }
 
     private func execute(_ command: Command, heard: String) async -> Bool {
@@ -849,9 +1346,8 @@ final class AppModel {
             if command == .mute { send(.toggleMute) }
             return
         case (_, "send it"), (_, "send"), (_, "press enter"), (_, "submit"):
-            guard await execute(.pressKey(.enter), heard: text) else { return }
-            dictatedSinceStart = false
-            show(Feedback(heard: text, result: "Sent", succeeded: true))
+            await keyboardAction(.pressKey(.enter), heard: text)
+            return
         case (_, "new line"), (_, "next line"), (_, "new paragraph"):
             guard await execute(.type("\n", pressEnter: false), heard: text) else { return }
             dictatedSinceStart = false
@@ -916,23 +1412,25 @@ final class AppModel {
     /// More words than any element label a person would say: background speech, not a command.
     private static let maxTargetWords = 14
 
-    private func performOnScreen(_ text: String) async {
+    private func performOnScreen(_ text: String, visualRequest: ContinuousClock.Instant? = nil) async {
         if CommandParser.normalizedWords(text).count > Self.maxTargetWords {
             log.info("Ignored: too long to be a command (\(CommandParser.normalizedWords(text).count) words)")
             snapshotTask = nil
             send(.actionFinished)
             return
         }
-        guard AXIsProcessTrusted() else {
+        guard desktop.trusted() else {
             show(Feedback(heard: text, result: "Needs Accessibility permission", succeeded: false))
             send(.failed("Needs Accessibility permission"))
             return
         }
+        let originalSession = desktopSession.generation
         let prefetch = snapshotTask
         snapshotTask = nil
         var snapshot = await prefetch?.value
+        guard desktopSession.matches(originalSession) else { return }
         if snapshot == nil || Date().timeIntervalSince(snapshot!.takenAt) > 5 {
-            snapshot = await ElementCollector.snapshot()
+            snapshot = await desktop.snapshot()
         }
         guard let snapshot else {
             show(Feedback(heard: text, result: "Can't read this window", succeeded: false))
@@ -949,17 +1447,154 @@ final class AppModel {
             log.info(String(format: "  %.2f %@ “%@”%@", candidate.score, candidate.element.role, candidate.element.label, anchor))
         }
 
+        guard desktopSession.matches(originalSession) else { return }
         if candidates.isEmpty, let name = Self.navigationTarget(text) {
-            await openAgentOrApp(name, heard: text)
+            await desktop.navigate(name, text)
             return
         }
+        if let visualRequest, injectedDesktop == nil, VisualTarget.requested(text, hasCandidates: !candidates.isEmpty) {
+            // Include time spent transcribing and resolving the Accessibility snapshot.
+            guard visualRequest >= visualAccessSince else { send(.actionFinished); return }
+            if let endpoint = LlamaServerRuntime.shared.visualEndpoint, endpoint.allowsCapture {
+                startVisualWork { [weak self] in
+                    await self?.previewVisualTarget(text, snapshot: snapshot, endpoint: endpoint)
+                }
+                return
+            }
+            if let reminder = LlamaServerRuntime.shared.visualReminder {
+                show(Feedback(heard: text, result: reminder, succeeded: false))
+                send(.actionFinished)
+                return
+            }
+        }
         guard let target = await chooseTarget(text, candidates: candidates, snapshot: snapshot) else { return }
+        guard desktopSession.matches(originalSession) else { return }
         await act(on: target, handle: snapshot.handles[target.id], heard: text)
+    }
+
+    /// Re-enabling the same endpoint must not revive an earlier visual command.
+    /// Leave unrelated keyboard, Accessibility and MCP prompts alone.
+    func invalidateVisualAccess() {
+        visualAccessSince = .now
+        cancelVisualWork()
+        visualDelivery?.interrupt()
+        if visualMarker {
+            highlightTask?.cancel()
+            endConfirmation()
+        }
+    }
+
+    private func cancelVisualWork() {
+        guard let task = visualTask else { return }
+        visualTask = nil
+        visualID = nil
+        task.cancel()
+        send(.actionFinished)
+    }
+
+    /// Let the speech stream continue draining while the local server works.
+    /// Only this job's monitor can cancel it or clear its ownership.
+    func startVisualWork(_ operation: @escaping @MainActor () async -> Void) {
+        cancelVisualWork()
+        guard !desktopSession.suspended, !status.isMuted, !Task.isCancelled, InputInterlock.current?.stopped != true else {
+            send(.actionFinished)
+            return
+        }
+        wakeSession.close()
+        send(.actionStarted)
+        let id = UUID()
+        visualID = id
+        visualTask = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            defer {
+                if visualID == id {
+                    visualID = nil
+                    visualTask = nil
+                }
+            }
+            guard InputInterlock.current?.stopped != true else { send(.actionFinished); return }
+            await InputInterlock.watch(onInterrupt: { [weak self] in
+                Task { @MainActor in
+                    guard let self, self.visualID == id else { return }
+                    self.cancelVisualWork()
+                }
+            }) {
+                guard !Task.isCancelled else { return }
+                await operation()
+            }
+        }
+    }
+
+    private func previewVisualTarget(_ text: String, snapshot: ScreenSnapshot, endpoint: ModelEndpoint) async {
+        do {
+            try ActionExecutor.checkInput()
+            let context = try await VisualWindow.bind(snapshot, endpoint: endpoint, session: desktopSession)
+            let provider: any ModelProvider
+            if endpoint.managedSession != nil {
+                provider = try LlamaServerRuntime.shared.provider(validate: context.current)
+            } else {
+                provider = try await endpoint.provider(validateImage: context.current)
+            }
+            let proposal = try await VisualTarget.propose(text, provider: provider, consent: endpoint.allowsCapture,
+                                                          capture: context.capture, current: context.current)
+            try ActionExecutor.checkInput()
+            guard let owner = ActionExecutor.windowOwner(at: proposal.point),
+                  owner.pid == context.window.pid, owner.id == context.window.id else { throw VisualFailure.stale }
+            let marker = CGRect(x: proposal.point.x - 14, y: proposal.point.y - 14, width: 28, height: 28)
+            guard endpoint.visualMode == .confirm else {
+                flashHighlight(marker, duration: .seconds(3))
+                visualMarker = true
+                show(Feedback(heard: text, result: "Visual preview only — no click", succeeded: true))
+                send(.actionFinished)
+                return
+            }
+            let hit = try await context.hit(at: proposal.point)
+            try ActionExecutor.checkInput()
+            let deadline = desktop.now().advanced(by: .seconds(8))
+            confirmVisualPoint(marker, effect: hit.effect, heard: text, deadline: deadline) { [weak self] in
+                guard let self else { throw VisualFailure.stale }
+                try await executor.confirmedVisualClick(proposal, context: context, original: hit) {
+                    self.visualDeliveryAllowed(until: deadline)
+                }
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            if !status.isMuted { show(Feedback(heard: text, result: error.localizedDescription, succeeded: false)) }
+            send(.actionFinished)
+        }
+    }
+
+    /// The approval utterance owns a fresh monitor. Mute and context
+    /// resets interrupt that same token even during the final recapture.
+    func visualDeliveryAllowed(until deadline: ContinuousClock.Instant) -> Bool {
+        guard let token = InputInterlock.current else { return false }
+        return !desktopSession.suspended && token === activeInput && !token.stopped && !status.isMuted && desktop.now() < deadline
+    }
+
+    /// A model location never inherits the ordinary risky-click opt-out.
+    func confirmVisualPoint(_ marker: CGRect, effect: String, heard text: String,
+                            deadline: ContinuousClock.Instant? = nil, deliver: @escaping @MainActor () async throws -> Void) {
+        askToConfirm(nil, risk: "Click highlighted point (\(effect))", heard: text, requiresVoice: true, expires: deadline) { [weak self] in
+            guard let self else { return }
+            send(.actionStarted)
+            do {
+                try ActionExecutor.checkInput()
+                visualDelivery = InputInterlock.current
+                defer { visualDelivery = nil }
+                try await deliver()
+                show(Feedback(heard: text, result: "Sent click at highlighted point", succeeded: true))
+            } catch {
+                show(Feedback(heard: text, result: error.localizedDescription, succeeded: false))
+            }
+            send(.actionFinished)
+        }
+        highlight = marker
+        visualMarker = true
     }
 
     /// Clicks the element, or asks first if it looks risky.
     private func act(on target: ScreenElement, handle: AXHandle?, heard text: String) async {
-        if confirmRiskyClicks, let risk = RiskPolicy.risk(label: target.label, role: target.role) {
+        if desktop.confirmRiskyClicks(), let risk = RiskPolicy.risk(label: target.label, role: target.role) {
             askToConfirm(target, risk: risk, heard: text) { [weak self] in
                 await self?.press(target, handle: handle, heard: text, confirmed: true)
             }
@@ -969,15 +1604,37 @@ final class AppModel {
     }
 
     private func press(_ target: ScreenElement, handle: AXHandle?, heard text: String, confirmed: Bool = false) async {
+        let originalSession = desktopSession.generation
         send(.actionStarted)
         flashHighlight(target.frame)
-        try? await Task.sleep(for: .milliseconds(150)) // let the outline register before the page changes
+        try? await Task.sleep(for: desktop.preview) // let the outline register before the page changes
         let actionStarted = Date()
         do {
-            let result = try await executor.press(target, handle: handle, confirmed: confirmed)
+            try Task.checkCancellation()
+            if confirmed {
+                guard await desktop.stillMatches(target, handle: handle) else { throw ActionExecutor.Failure.targetChanged }
+                try Task.checkCancellation()
+            }
+            try ActionExecutor.checkInput()
+            let result = try await desktop.press(target, handle, confirmed)
             log.info("Action took \(Int(Date().timeIntervalSince(actionStarted) * 1000)) ms")
             recordLatency()
             show(Feedback(heard: text, result: result, succeeded: true))
+            send(.actionFinished)
+        } catch ActionExecutor.Failure.interrupted {
+            guard !status.isMuted, desktopSession.matches(originalSession) else { return }
+            askToConfirm(target, risk: "", heard: text, paused: true) { [weak self] in
+                guard let self else { return }
+                guard await desktop.stillMatches(target, handle: handle) else {
+                    show(Feedback(heard: text, result: "Target changed — cancelled", succeeded: false))
+                    send(.actionFinished)
+                    return
+                }
+                // A resume is never an approval. Run the risk check again.
+                guard desktopSession.matches(originalSession) else { return }
+                await act(on: target, handle: handle, heard: text)
+            }
+        } catch is CancellationError {
             send(.actionFinished)
         } catch {
             log.error("Action failed (\((error as NSError).domain) / \((error as NSError).code))")
@@ -989,27 +1646,36 @@ final class AppModel {
     // MARK: - Safety
 
     /// Outlines the control and waits up to 8 s for "yes" (or "no").
-    private func askToConfirm(_ target: ScreenElement, risk: String, heard text: String, run: @escaping @MainActor () async -> Void) {
+    private func askToConfirm(_ target: ScreenElement?, risk: String, heard text: String, paused: Bool = false, requiresVoice: Bool = false, expires: ContinuousClock.Instant? = nil, mcpID: UUID? = nil, run: @escaping @MainActor () async -> Void) {
         endConfirmation()
-        log.info("Risky (“\(risk)”): asking before pressing \(target.role) “\(target.label)”")
         highlightTask?.cancel()
-        highlight = target.frame
-        let label = target.label.count > 40 ? String(target.label.prefix(40)) + "…" : target.label
-        pendingConfirmation = PendingConfirmation(label: label, heard: text, run: run)
+        highlight = target?.frame
+        let label = target.map { "Click “" + String($0.label.prefix(40)) + "”" } ?? risk
+        let deadline = expires ?? desktop.now().advanced(by: .seconds(8))
+        wakeSession.close()
+        session.invalidateEarlierSpeech(at: Date())
+        pendingConfirmation = PendingConfirmation(label: label, heard: text, deadline: deadline, paused: paused, requiresVoice: requiresVoice, mcpID: mcpID, run: run)
         let prefix = requireWakeWord && listeningMode == .alwaysOn ? "Mercury, " : ""
-        confirmationPrompt = "Click “\(label)”? Say “\(prefix)yes” or “\(prefix)no”."
-        confirmationTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(8))
+        confirmationPrompt = "\(label)? Say “\(prefix)yes” or “\(prefix)no”."
+        if let mcpID, let action = mcpAction, action.id == mcpID {
+            let prefix = listeningMode == .alwaysOn ? "Mercury, " : ""
+            confirmationPrompt = "\(label)? Say “\(prefix)\(action.approval)” or “\(prefix)no”."
+        }
+        if paused { confirmationPrompt = "Paused. Say “\(prefix)resume” or “\(prefix)cancel”." }
+        confirmationTask = Task { [weak self, waitUntil = desktop.waitUntil] in
+            do { try await waitUntil(deadline) } catch { return }
             guard !Task.isCancelled, let self, let pending = self.pendingConfirmation else { return }
             self.log.info("No answer; didn't press “\(pending.label)”")
-            self.endConfirmation()
-            self.show(Feedback(heard: pending.heard, result: "Didn't click “\(pending.label)” (no answer)", succeeded: false))
+            self.endConfirmation(outcome: .expired)
+            self.show(Feedback(heard: pending.heard, result: "Cancelled (no answer)", succeeded: false))
         }
-        recordLatency()
+        if mcpID == nil { recordLatency() }
         send(.actionFinished)
     }
 
-    private func endConfirmation() {
+    private func endConfirmation(accepting: Bool = false, outcome: MCPKeyStatus = .cancelled) {
+        if !accepting, let id = pendingConfirmation?.mcpID { finishMCP(id: id, state: outcome) }
+        if pendingConfirmation != nil { wakeSession.close() }
         pendingConfirmation = nil
         confirmationPrompt = nil
         confirmationTask?.cancel()
@@ -1020,22 +1686,30 @@ final class AppModel {
     /// something else, to be run as a normal command (which drops the confirmation).
     private func answerConfirmation(_ text: String) async -> Bool {
         guard let pending = pendingConfirmation else { return false }
-        let decision = ConfirmationGate.decide(text, deadline: pending.deadline,
-                                               isUnrecognized: CommandParser.parse(text, plugins: PluginRegistry.shared.active) == .other(text))
+        let phrase = CommandParser.normalizedWords(text).joined(separator: " ")
+        let resume = pending.paused && WakeWord.resumeReplies.contains(phrase)
+        if pending.paused && CommandParser.confirmationReply(text) == .yes && desktop.now() < pending.deadline {
+            let prefix = requireWakeWord && listeningMode == .alwaysOn ? "Mercury, " : ""
+            confirmationPrompt = "Still paused. Say “\(prefix)resume” to continue or “\(prefix)cancel”."
+            send(.actionFinished)
+            return true
+        }
+        let decision = ConfirmationGate.decide(resume ? "yes" : text, deadline: pending.deadline, now: desktop.now(),
+                                               isUnrecognized: CommandParser.parse(text, plugins: injectedDesktop == nil ? PluginRegistry.shared.active : []) == .other(text))
         switch decision {
         case .ignoreReply:
-            endConfirmation()
+            endConfirmation(outcome: .expired)
             send(.actionFinished)
             return true
         case .accept:
             log.info("Confirmed: pressing “\(pending.label)”")
-            endConfirmation()
+            endConfirmation(accepting: true)
             await pending.run()
             return true
         case .decline:
             log.info("Declined: not pressing “\(pending.label)”")
-            endConfirmation()
-            show(Feedback(heard: text, result: "Cancelled — didn't click “\(pending.label)”", succeeded: true))
+            endConfirmation(outcome: .declined)
+            show(Feedback(heard: text, result: "Cancelled", succeeded: true))
             send(.actionFinished)
             return true
         case .wait:
@@ -1043,36 +1717,38 @@ final class AppModel {
             return true
         case .dismiss, .continueCommand:
             log.info("Dropped pending click for a new command")
-            endConfirmation()
+            endConfirmation(outcome: decision == .continueCommand ? .expired : .cancelled)
             return false
         }
     }
 
     /// With the wake word required (always-on only), returns the command after "Mercury", or
     /// nil if the utterance wasn't addressed to Mercury (or was just "Mercury").
-    private func applyWakeWord(_ text: String) -> String? {
-        guard requireWakeWord, listeningMode == .alwaysOn, !dictating else { return text }
-        if pendingConfirmation == nil, WakeWord.permitsDraftReply(text, until: pendingSend?.until, now: Date()) { return text }
-        switch WakeWord.match(text) {
-        case .command(let rest):
-            wakeArmedUntil = nil
-            return rest
-        case .alone:
-            wakeArmedUntil = Date().addingTimeInterval(6)
-            log.info("Wake word: listening for a command")
-            show(Feedback(heard: text, result: "Go ahead…", succeeded: true))
-            snapshotTask = nil
-            send(.actionFinished)
-            return nil
-        case .absent:
-            if let until = wakeArmedUntil, Date() < until {
-                wakeArmedUntil = nil
+    func applyWakeWord(_ text: String, utterance: UUID, spokenAt: ContinuousClock.Instant? = nil, speaker: WakeSession.Speaker = .unchecked) -> String? {
+        guard !status.isMuted else { return nil }
+        guard requireWakeWord, listeningMode == .alwaysOn else { return text }
+        if pendingConfirmation == nil {
+            if dictating { return text }
+            if WakeWord.permitsDraftReply(text, until: pendingSend?.until, now: Date()) {
+                wakeSession.close()
                 return text
             }
-            snapshotTask = nil
-            send(.actionFinished)
-            return nil
         }
+        let previousDeadline = wakeSession.deadline
+        let decision = wakeSession.receive(text, at: desktop.now(), followUps: allowFollowUps,
+                                           confirmation: pendingConfirmation != nil, draft: pendingSend != nil,
+                                           utterance: utterance, spokenAt: spokenAt, requireSpeaker: requireSpeaker, speaker: speaker)
+        if previousDeadline != wakeSession.deadline { scheduleWakeExpiry() }
+        switch decision {
+        case .command(let rest): return rest
+        case .armed: show(Feedback(heard: text, result: "Go ahead…", succeeded: true))
+        case .dismissed: show(Feedback(heard: text, result: "Follow-up window closed", succeeded: true))
+        case .needsWakeWord: show(Feedback(heard: text, result: "Say “Mercury, start dictation” to keep typing", succeeded: false))
+        case .ignore: break
+        }
+        snapshotTask = nil
+        send(.actionFinished)
+        return nil
     }
 
     /// "Stop" / "cancel" / "never mind" with no confirmation pending (that case is handled as
@@ -1113,9 +1789,11 @@ final class AppModel {
             send(.actionFinished)
             return
         }
+        let originalSession = desktopSession.generation
         let prefetch = snapshotTask
         snapshotTask = nil
         var snapshot = await prefetch?.value
+        guard desktopSession.matches(originalSession) else { return }
         if snapshot == nil { snapshot = await ElementCollector.snapshot() }
         guard let snapshot, let target = Arbiter.elementAtGaze(snapshot.elements, gaze: gazePoint) else {
             log.info("Gaze click: nothing clickable near \(gazePoint.point) (radius \(Int(gazePoint.radius)))")
@@ -1124,6 +1802,7 @@ final class AppModel {
             return
         }
         log.info("Gaze click: \(target.role) “\(target.label)” near \(gazePoint.point)")
+        guard desktopSession.matches(originalSession) else { return }
         await act(on: target, handle: snapshot.handles[target.id], heard: text)
     }
 
@@ -1151,18 +1830,18 @@ final class AppModel {
             return best.element
         case .ambiguous(let contenders):
             let matcherPick = contenders[0].element
-            guard s1.state == .ready, s1.mode != .off else {
-                log.info("Ambiguous; S1 \(s1.state)/\(s1.mode), using matcher's pick “\(matcherPick.label)”")
+            guard let (scorer, mode) = desktop.scoring(), mode != .off else {
+                log.info("Ambiguous; scorer inactive, using matcher's pick “\(matcherPick.label)”")
                 return matcherPick
             }
             let request = Arbiter.request(goal: text, app: snapshot.appName, contenders: contenders, screen: snapshot.elements)
-            if s1.mode == .shadow {
-                shadowCheck(request, contenders: contenders, matcherPick: matcherPick)
+            if mode == .shadow {
+                shadowCheck(request, scorer: scorer, contenders: contenders, matcherPick: matcherPick)
                 return matcherPick
             }
             let started = Date()
             do {
-                let (probabilities, modelMs) = try await s1.choose(request)
+                let (probabilities, modelMs) = try await scorer.choose(request, timeout: 3)
                 let total = Int(Date().timeIntervalSince(started) * 1000)
                 switch Arbiter.choice(from: probabilities) {
                 case .element(let id, let p):
@@ -1181,6 +1860,9 @@ final class AppModel {
                     send(.actionFinished)
                     return nil
                 }
+            } catch is CancellationError {
+                send(.actionFinished)
+                return nil
             } catch {
                 log.error("S1 failed (\(error.localizedDescription)); using matcher's pick")
                 return matcherPick
@@ -1189,9 +1871,9 @@ final class AppModel {
     }
 
     /// Shadow mode: act now, ask S1 afterwards, and log whether it would have chosen differently.
-    private func shadowCheck(_ request: Arbiter.Request, contenders: [Resolution], matcherPick: ScreenElement) {
-        Task { [s1, log] in
-            guard let (probabilities, ms) = try? await s1.choose(request, timeout: 10) else { return }
+    private func shadowCheck(_ request: Arbiter.Request, scorer: any TargetScorer, contenders: [Resolution], matcherPick: ScreenElement) {
+        Task { [log] in
+            guard let (probabilities, ms) = try? await scorer.choose(request, timeout: 10) else { return }
             let verdict: String
             switch Arbiter.choice(from: probabilities) {
             case .element(let id, let p):
@@ -1211,11 +1893,11 @@ final class AppModel {
             .map { String(format: "%@ %.2f", $0.key, $0.value) }.joined(separator: ", ")
     }
 
-    private func flashHighlight(_ frame: CGRect) {
+    private func flashHighlight(_ frame: CGRect, duration: Duration = .milliseconds(700)) {
         highlight = frame
         highlightTask?.cancel()
         highlightTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(700))
+            try? await Task.sleep(for: duration)
             guard !Task.isCancelled else { return }
             self?.highlight = nil
         }
@@ -1238,6 +1920,7 @@ final class AppModel {
     }
 
     private func show(_ feedback: Feedback, for duration: Duration = .seconds(2.5)) {
+        if !feedback.succeeded { wakeSession.close() }
         self.feedback = feedback
         history.insert(HistoryEntry(date: Date(), heard: feedback.heard, result: feedback.result, succeeded: feedback.succeeded), at: 0)
         if history.count > 200 { history.removeLast(history.count - 200) }

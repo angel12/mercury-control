@@ -20,8 +20,11 @@ struct MercuryControlApp: App {
                         showOnboarding: appDelegate.showOnboarding, calibrate: appDelegate.calibrate,
                         showSettings: appDelegate.showSettings)
         } label: {
-            Self.menuBarIcon
-                .accessibilityLabel("Mercury Control, \(appDelegate.model.status.title)")
+            if appDelegate.model.mcp.connected {
+                Image(systemName: "eye.fill").accessibilityLabel("Mercury Control, MCP observation active")
+            } else {
+                Self.menuBarIcon.accessibilityLabel("Mercury Control, \(appDelegate.model.status.title)")
+            }
         }
     }
 }
@@ -61,6 +64,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 await model.dryRunResolve(phrase)
             }
             return
+        }
+        for name in Self.distributedEvents.keys {
+            DistributedNotificationCenter.default().addObserver(
+                self, selector: #selector(sessionChanged(_:)), name: name, object: nil, suspensionBehavior: .deliverImmediately)
+        }
+        for name in Self.workspaceEvents.keys {
+            NSWorkspace.shared.notificationCenter.addObserver(
+                self, selector: #selector(sessionChanged(_:)), name: name, object: nil)
+        }
+        if NSWorkspace.shared.frontmostApplication?.bundleIdentifier?.lowercased() == "com.apple.screensaver.engine" {
+            model.desktopChanged(.screenSaver, active: true)
         }
         PluginRegistry.shared.start()
         mascotController = MascotController(model: model, mascot: mascot) { [weak self] tab in self?.showSettings(tab) }
@@ -123,7 +137,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings.show(tab)
     }
 
+    private static let distributedEvents: [Notification.Name: (DesktopSession.Interruption, Bool)] = [
+        .init("com.apple.screenIsLocked"): (.lock, true),
+        .init("com.apple.screenIsUnlocked"): (.lock, false),
+        .init("com.apple.screensaver.didstart"): (.screenSaver, true),
+        .init("com.apple.screensaver.didstop"): (.screenSaver, false)
+    ]
+    private static let workspaceEvents: [Notification.Name: (DesktopSession.Interruption, Bool)] = [
+        NSWorkspace.sessionDidResignActiveNotification: (.userSwitch, true),
+        NSWorkspace.sessionDidBecomeActiveNotification: (.userSwitch, false),
+        NSWorkspace.screensDidSleepNotification: (.display, true),
+        NSWorkspace.screensDidWakeNotification: (.display, false),
+        NSWorkspace.willSleepNotification: (.sleep, true),
+        NSWorkspace.didWakeNotification: (.sleep, false)
+    ]
+
+    @objc private func sessionChanged(_ notification: Notification) {
+        guard let (reason, active) = Self.workspaceEvents[notification.name] ?? Self.distributedEvents[notification.name] else { return }
+        model.desktopChanged(reason, active: active)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        model.cancelEnrollment()
+        model.mcp.disconnect()
+        LlamaServerRuntime.shared.stop()
         model.s1.stop()
     }
 
@@ -153,6 +190,9 @@ private struct MenuContent: View {
 
     var body: some View {
         Label(model.status.title, systemImage: model.status.symbolName)
+        if model.mcp.connected {
+            Button("Disconnect MCP observation") { model.mcp.disconnect() }
+        }
         switch model.engineState {
         case .loading: Text("Loading speech models…")
         case .ready: EmptyView()

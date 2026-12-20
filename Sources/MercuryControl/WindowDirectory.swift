@@ -153,24 +153,41 @@ enum WindowDirectory {
     /// Activates the window's app and brings that exact window to the front (un-minimising it).
     @MainActor
     static func focus(_ window: Window) async throws {
+        try ActionExecutor.checkInput()
+        let token = InputInterlock.current
         if let id = window.providerID, let provider, await ask("focus", { await provider.focus(windowID: id) }) == true {
             return
         }
         guard let element = window.element else { throw ActionExecutor.Failure.focusLost }
         let handle = AXHandle(element: element)
+        let useDriver = UserDefaults.standard.bool(forKey: CuaDriver.focus) && !window.minimized
+        let matches = useDriver ? ActionExecutor.visibleWindows(pid: window.pid).filter { $0.frame == window.frame } : []
+        if !matches.isEmpty {
+            guard matches.count == 1, let target = matches.first else { throw CuaDriver.Failure.stale }
+            try await ActionExecutor.focusWithDriver(target) {
+                guard ElementCollector.frame(of: handle.element) == window.frame,
+                      let title: String = Accessibility.attribute(handle.element, kAXTitleAttribute),
+                      title == window.title else { return false }
+                return ActionExecutor.visibleWindows(pid: window.pid).filter { $0.frame == window.frame } == [target]
+            }
+            return
+        }
+        try ActionExecutor.checkInput()
         if window.minimized {
-            let status = await Task.detached {
-                AXUIElementSetAttributeValue(handle.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            let status = try await Task.detached {
+                try token?.check()
+                return AXUIElementSetAttributeValue(handle.element, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
             }.value
             guard status == .success else { throw ActionExecutor.Failure.focusLost }
         }
+        try ActionExecutor.checkInput()
         if let url = window.bundleURL {
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.activates = true
             _ = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
         }
         try await Task.detached {
-            try Accessibility.raiseWindow(handle.element, pid: window.pid)
+            try Accessibility.raiseWindow(handle.element, pid: window.pid, token: token)
         }.value
     }
 }

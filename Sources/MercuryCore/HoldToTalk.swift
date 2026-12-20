@@ -57,11 +57,21 @@ public struct HoldToTalkTracker: Sendable {
 /// A recognition result belongs to the unmuted interval in which speech ended.
 public struct ListeningSession {
     private var since = Date.distantPast
+    private var captureBoundary: ContinuousClock.Instant?
     private var muted = false
     public init() {}
     public mutating func changedMute(to muted: Bool, at time: Date) {
         self.muted = muted
-        since = time
+        invalidateEarlierSpeech(at: time)
     }
-    public func accepts(endedAt: Date) -> Bool { !muted && endedAt >= since }
+    /// Reject recognition that was already queued before an input policy
+    /// change or before the question it would otherwise answer.
+    public mutating func invalidateEarlierSpeech(at time: Date) {
+        since = time
+        captureBoundary = .now
+    }
+    public func accepts(endedAt: Date, capturedAt: ContinuousClock.Instant? = nil) -> Bool {
+        if let capturedAt, let captureBoundary, capturedAt < captureBoundary { return false }
+        return !muted && endedAt >= since
+    }
 }

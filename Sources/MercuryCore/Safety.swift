@@ -79,6 +79,7 @@ extension CommandParser {
 /// Optional wake word for always-on listening: only utterances that start with "Mercury"
 /// (or "hey/ok Mercury") are treated as commands, so the TV and other people are ignored.
 public enum WakeWord {
+    public static let resumeReplies: Set<String> = ["resume", "resume please", "ok resume"]
     public static let draftSendReplies: Set<String> = ["send it", "yes send it", "send the message"]
 
     public static func permitsDraftReply(_ text: String, until: Date?, now: Date) -> Bool {
@@ -137,7 +138,9 @@ public enum ConfirmationGate {
         case .yes: return .accept
         case .no: return .decline
         case nil:
-            return CommandParser.normalizedWords(text).count <= 2 && isUnrecognized() ? .wait : .dismiss
+            // Explicit clicks also parse as .other. They replace a pending approval.
+            let words = CommandParser.normalizedWords(text)
+            return words.count <= 2 && !ElementResolver.startsWithVerb(words) && isUnrecognized() ? .wait : .dismiss
         }
     }
 }
