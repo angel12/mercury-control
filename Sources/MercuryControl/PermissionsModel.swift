@@ -13,6 +13,17 @@ final class PermissionsModel {
     /// Optional: only needed for eye tracking.
     private(set) var camera: AVAuthorizationStatus = .notDetermined
 
+    private(set) var screenRecording = false
+
+    func refreshScreenRecording() { screenRecording = CGPreflightScreenCaptureAccess() }
+
+    func requestScreenRecording() {
+        if !CGRequestScreenCaptureAccess() {
+            open("x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
+        }
+        refreshScreenRecording()
+    }
+
     var allGranted: Bool { microphone == .authorized && accessibilityTrusted }
 
     init() { refresh() }

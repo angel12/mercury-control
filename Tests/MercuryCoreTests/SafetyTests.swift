@@ -96,6 +96,7 @@ import Testing
     #expect(ConfirmationGate.decide("yes", deadline: end, now: end, isUnrecognized: true) == .ignoreReply)
     #expect(ConfirmationGate.decide("no", deadline: end, now: start, isUnrecognized: true) == .decline)
     #expect(ConfirmationGate.decide("scroll down", deadline: end, now: end, isUnrecognized: false) == .continueCommand)
+    #expect(ConfirmationGate.decide("click Profile", deadline: end, now: start, isUnrecognized: true) == .dismiss)
     #expect(ConfirmationGate.decide("background noise", deadline: end, now: start, isUnrecognized: true) == .wait)
     #expect(ConfirmationGate.decide("scroll down", deadline: end, now: start, isUnrecognized: false) == .dismiss)
     #expect(ConfirmationGate.decide("yes", deadline: nil, now: start, isUnrecognized: true) == .ignoreReply)

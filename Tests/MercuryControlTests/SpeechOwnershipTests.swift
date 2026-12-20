@@ -39,12 +39,65 @@ import Testing
     // A final marker makes missing transcripts fail the assertion without hanging.
     await engine.enqueueSimulation("done")
     var commands: [String] = []
+    var ids = Set<UUID>()
     for await event in engine.events {
         switch event {
-        case .transcript(let text, _, _), .simulated(let text): commands.append(text)
+        case .transcript(let text, _, _, let id, _, _):
+            ids.insert(id)
+            commands.append(text)
+        case .simulated(let text): commands.append(text)
         default: continue
         }
         if commands.last == "done" { break }
     }
+    #expect(ids.count == 2)
     #expect(commands == ["12", "typed", "3", "done"])
+}
+
+@Test func speakerVerdictBelongsToTheRecognizedAudio() async throws {
+    let engine = SpeechEngine { _ in "new tab" }
+    await engine.setSpeakerCheck { samples, id, text in
+        guard samples == [4, 2], text == "new tab" else { return .unknown }
+        return .match(utterance: id)
+    }
+    await engine.setHoldMode(true)
+    let hold = UUID()
+    await engine.beginHold(hold)
+    await engine.process([4, 2])
+    await engine.endHold(hold)
+    await engine.enqueueSimulation("end")
+    for await event in engine.events {
+        switch event {
+        case .transcript(_, _, _, let id, _, let verdict):
+            #expect(verdict == .match(utterance: id))
+            return
+        case .simulated: Issue.record("Missing recognition result"); return
+        default: continue
+        }
+    }
+}
+
+@Test func stoppedTapCannotFeedTheNextHold() async {
+    let engine = SpeechEngine { samples in
+        #expect(samples == [3])
+        return "new"
+    }
+    await engine.setHoldMode(true)
+    let cutoff = ContinuousClock.now
+    let old = cutoff - .milliseconds(250)
+    await engine.reset(stoppedHold: UUID(), cutoff: cutoff)
+    await engine.process([1], capturedAt: old) // queued before the new hold
+    let hold = UUID()
+    await engine.beginHold(hold)
+    await engine.process([2], capturedAt: old) // queued during the new hold
+    await engine.process([3], capturedAt: cutoff)
+    await engine.endHold(hold)
+    await engine.enqueueSimulation("end")
+    for await event in engine.events {
+        switch event {
+        case .transcript(let text, _, _, _, _, _): #expect(text == "new"); return
+        case .simulated: Issue.record("New audio dropped"); return
+        default: continue
+        }
+    }
 }

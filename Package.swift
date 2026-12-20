@@ -24,11 +24,14 @@ let package = Package(
             path: "Sources/Plugins/AeroSpace",
             exclude: ["Info.plist"]
         ),
+        .executableTarget(name: "MercuryLlamaGuard"),
+        .target(name: "MercuryMCPKit"),
+        .executableTarget(name: "MercuryMCP", dependencies: ["MercuryMCPKit"]),
         // The menu-bar app: overlay, permissions, hotkey, audio, accessibility.
         .executableTarget(
             name: "MercuryControl",
             dependencies: [
-                "MercuryCore",
+                "MercuryCore", "MercuryMCPKit",
                 .product(name: "MercuryPluginKit", package: "MercuryPluginKit"),
                 .product(name: "FluidAudio", package: "FluidAudio"),
             ],
@@ -43,7 +46,7 @@ let package = Package(
         // The app target's own logic (the plugin registry), tested with fake plugins.
         .testTarget(
             name: "MercuryControlTests",
-            dependencies: ["MercuryControl", "MercuryCore", .product(name: "MercuryPluginKit", package: "MercuryPluginKit")]
+            dependencies: ["MercuryControl", "MercuryCore", "MercuryMCPKit", .product(name: "MercuryPluginKit", package: "MercuryPluginKit")]
         ),
         .testTarget(
             name: "AeroSpacePluginTests",

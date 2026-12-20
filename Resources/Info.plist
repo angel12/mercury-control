@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Mercury Control can discover models and test the model server you select on your local network.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Mercury Control listens for your voice commands. Audio is processed on this Mac and never leaves it.</string>
 	<key>NSCameraUsageDescription</key>

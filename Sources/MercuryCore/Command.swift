@@ -17,7 +17,7 @@ public enum Command: Equatable, Sendable {
     case selectTab(Int)
     /// A browser tab chosen by its title, e.g. "switch to the YouTube tab".
     case switchToTab(String)
-    /// "Go to youtube.com": focus the address bar, type, Return.
+    /// "Go to youtube.com": open HTTPS in the default browser.
     case openURL(String)
     /// "Type hello world and press enter".
     case type(String, pressEnter: Bool)

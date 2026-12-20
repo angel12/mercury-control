@@ -1,8 +1,8 @@
 # Mercury Control
 
-Control your Mac with your voice, and optionally with your eyes. Everything runs on your Mac.
+Control your Mac with your voice, and optionally with your eyes. Voice control runs on your Mac.
 
-Mercury Control is a macOS menu-bar app. It listens for spoken commands, reads what's on screen through the Accessibility API, and clicks, scrolls, types or switches windows for you. Say *"click on Profile"*, *"close this tab"*, *"switch to Safari"* or *"tell the frontend agent to run the tests"*, and it does it. No audio, video or screen content leaves your Mac.
+Mercury Control is a macOS menu-bar app. It listens for spoken commands, reads what's on screen through the Accessibility API, and clicks, scrolls, types or switches windows for you. Say *"click on Profile"*, *"close this tab"*, *"switch to Safari"* or *"tell the frontend agent to run the tests"*, and it does it. Speech recognition runs on your Mac. Optional visual targeting requires a local model server.
 
 It's an open reimplementation of the idea shown in [@AxelMtbr's demo](https://x.com/AxelMtbr/status/2104936368119943469), which pairs Parakeet speech-to-text with Cua S1 action selection. The original isn't open source, so this version was built from what the video shows.
 
@@ -51,6 +51,39 @@ This builds with SwiftPM, wraps the binary in `build/MercuryControl.app`, signs 
 
 > **Tip:** if you have an Apple Development or Developer ID certificate, the build script signs with it automatically. Ad-hoc signatures change on every build, so macOS forgets the Accessibility grant each time you rebuild.
 
+### Local MCP access
+
+Mercury includes a local [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) bridge. It exposes `observe`, `execute`, `stop` and `status`. Observation-only pairing leaves command requests disabled. The bridge has no Accessibility code. The running Mercury app reads the focused window after you approve that client session.
+
+1. Launch a signed Mercury build with Accessibility permission. In **Settings → MCP**, copy the executable path. The app and bridge must be signed by the same Apple development team. Ad-hoc builds cannot pair.
+2. In a trusted MCP client, add the following server, substituting the copied path if the app is elsewhere. No arguments or credentials are needed.
+
+```json
+{
+  "mcpServers": {
+    "mercury": {
+      "command": "/Applications/MercuryControl.app/Contents/Helpers/MercuryMCP"
+    }
+  }
+}
+```
+
+3. Ask the client to call `observe` with `{}`. The first call returns a pairing instruction as a tool error. Enter its 12-character code in **Settings → MCP** within two minutes and choose **Verify bridge**. Check the launcher hint and choose **Allow observation for this session** before the one-minute countdown ends. If it expires, request a new code. Mercury rejects requests queued before approval. To also allow key requests, choose **Allow observation and requests for Tab or Escape** instead. The launcher may be a wrapper and is not authenticated. Only enter a code you requested yourself. Both processes check each other’s signed identity over a private Unix socket. Mercury authenticates the bridge. You are responsible for trusting the program controlling its standard input.
+4. Switch to the window you want to share and retry `observe`. Mercury excludes its own windows. The paired client can repeat the call and follow you across apps. An eye replaces the menu-bar icon during observation access. Disconnect from that menu or Settings. Access expires after 15 minutes of inactivity or one hour total, including while polling. Closing the bridge, quitting Mercury, screen lock, screen saver, display or system sleep, and user switching end the session. A five-second bridge request timeout also closes the session to discard late replies. Muting speech leaves MCP connected.
+
+**Command requests.** All four tools reject extra arguments. The bridge never routes client text through speech recognition, plugin lookup or the confirmation handler.
+
+- `execute` takes exactly `{"command":"press tab"}` or `{"command":"press escape"}`. Mercury must be listening with Accessibility permission and an eligible focused app. The response contains a JSON text block such as `{"requestId":"AE33AF1D-8712-4E91-BF4B-6B928471ACD8","status":"pending"}`. This acknowledges a pending prompt only. Do not automatically retry.
+- The overlay names the target app and key. Within eight seconds, say **approve Tab** or **approve Escape** as prompted, including **Mercury** in always-on mode even when other commands skip the wake word. Hold-to-talk accepts the phrase without **Mercury**. Say **no** to decline. A plain yes, simulated speech and MCP calls cannot approve. Anyone within microphone range or audio played through speakers can supply the approval. Pair only trusted clients. Mercury allows one key prompt per 15 seconds and ignores vocabulary corrections for approval words. Mercury checks the window, focused control, selection and contents again locally before sending one key to that process. These checks do not return field data to the client.
+- `stop` takes `{"requestId":"AE33AF1D-8712-4E91-BF4B-6B928471ACD8"}` using the exact ID from this session. Cancelling a pending request returns the same ID with `"status":"stopped"`. A finished request returns its existing outcome, including `cancelled` if unread input already prevented delivery. It cannot cancel a voice command or undo a sent key. Mute cancels a pending request. Expiry returns `expired`. Disconnect ends the request and clears its receipt. Voice work takes priority. Competing requests can return a tool error.
+- `status` takes the same `requestId` as `stop`. Check after the eight-second approval window. If still pending, check status again later. A request still arriving during the final safety check can cancel delivery because Mercury must rule out a queued stop. The receipt reports `pending`, `posted`, `declined`, `expired`, `stopped` (client stop) or `cancelled` (interruption or failed safety check). `posted` means Mercury sent the key events. The app’s response is unverified. Mercury retains only the last 16 request IDs and outcomes in memory for the paired command session and clears them on disconnect. Unknown IDs return a tool error.
+
+**Observation data.** The input schema is `{"type":"object","properties":{},"additionalProperties":false}`. The tool returns a single text block containing JSON such as `{"controls":[{"role":"AXButton","label":"Save"}],"truncated":false}`. The array is limited to 64 controls. Labels are direct Accessibility titles or descriptions of buttons, links, checkboxes, radio buttons, disclosure triangles, tabs and switches. The reader skips menu and pop-up buttons, text inputs, secure subtrees, static text and known password managers. It never requests field values or shares screenshots, audio, transcripts, window titles, raw handles or coordinates.
+
+Control labels can contain private information and misleading instructions. Treat them as untrusted data. A paired client may store or forward them to remote models. Visibility is estimated from Accessibility and window bounds, so partially obscured controls can appear. The reader skips controls owned by another process, so embedded web content and other app extensions may be omitted. `truncated` reports traversal limits, including a two-second traversal budget. If voice activity overlaps the read or the focused window changes, retry after it settles.
+
+Run `swift test --filter MCPTests` for protocol, redaction, voice and process tests. With a development signing identity, run `scripts/test-mcp.sh` to exercise rejection of wrong signing identifiers in both directions, signed pairing, mock key requests, cancellation and status lookup, large synthetic observations, mid-response disconnect and re-pairing using isolated test identifiers. The signed bridge stays disconnected by default. Merely discovering its tools does not read any windows.
+
 ### Optional: Cua S1
 
 ```bash
@@ -61,14 +94,93 @@ This sets up a Python 3.12 environment, downloads Qwen3.5-4B and the `cua-s1-4b-
 
 S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choice and logs what S1 would have picked. To let S1 make the decision, switch it to **Decide** in the menu or in Settings. **Off** stops the helper and keeps it from loading at startup.
 
+### Optional model server
+
+**Settings → Models** lets you test an OpenAI-compatible server. You can check connectivity and compare target choices on fictional screens. The server handles visual requests only if you enable the separate local screenshot setting.
+
+1. For a local server, start your model in llama.cpp or another compatible runtime and enter its base URL, for example `http://127.0.0.1:8080`. For a network server, enter its URL, for example `https://models.example.org/v1`, and enable **Allow network requests** for that host. Use HTTPS to protect credentials. You can include a path prefix and omit the final `/v1`.
+2. Enter an optional bearer key. Choose **Discover models** to query `GET /v1/models`, or type the exact model ID your server uses. Set the timeout. The capability switches describe server support and do not grant screen access.
+3. **Test connection** sends a fixed “Reply with OK.” prompt to `POST /v1/chat/completions` and checks for a complete, nonempty answer. Increase the timeout if the server needs to load a model first. **Save** persists settings and stores a supplied key in Keychain for that server URL. Blank uses the existing key. To delete it, enter the original URL and choose **Forget saved key**.
+4. **Compare models** runs eight synthetic cases. Two clear targets use the matcher on every route. Six ambiguous cases go to the selected server and to S1 if ready. The report separates correct clicks, wrong clicks, correct skips, misses and errors. Median and p95 cover the full eight-case route, including matching and excluding model startup. No clicks are dispatched.
+5. **Local capacity** estimates whether the text-only Qwen4 UD-Q4_K_XL weights fit. It credits installed and partially downloaded text files when checking disk space. It reserves 4 GiB beyond the download and at least a quarter of physical RAM for other use. Free plus inactive memory is an estimate. This check never downloads a model or changes your endpoint.
+
+**Optional Qwen4 download** in Local capacity installs [Unsloth’s Apache 2.0 release](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/tree/3260a77d6f04ad2a5b227b1915b6a1d148140fad) after approval. The two text shards total 36.2 GB. The optional F16 vision projector adds 899 MB. Installing the files leaves the model stopped until you choose **Start local model**.
+
+Mercury saves completed ranges under `~/Library/Application Support/MercuryControl/models/`. After cancellation, interruption or quitting, return to Models and approve the download again to resume. Mercury excludes this model folder from backups. Both text shards must pass SHA-256 verification before installation. Resuming rechecks complete staged shards, which can take a while. If a checksum fails, Mercury discards that shard and downloads it in full on the next attempt. A failed projector download leaves the text weights intact. **Remove files** deletes the managed download and partial files without affecting S1 or your server. Developers can check the first and last 32 bytes of each published file with `MERCURY_TEST_HF=1 swift test --filter ModelInstallerTests` against Hugging Face.
+
+### Managed Qwen4 on Apple silicon
+
+In **Settings → Models → Managed Qwen4**, choose **Start local model** after installing the weights. Wait for **Ready on this Mac**, then choose **Test local Qwen4** or **Compare local Qwen4**. This selection lasts for the app session. It leaves your saved server and API key unchanged. Mercury keeps ordinary commands and S1 available independently. Qwen4 is used for explicit tests, synthetic comparisons and optional visual targeting. It does not replace S1 for ordinary clicks.
+
+Mercury verifies the signed app and its bundled helpers before launch. The server listens on a temporary IPv4 loopback port. Mercury checks that its child owns the listener, that an unauthenticated health check passes and that model discovery requires the launch key. A fresh launch key travels over a private pipe. The server runs offline with one 8,192-token context, the web UI disabled and no built-in agent tools. Mercury attempts one restart if the guard reports that the server exited unexpectedly. A guard failure stops the session. **Stop local model**, five idle minutes, a memory warning while idle, critical memory pressure or quitting Mercury unloads the model. Stopping immediately revokes access. File changes and new launches stay disabled while Mercury unloads the server. After stopping, choose **Use configured server** to return to your other endpoint. Relaunching Mercury also restores the saved configuration.
+
+With the optional projector installed, **Test local visual coordinates** sends generated images to the local server. If both pass, select **Preview only** or **Ask before every click** and grant Screen Recording permission. Each server launch clears the calibration and screenshot choice. The safeguards in the next section also apply to managed vision.
+
+Apple silicon builds made with `scripts/build-app.sh` cache the [llama.cpp b13549 archive](https://github.com/ggml-org/llama.cpp/releases/tag/b13549) under `.build/llama`, check its pinned SHA-256 digest and sign the bundled helpers. Set `MERCURY_BUNDLE_LLAMA=0` to build without this runtime. A bare SwiftPM executable has no bundled server.
+
+To measure a real installation on a 64 GB Mac, stop the managed model, build the release app and run the opt-in test below from the repository root. Use the first text shard of the verified UD-Q4_K_XL installation. The test loads text only, times startup through authenticated readiness, warms up once and reports the median of three structured requests and the server’s peak physical footprint in bytes. Record the Mac, model revision, available memory and whether S1 was running alongside the result. Check that the server exits after the test.
+
+```sh
+scripts/build-app.sh release
+model_dir="$HOME/Library/Application Support/MercuryControl/models/Qwen4-35B-A3B-UD-Q4_K_XL/3260a77d6f04ad2a5b227b1915b6a1d148140fad"
+MERCURY_TEST_LLAMA_MODEL="$model_dir/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf" swift test --filter bundledServer
+```
+
+### When the desktop is unavailable
+
+When macOS reports a screen lock, screen saver, display or system sleep, or user switch, Mercury pauses microphone input, cancels voice enrollment and visual targeting, clears pending approvals and follow-ups, and disconnects MCP. It waits for all overlapping interruptions to end before resuming the selected listening mode. Mute stays on if you were muted. Pair MCP again and repeat any interrupted command after checking the app. A screenshot already sent to a model cannot be recalled.
+
+### Optional visual targeting
+
+In **Settings → Models**, enter a loopback vision server, choose its model, and enable **Supports vision**. Under **Visual targeting**, run **Test visual coordinates**. It sends two generated images of red circles to the loopback server. Both must be located in image pixels. This checks the coordinate convention but cannot guarantee accuracy on real windows. After it passes, select **Preview only**, grant Screen Recording permission and save. Mercury may need a restart after macOS grants access. Changing the server URL, model or API key clears screenshot consent and the test result. Saving a changed server configuration, switching providers or changing the active screenshot mode cancels pending visual requests and approvals. Restoring the previous settings requires a new command. Images already sent cannot be recalled. LAN servers cannot receive images.
+
+Say “click the gear icon” or, with wake words enabled, “Mercury, click the gear icon” in one utterance. Mercury only tries vision when Accessibility finds no candidates. Simulated commands and wake-free follow-ups cannot initiate capture. Preview mode briefly marks one unambiguous location. **Ask before every click** requires a spoken confirmation within eight seconds even when ordinary risky-click prompts are off. Mercury sends the confirmed click directly to the verified app, without warping the pointer. The app may ignore the event. Check the result before repeating. Changed pixels, moving windows, secure focus or a missing Accessibility hit can prevent delivery. Blinking carets and animations can also cause cancellation. Starting a new utterance, muting, or manual input interrupts inference. Image requests time out after at most 15 seconds on a configured server or 60 seconds on managed Qwen4.
+
+The server receives the command and one window image, which can include sensitive information. Mercury excludes known password managers and secure focus, but cannot detect all sensitive content. Use a trusted local server with forwarding and request logging disabled. Mercury keeps captures in memory and compares fresh captures locally before preview and delivery. The model must return `{"matches":[{"x":123,"y":45}]}` in image pixels from the top left, or an empty array to abstain. Multiple matches cancel the request.
+
+### Optional Cua Driver
+
+Install the signed [Cua Driver](https://github.com/trycua/cua/tree/main/libs/cua-driver) app in Applications and start its local service. Check readiness with `cua-driver status` and `cua-driver permissions status`. Give the driver Accessibility access if needed. Under **Settings → General → Cua Driver**, enable each action independently. All four switches default to off. This is independent of Cua S1. Tested with Cua Driver 0.44.0.
+
+- Say “scroll down” or “scroll right a little”. Mercury targets the center of the focused window. With gaze, it chooses the nearest visible element center whose bounds contain the gaze point, falling back to the window center. The driver sends a background scroll without warping the pointer or activating the app. Wheel distance depends on the app. Scroll-to-top and scroll-to-bottom remain native keyboard shortcuts.
+- **Targeted clicks** use a fresh Accessibility token for a single pressable control in the focused window. Mercury checks the original handle, role, label and frame after any confirmation. It refuses ambiguous or incomplete results. If the driver reports an unverified click, check the result before repeating. Compound actions such as selecting an agent conversation before typing still use native clicks.
+- **Focus running apps and windows** brings forward a running app’s first visible ordinary window, a named visible window, or the window under your gaze. Mercury checks the focused process, window ID and bounds afterward. If two visible windows in the same app share identical bounds, offset one before using focused-window actions. New app launches, apps without a visible window, minimized or off-Space windows and workspace plugin operations retain their existing routes.
+- **Insert text in focused fields** sends the insertion to the local service through the signed client’s standard input. Mercury requires a readable, non-secure field and checks its selection and contents again before dispatch. It verifies the resulting edit before any separate Return step. Cua may fall back to process-targeted keyboard events if Accessibility insertion is unavailable. Focus can change during delivery. Mercury checks the edit afterward, but cannot undo an insertion into the wrong field. Web editors, terminal views and large accessibility trees may fail these checks. Each encoded request is limited to 4 KiB including metadata. Mercury refuses larger requests without splitting them.
+- Mercury checks the signed client, window ID, process and bounds, then sends one request. An interruption before dispatch cancels the request. An action already dispatched cannot be recalled. “Sent scroll — movement unverified” means the driver reported delivery but could not establish that content moved. Check before repeating. Mercury never retries through the native path on a driver failure.
+- Clicks and typing request controls by role. The integration requests a bounded Accessibility tree from the local driver with screenshots disabled. That tree can contain sensitive window text. Mercury does not persist it or send it to a model. The driver has its own permissions. Cua Driver 0.44 enables telemetry by default. Review `cua-driver telemetry status`, `cua-driver history status` and `cua-driver recording status` before enabling it. Mercury leaves these settings alone. Another client reading the same window can invalidate Mercury’s tokens and vice versa. Disable the corresponding switch to restore native delivery.
+
+### Interrupting actions
+
+Mercury listens for keyboard, mouse and scroll events in other apps while handling a command. It uses macOS global event monitoring with Accessibility access and retains only an interruption flag. If a pending click pauses, say **resume** or **cancel** within eight seconds. Use the wake word when required. Resume rechecks the target and requests fresh approval for a risky click. Typing and scrolling stop between chunks and never replay partial input. Review any partial draft before continuing.
+
+Return can submit a message, run a command or activate a default dialog button. Mercury asks before these effects and rechecks focus and accessible text before posting Return. For type-and-submit, Mercury verifies the exact edit against the original text and selection. If the field is unreadable or the text differs, finish manually. Dictated newlines are blocked where Return could submit the text. Desktop monitoring and contextual checks are experimental and do not cover every shortcut or third-party plugin.
+
 ## Usage
 
 | Control | Action |
 |---|---|
 | `⌃⌥M` | Mute / unmute |
 | Hold Right Option | Talk (in hold-to-talk mode) |
-| `⌘,` | Settings (General, Eyes, Recent Actions, Plugins) |
+| `⌘,` | Settings (General, Eyes, Models, Recent Actions, Plugins) |
 | Menu bar icon | Listening mode, microphone, eye tracking, S1 mode, permissions |
+
+### Optional wake-word follow-ups
+
+In **Settings → General → Listening**, choose always-on listening, enable **Require “Mercury” before commands**, then enable **Allow follow-up commands for 10 seconds**. Say “Mercury, open Safari” and then “new tab” while the countdown is visible. The ten seconds start when Mercury accepts the wake command. Wait for the countdown before speaking. The command must start and be recognized within the window. Ordinary follow-ups do not reset the timer. Say “never mind” to dismiss it or “stop listening” to mute. Failed commands, restarting capture and changing listening mode also close the window. Turning off the wake word clears the follow-up setting.
+
+By default, anyone nearby can issue commands during the countdown. A confirmation prompt closes the window, so use “Mercury, yes” to approve. Pending drafts keep their existing reply rules. With follow-ups off, saying “Mercury” alone still allows one command within six seconds. Starting continuous dictation requires a fresh wake phrase. During dictation, nearby speech can be typed until you stop dictation or mute. Hold-to-talk remains independent.
+
+### Optional voice profile (experimental)
+
+In **Settings → General → Voice profile**, select **Prepare voice models**. This downloads missing FluidAudio diarization models from Hugging Face. With always-on listening, the wake word and follow-ups enabled, click **Record my voice for 15 seconds**. Read the passage steadily in a quiet room. Mercury pauses command handling and uses a separate microphone stream. Cancel, mute or close Settings to end recording early. A microphone interruption cancels enrollment. Once the final Keychain write begins, saving completes and matching turns on.
+
+Successful enrollment replaces the single profile and enables matching. Mercury saves a voice template and a similarity threshold in a separate macOS Keychain item. It does not save the recording or upload audio. Three five-second samples must agree. Short fragments are compared with the other two samples to calibrate the threshold for short commands. A minimum cosine similarity of 0.60 also applies to previously saved profiles. This experimental floor was selected using synthetic voices and has not been validated on human speakers. Later commands never update the profile.
+
+Matching accepts audio clips from 0.5 to 10 seconds, including detection padding. Matching applies to wake-free commands after “Mercury” alone and during the ten-second window. Missing, ambiguous, overlapping, late or mismatched evidence prevents that command. Repeat the wake word with your command to try again. **Delete voice profile** clears the current session and removes the template. If matching remains enabled, a missing profile requires a fresh wake phrase. Turning matching off allows nearby voices again.
+
+This is an accidental-command filter. A recording, a similar voice or a missed overlap can fool it. Short commands and noisy rooms can also cause false rejections. Anyone can still say “Mercury” with a command. Matching never grants approval or changes dictation, draft replies, MCP approval or hold-to-talk rules.
+
+Run `MERCURY_TEST_SPEAKER=1 swift test --filter SpeakerProfileTests` for an optional on-device check with synthesized Samantha, Daniel and Karen clips. It uses temporary files and an in-memory test store. It does not open the microphone or modify your profile.
 
 ### Example commands
 
@@ -77,7 +189,7 @@ S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choic
 | "Click what Manuel Neuer did in 2014" | Clicks the element whose label best matches |
 | "Scroll down a bit" / "scroll to top" | Scrolls the front window |
 | "Close this tab" / "next tab" / "go back" | Browser navigation |
-| "Go to youtube.com" | Focuses the address bar, types the URL, presses Return |
+| "Go to youtube.com" | Opens the HTTPS address in the default browser |
 | "Type hello world and press enter" | Types the text |
 | "Start dictation … stop dictation" | Dictation mode ("new line", "scratch that", "send it") |
 | "Switch to Safari" / "switch to the mercury-control window" | Brings that app or window forward |
@@ -127,7 +239,7 @@ and [CONTRIBUTING.md](CONTRIBUTING.md) for how plugins are reviewed.
 | `Packages/MercuryPluginKit` | The plugin SDK: the only module a plugin imports |
 | `Sources/Plugins/AeroSpace` | The AeroSpace plugin |
 | `Tests/MercuryCoreTests` | Unit tests for `MercuryCore` |
-| `Tests/MercuryControlTests` | Unit tests for the app's plugin registry |
+| `Tests/MercuryControlTests` | Desktop scenarios, provider, safety, speech and plugin tests |
 | `Tests/AeroSpacePluginTests` | Unit tests for the AeroSpace plugin |
 | `helpers/s1` | Cua S1 child-process helper and the LoRA merge script |
 | `scripts` | `build-app.sh` (build, bundle and sign), `test-plugin-loading.sh` (plugin loading check) and `install-s1.sh` (optional S1 setup) |
@@ -138,6 +250,30 @@ Run the tests:
 
 ```bash
 swift test
+```
+
+Run the desktop and provider fixtures separately with the following command. They use scripted Accessibility observations and scores, an injected event sink and a temporary loopback HTTP server. No live model, microphone, Accessibility grant or external endpoint is required.
+
+```bash
+swift test --filter 'DesktopScenarioTests|ModelProviderTests|sameTitleAndEditorWithChangedRecipient|providerDuplicateHiddenFromAX'
+```
+
+For an optional live check, supply the exact server URL and model ID saved in Settings. This reads the saved key from Keychain, lists models and sends a synthetic arithmetic question. It requires a server that supports model discovery.
+
+```bash
+MERCURY_TEST_MODEL_URL=http://127.0.0.1:8080 MERCURY_TEST_MODEL_ID=your-model swift test --filter savedModelConnection
+```
+
+To reproduce the comparison with an installed S1 helper and the saved server, set both variables to match Settings exactly. This starts a separate local S1 helper for the test.
+
+```bash
+MERCURY_COMPARE_URL=http://127.0.0.1:8080 MERCURY_COMPARE_ID=your-model swift test --filter liveComparison
+```
+
+Start Cua Driver and run the opt-in test to check scrolling, checkbox activation and Unicode text insertion in a disposable native window. The test also cancels a click at the last validation before dispatch, reads back all three results and closes the fixture. Focus validation uses simulated window state to avoid activating an app during the test.
+
+```bash
+MERCURY_TEST_CUA=1 swift test --filter liveCuaInput
 ```
 
 Build a debug bundle and relaunch it:
@@ -165,7 +301,9 @@ The app binary accepts a few developer flags, for example `build/MercuryControl.
 
 ## Privacy
 
-Speech recognition, screen reading, gaze tracking and the optional S1 model all run locally. S1 communicates with Mercury through private child-process pipes. Rerun `scripts/install-s1.sh` to upgrade an older HTTP helper. The Recent Actions list keeps the last 200 entries in memory. Optional file diagnostics include timings, character counts, screen labels, window titles, and plugin messages. Launching without file logging removes the previous diagnostic file. When S1 runs, its helper writes a separate diagnostic log at `~/Library/Logs/MercuryControl-s1.log` even without `--log-to-file`. The only network access is downloading models.
+Speech recognition, screen reading, gaze tracking and the optional S1 model all run locally. S1 communicates with Mercury through private child-process pipes. Rerun `scripts/install-s1.sh` to upgrade an older HTTP helper. The Recent Actions list keeps the last 200 entries in memory. Optional file diagnostics include timings, character counts, screen labels, window titles, and plugin messages. Launching without file logging removes the previous diagnostic file. When S1 runs, its helper writes a separate diagnostic log at `~/Library/Logs/MercuryControl-s1.log` even without `--log-to-file`.
+
+Alongside model downloads, you can explicitly request model discovery, a connection test or a synthetic comparison. By default only loopback servers are allowed for these requests. Changing the URL resets network consent. The server receives the API key if configured, plus the model ID and synthetic prompts for tests and comparisons. Mercury never sends audio or screenshots to network endpoints. Local visual targeting sends the click transcript and a focused-window PNG to your selected loopback server. Model API requests refuse redirects. Approved weight downloads follow Hugging Face redirects to its file servers. A local server may itself forward requests, so check its configuration if you need fully offline operation.
 
 ## Acknowledgements
 

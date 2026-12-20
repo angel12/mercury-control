@@ -226,5 +226,28 @@ private func session(_ label: String, role: String = "AXButton", navigation: Boo
         let posted = ActionExecutor.postClickIfFocused(handle, focused: focused) { clicks += 1 }
         #expect(posted == (focused == window))
     }
+    let token = InputInterlock()
+    token.interrupt()
+    let interrupted = ActionExecutor.postClickIfFocused(handle, focused: window, token: token) { clicks += 1 }
+    #expect(!interrupted)
     #expect(clicks == 1)
+}
+
+@Test func visualApprovalBindsActionMetadataAndIdentity() {
+    func hit(_ title: String = "Save", role: String = "AXButton", hint: String? = nil,
+             pid: pid_t = 151, window: pid_t = 150, x: CGFloat = 10) -> VisualWindow.Hit {
+        let handle = AXHandle(element: AXUIElementCreateApplication(pid),
+                              snapshotFrame: CGRect(x: x, y: 10, width: 20, height: 20),
+                              window: AXUIElementCreateApplication(window))
+        return VisualWindow.Hit(handle: handle, role: role, title: title, description: hint)
+    }
+    let approved = hit()
+    #expect(approved.matches(hit()))
+    #expect(!approved.matches(hit("Delete")))
+    #expect(!approved.matches(hit(role: "AXLink")))
+    #expect(!approved.matches(hit(hint: "Send")))
+    #expect(!approved.matches(hit(pid: 152)))
+    #expect(!approved.matches(hit(window: 153)))
+    #expect(!approved.matches(hit(x: 11)))
+    #expect(hit(hint: "Delete").effect == "may delete")
 }

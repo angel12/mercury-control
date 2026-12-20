@@ -7,8 +7,12 @@ import FluidAudio
 /// samples (256 ms) — exactly what the voice detector wants.
 @MainActor
 final class MicrophoneCapture {
-    let chunks: AsyncStream<[Float]>
-    private let continuation: AsyncStream<[Float]>.Continuation
+    struct Chunk: Sendable {
+        let samples: [Float]
+        let start: ContinuousClock.Instant
+    }
+    let chunks: AsyncStream<Chunk>
+    private let continuation: AsyncStream<Chunk>.Continuation
     private var engine = AVAudioEngine()
     /// Includes recovery while a replacement device settles.
     private let lifecycle = CaptureLifecycle()
@@ -25,6 +29,7 @@ final class MicrophoneCapture {
     private var restartTask: Task<Void, Never>?
     /// The chosen input device's UID; nil (or a device that's gone) means the system default.
     var preferredDeviceUID: String?
+    var enrollmentOnly = false
 
     init() {
         (chunks, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(64))
@@ -40,10 +45,15 @@ final class MicrophoneCapture {
         // Point the engine's input unit at the chosen device before reading its format.
         // Through AUAudioUnit, not the raw property: that one switches the device but leaves the
         // node's cached format behind (44.1 kHz tap on a 48 kHz mic → no buffers at all).
-        if let uid = preferredDeviceUID, let device = AudioDevices.device(uid: uid) {
+        let selectedDevice = preferredDeviceUID.flatMap { AudioDevices.device(uid: $0) }
+        if enrollmentOnly, preferredDeviceUID != nil, selectedDevice == nil {
+            throw InputError.unavailable
+        }
+        if let uid = preferredDeviceUID, let device = selectedDevice {
             do {
                 try input.auAudioUnit.setDeviceID(device)
             } catch {
+                if enrollmentOnly { throw InputError.unavailable }
                 log.error("Couldn't select microphone \(uid) (\(error)); using the default")
             }
         }
@@ -80,6 +90,10 @@ final class MicrophoneCapture {
     }
 
     private func removeTap() {
+        if let configObserver {
+            NotificationCenter.default.removeObserver(configObserver)
+            self.configObserver = nil
+        }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
     }
@@ -87,7 +101,6 @@ final class MicrophoneCapture {
     /// The engine stops itself when the input device or its format changes (AirPods switching
     /// Bluetooth profile as the mic opens, a device plugged in). Rebuild it and carry on.
     private func observeConfigurationChanges() {
-        if let configObserver { NotificationCenter.default.removeObserver(configObserver) }
         configObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main
         ) { [weak self] _ in
@@ -102,6 +115,10 @@ final class MicrophoneCapture {
         guard !engine.isRunning else { return }
         log.info("Audio configuration changed; restarting input")
         lifecycle.suspend { removeTap() }
+        if enrollmentOnly {
+            recoveryFailed?()
+            return
+        }
         recoveryChanged?(true)
         restartTask?.cancel()
         restartTask = Task { [weak self] in
@@ -111,15 +128,11 @@ final class MicrophoneCapture {
                 guard let self, lifecycle.shouldRetry, !Task.isCancelled else { return }
                 // A stopped-by-reconfiguration engine can stay wedged; start from a fresh one.
                 engine = AVAudioEngine()
-                let format = engine.inputNode.outputFormat(forBus: 0)
-                guard format.sampleRate > 0, format.channelCount > 0 else {
-                    log.info("Restart attempt \(attempt): input not ready (\(format))")
-                    continue
-                }
+                // startEngine selects the preferred input before validating its format.
                 do {
                     try startEngine()
                     recoveryChanged?(false)
-                    log.info("Input restarted at \(Int(format.sampleRate)) Hz")
+                    log.info("Input restarted")
                     return
                 } catch {
                     log.error("Restart attempt \(attempt) failed: \(error)")
@@ -133,15 +146,26 @@ final class MicrophoneCapture {
     /// Built outside the main actor: the tap runs on a realtime audio thread, and a closure
     /// formed in a `@MainActor` context would trap there under Swift 6 isolation checks.
     nonisolated private static func makeTap(
-        _ continuation: AsyncStream<[Float]>.Continuation
+        _ continuation: AsyncStream<Chunk>.Continuation
     ) -> AVAudioNodeTapBlock {
         let converter = AudioConverter()
         let chunker = Chunker(size: VadManager.chunkSize)
         let log = Log("mic")
-        return { buffer, _ in
+        return { buffer, time in
+            // Stamp the first sample before yielding to the stream, including any
+            // partial 16 kHz chunk left from the preceding tap.
+            let now = ContinuousClock.now
+            let host = mach_absolute_time()
+            let age = time.isHostTimeValid && host >= time.hostTime
+                ? AVAudioTime.seconds(forHostTime: host - time.hostTime)
+                : Double(buffer.frameLength) / buffer.format.sampleRate
+            var start = now - .seconds(age + Double(chunker.buffered) / 16_000)
             do {
                 let samples = try converter.resampleBuffer(buffer)
-                chunker.append(samples) { continuation.yield($0) }
+                chunker.append(samples) { samples in
+                    continuation.yield(Chunk(samples: samples, start: start))
+                    start += .seconds(Double(samples.count) / 16_000)
+                }
                 chunker.noteBuffer { count in log.info("Audio buffer #\(count): \(buffer.format)") }
             } catch {
                 chunker.noteFailure { log.error("Resampling failed: \(error) (format \(buffer.format))") }
@@ -155,6 +179,7 @@ final class MicrophoneCapture {
 private final class Chunker: @unchecked Sendable {
     private let size: Int
     private var pending: [Float] = []
+    var buffered: Int { pending.count }
     private var buffers = 0
     private var sawFailure = false
 

@@ -1,0 +1,43 @@
+import AppKit
+import Carbon.HIToolbox
+import Synchronization
+
+/// One interrupt flag per utterance. No key values, cursor locations or event history retained.
+final class InputInterlock: Sendable {
+    @TaskLocal static var current: InputInterlock?
+    private let interrupted = Mutex(false)
+    private let checkConsole: Bool
+    init(checkConsole: Bool = false) { self.checkConsole = checkConsole }
+
+    // Detached AX workers must carry the utterance token explicitly.
+    func check() throws {
+        if (checkConsole && !DesktopSession.consoleAvailable()) || stopped {
+            throw ActionExecutor.Failure.interrupted
+        }
+    }
+    var stopped: Bool { interrupted.withLock { $0 } }
+    func interrupt() { interrupted.withLock { $0 = true } }
+
+    static func deliberate(own: Bool, hotkey: Bool, movement: CGFloat?) -> Bool {
+        !own && !hotkey && (movement.map { $0 >= 4 } ?? true)
+    }
+
+    @MainActor static func watch(onInterrupt: @escaping @Sendable () -> Void = {}, _ work: @MainActor () async -> Void) async {
+        let token = InputInterlock(checkConsole: true)
+        let mask: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown,
+                                          .scrollWheel, .mouseMoved, .leftMouseDragged, .rightMouseDragged]
+        let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { event in
+            let own = event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid())
+            let hotkey = event.type == .keyDown && event.keyCode == kVK_ANSI_M &&
+                event.modifierFlags.contains([.control, .option])
+            let motion = event.type == .mouseMoved ? hypot(event.deltaX, event.deltaY) : nil
+            if deliberate(own: own, hotkey: hotkey, movement: motion) {
+                token.interrupt()
+                onInterrupt()
+            }
+        }
+        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+        if monitor == nil || !AXIsProcessTrusted() { token.interrupt() }
+        await $current.withValue(token) { await work() }
+    }
+}

@@ -1,0 +1,412 @@
+import ApplicationServices
+import Foundation
+import MercuryCore
+import Testing
+@testable import MercuryControl
+
+/// The scene owns all OS effects. No AppModel.start(), microphone, AX reads or model helper.
+@MainActor
+private final class DesktopScene: TargetScorer {
+    var windows: [Int: [ScreenElement]] = [:]
+    var focus = 1
+    var time = ContinuousClock.now
+    var fireTimeout = false
+    var scoringError: (any Error)?
+    var scores: [String: Double] = [:]
+    var events: [String] = []
+    var requests: [Arbiter.Request] = []
+    var delivered: [Int] = []
+    var afterClick: [Int: Int] = [:]
+
+    func window(_ id: Int, _ labels: [String]) {
+        windows[id] = labels.enumerated().map { index, label in
+            ScreenElement(id: index + 1, role: "AXButton", label: label,
+                          frame: CGRect(x: 10, y: index * 80, width: 150, height: 30))
+        }
+    }
+
+    func choose(_ request: Arbiter.Request, timeout: TimeInterval) async throws
+        -> (probabilities: [String: Double], ms: Int) {
+        requests.append(request)
+        events.append("score")
+        if let scoringError { throw scoringError }
+        return (scores, 0)
+    }
+
+    func model(listeningDefaults: UserDefaults = .standard) -> AppModel {
+        AppModel(desktop: ClickDesktop(trusted: { true }, snapshot: { [self] in
+            events.append("observe \(focus)")
+            guard let elements = windows[focus] else { return nil }
+            let owner = AXUIElementCreateApplication(pid_t(5000 + focus))
+            let handles = Dictionary(uniqueKeysWithValues: elements.map {
+                ($0.id, AXHandle(element: AXUIElementCreateApplication(pid_t(6000 + $0.id)), window: owner))
+            })
+            return ScreenSnapshot(elements: elements, handles: handles, navigationIDs: [], appName: "Fixture",
+                                  windowFrame: CGRect(x: 0, y: 0, width: 600, height: 600),
+                                  takenAt: Date(), duration: 0)
+        }, navigate: { _, _ in Issue.record("Unexpected navigation") }, press: { [self] target, handle, confirmed in
+            events.append("attempt \(target.id) confirmed=\(confirmed)")
+            guard let handle else { throw ActionExecutor.Failure.targetChanged }
+            let focused = AXUIElementCreateApplication(pid_t(5000 + focus))
+            let owner = handle.window
+            _ = try ActionExecutor.checkedPress(handle, focused: focused, owner: owner) {
+                delivered.append(target.id)
+                return .success
+            }
+            focus = afterClick[target.id] ?? focus
+            return "Pressed"
+        }, scoring: { (self, .decide) }, confirmRiskyClicks: { true }, now: { self.time },
+           waitUntil: { [self] deadline in
+               guard fireTimeout else { throw CancellationError() }
+               time = deadline
+           }, preview: .zero), listeningDefaults: listeningDefaults)
+    }
+    func say(_ text: String, to app: AppModel) async {
+        let replying = app.confirmationPrompt != nil
+        await app.dispatchAcceptedTranscript(text)
+        if replying { events.append("reply \(text)") }
+        if app.confirmationPrompt != nil { events.append("prompt") }
+    }
+}
+
+@Suite @MainActor struct DesktopScenarioTests {
+    @Test func clearTargetChangesWindowWithoutInference() async {
+        let scene = DesktopScene()
+        scene.window(1, ["Profile", "Settings"])
+        scene.window(2, ["Details"])
+        scene.afterClick[1] = 2
+        let app = scene.model()
+        await scene.say("click Profile", to: app)
+        await scene.say("click Details", to: app)
+        #expect(scene.requests.isEmpty)
+        #expect(scene.focus == 2)
+        #expect(scene.events == ["observe 1", "attempt 1 confirmed=false", "observe 2", "attempt 1 confirmed=false"])
+        #expect(scene.delivered == [1, 1])
+    }
+
+    @Test func staleConfirmationCannotBecomeAnUnrelatedClick() async {
+        let scene = DesktopScene()
+        scene.window(1, ["Delete", "Yes", "Profile"])
+        let app = scene.model()
+        await scene.say("click Delete", to: app)
+        await scene.say("click Profile", to: app)
+        await scene.say("yes", to: app)
+        #expect(scene.delivered == [3])
+        #expect(app.confirmationPrompt == nil)
+    }
+
+    @Test func autoTimeoutWithoutReply() async {
+        let scene = DesktopScene()
+        scene.window(1, ["Delete"])
+        scene.fireTimeout = true
+        let app = scene.model()
+        await scene.say("click Delete", to: app)
+        for _ in 0..<100 where app.confirmationPrompt != nil { await Task.yield() }
+        #expect(app.feedback?.result.contains("no answer") == true)
+        #expect(scene.delivered.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func cancelledScoringStopsButTimeoutUsesMatcher(_ cancelled: Bool) async {
+        let scene = DesktopScene()
+        scene.window(1, ["Project Alpha", "Project Bravo"])
+        scene.scoringError = cancelled ? CancellationError() : URLError(.timedOut)
+        await scene.say("click Project", to: scene.model())
+        #expect(scene.requests.count == 1)
+        #expect(scene.delivered == (cancelled ? [] : [1]))
+    }
+
+    @Test func duplicateLabelsKeepReadingOrder() async {
+        let scene = DesktopScene()
+        scene.window(1, ["Follow", "Follow"])
+        await scene.say("click Follow", to: scene.model())
+        #expect(scene.requests.isEmpty)
+        #expect(scene.delivered == [1])
+    }
+
+    @Test(arguments: ["2", Arbiter.abstainID])
+    func ambiguousTarget(_ choice: String) async {
+        let scene = DesktopScene()
+        scene.window(1, ["Project Alpha", "Project Bravo"])
+        scene.scores = [choice: 0.95]
+        await scene.say("click Project", to: scene.model())
+        #expect(scene.requests.count == 1)
+        #expect(scene.delivered == (choice == "2" ? [2] : []))
+    }
+
+    @Test(arguments: ["accept", "deny", "expire", "switch", "replace"])
+    func riskyClick(_ step: String) async {
+        let scene = DesktopScene()
+        scene.window(1, ["Delete"])
+        scene.window(2, ["Delete"])
+        let app = scene.model()
+        await scene.say("click Delete", to: app)
+        #expect(scene.events == ["observe 1", "prompt"])
+        #expect(scene.delivered.isEmpty)
+        if step == "expire" { scene.time += .seconds(9) }
+        if step == "switch" { scene.focus = 2 }
+        if step == "replace" { scene.window(1, ["Send"]) }
+        await scene.say(step == "deny" ? "no" : "yes", to: app)
+        #expect(app.confirmationPrompt == nil)
+        #expect(scene.delivered == (step == "accept" ? [1] : []))
+        if step == "accept" {
+            #expect(scene.events == ["observe 1", "prompt", "observe 1", "attempt 1 confirmed=true", "reply yes"])
+        }
+        if step == "switch" || step == "replace" { #expect(app.feedback?.succeeded == false) }
+    }
+}
+
+extension DesktopScenarioTests {
+    @Test func physicalInputFiltering() {
+        #expect(!InputInterlock.deliberate(own: true, hotkey: false, movement: nil))
+        #expect(!InputInterlock.deliberate(own: false, hotkey: true, movement: nil))
+        #expect(!InputInterlock.deliberate(own: false, hotkey: false, movement: 1))
+        #expect(InputInterlock.deliberate(own: false, hotkey: false, movement: 6))
+        #expect(InputInterlock.deliberate(own: false, hotkey: false, movement: nil))
+    }
+
+    @Test(arguments: ["resume", "cancel", "switch"])
+    func takeoverBeforeClick(_ step: String) async {
+        let scene = DesktopScene()
+        scene.window(1, ["Delete"])
+        scene.window(2, ["Delete"])
+        let app = scene.model()
+        await scene.say("click Delete", to: app)
+        let token = InputInterlock()
+        token.interrupt()
+        await InputInterlock.$current.withValue(token) {
+            await scene.say("yes", to: app)
+        }
+        #expect(app.confirmationPrompt?.contains("resume") == true)
+        #expect(scene.delivered.isEmpty)
+        await scene.say("yes", to: app)
+        #expect(app.confirmationPrompt?.contains("Still paused") == true)
+        #expect(scene.delivered.isEmpty)
+        if step == "switch" { scene.focus = 2 }
+        await scene.say(step == "cancel" ? "cancel" : "resume please", to: app)
+        #expect(scene.delivered.isEmpty)
+        if step == "resume" {
+            #expect(app.confirmationPrompt?.contains("Delete") == true)
+            await scene.say("yes", to: app)
+            #expect(scene.delivered == [1])
+        }
+        #expect(app.confirmationPrompt == nil)
+    }
+}
+
+extension DesktopScenarioTests {
+    @Test func followUpsCannotConfirmOrSurviveMute() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "requireWakeWord")
+        defaults.set(true, forKey: "allowFollowUps")
+        defaults.set(ListeningMode.alwaysOn.rawValue, forKey: "listeningMode")
+        let scene = DesktopScene()
+        scene.window(1, ["Profile", "Delete"])
+        let app = scene.model(listeningDefaults: defaults)
+        func speak(_ phrase: String) async {
+            if let body = app.applyWakeWord(phrase, utterance: UUID()) {
+                await scene.say(body, to: app)
+            }
+        }
+        await speak("Mercury click Profile")
+        await speak("click Delete")
+        #expect(app.confirmationPrompt != nil)
+        #expect(app.wakeSession.remaining(at: scene.time) == nil)
+        await speak("yes")
+        #expect(scene.delivered == [1])
+        await speak("Mercury yes")
+        #expect(scene.delivered == [1, 2])
+        await speak("Mercury click Profile")
+        #expect(app.wakeSession.remaining(at: scene.time) == 10)
+        app.send(.toggleMute)
+        await speak("Mercury click Profile")
+        app.send(.toggleMute)
+        await speak("click Profile")
+        #expect(scene.delivered == [1, 2, 1])
+        #expect(app.wakeSession.remaining(at: scene.time) == nil)
+    }
+}
+
+extension DesktopScenarioTests {
+    @Test func wakeSettingsAndFailureCloseFollowUps() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(true, forKey: "requireWakeWord")
+        defaults.set(true, forKey: "allowFollowUps")
+        defaults.set(ListeningMode.alwaysOn.rawValue, forKey: "listeningMode")
+        let scene = DesktopScene()
+        let app = scene.model(listeningDefaults: defaults)
+        func openWindow() {
+            _ = app.applyWakeWord("Mercury open Notes", utterance: UUID())
+            #expect(app.followUpSeconds == 10)
+        }
+        openWindow()
+        #expect(app.applyWakeWord("new tab", utterance: UUID(), spokenAt: scene.time - .seconds(1)) == nil)
+        app.allowFollowUps = false
+        #expect(app.followUpSeconds == nil)
+        app.allowFollowUps = true
+        openWindow()
+        app.requireWakeWord = false
+        app.requireWakeWord = true
+        #expect(!app.allowFollowUps)
+        #expect(!defaults.bool(forKey: "allowFollowUps"))
+        #expect(app.followUpSeconds == nil)
+        app.allowFollowUps = true
+        openWindow()
+        app.send(.failed("Unavailable"))
+        #expect(app.followUpSeconds == nil)
+        scene.fireTimeout = true
+        openWindow()
+        for _ in 0..<100 where app.wakeSession.deadline != nil { await Task.yield() }
+        #expect(app.wakeSession.deadline == nil)
+    }
+}
+
+extension DesktopScenarioTests {
+    @Test(arguments: ["yes", "no", "late", "timeout", "mute", "takeover"])
+    func visualPointRequiresOneTimelyApproval(_ reply: String) async {
+        let scene = DesktopScene()
+        scene.fireTimeout = reply == "timeout"
+        let app = scene.model()
+        let marker = CGRect(x: -100, y: 25, width: 28, height: 28)
+        app.confirmVisualPoint(marker, effect: "effect unknown", heard: "click the gear") {
+            scene.delivered.append(1)
+        }
+        #expect(app.highlight == marker)
+        #expect(app.confirmationPrompt?.contains("effect unknown") == true)
+        #expect(scene.delivered.isEmpty)
+        switch reply {
+        case "timeout":
+            for _ in 0..<100 where app.confirmationPrompt != nil { await Task.yield() }
+        case "late":
+            scene.time += .seconds(8)
+            await scene.say("yes", to: app)
+        case "mute":
+            app.send(.toggleMute)
+        case "takeover":
+            let token = InputInterlock()
+            token.interrupt()
+            await InputInterlock.$current.withValue(token) { await scene.say("yes", to: app) }
+        default:
+            await scene.say(reply, to: app)
+        }
+        #expect(app.confirmationPrompt == nil)
+        #expect(app.highlight == nil)
+        await scene.say("yes", to: app)
+        #expect(scene.delivered == (reply == "yes" ? [1] : []))
+    }
+}
+
+extension DesktopScenarioTests {
+    @Test func changingCredentialsRevokesOnlyVisualApprovals() async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let scene = DesktopScene()
+        let app = scene.model()
+        let runtime = LlamaServerRuntime()
+        runtime.visualAccessChanged = { app.invalidateVisualAccess() }
+        let endpoint = ModelEndpoint(model: "fixture", vision: true, visualMode: .confirm, pixelTestPassed: true)
+        try runtime.saveConfiguredEndpoint(endpoint, defaults: defaults)
+        app.confirmVisualPoint(.zero, effect: "unknown", heard: "click gear") {
+            Issue.record("Revoked approval was delivered")
+        }
+        try runtime.revokeConfiguredVision(for: "http://127.0.0.1:9000/v1", defaults: defaults)
+        #expect(app.confirmationPrompt != nil)
+        try runtime.revokeConfiguredVision(for: endpoint.resolve().base.absoluteString, defaults: defaults)
+        #expect(ModelEndpoint.load(from: defaults).pixelTestPassed == nil)
+        #expect(app.highlight == nil)
+        #expect(app.confirmationPrompt == nil)
+        try runtime.saveConfiguredEndpoint(endpoint, defaults: defaults)
+        await scene.say("yes", to: app)
+        scene.window(1, ["Delete"])
+        await scene.say("click Delete", to: app)
+        try runtime.revokeConfiguredVision(for: endpoint.resolve().base.absoluteString, defaults: defaults)
+        #expect(app.confirmationPrompt?.contains("Delete") == true)
+        await scene.say("no", to: app)
+    }
+
+    @Test(arguments: [true, false])
+    func interruptWhileRevalidatingVisualClickStopsDelivery(mute: Bool) async {
+        let scene = DesktopScene()
+        let app = scene.model()
+        let deadline = scene.time + .seconds(8)
+        #expect(!app.visualDeliveryAllowed(until: deadline))
+        app.confirmVisualPoint(.zero, effect: "effect unknown", heard: "click gear", deadline: deadline) {
+            #expect(app.visualDeliveryAllowed(until: deadline))
+            await Task.yield()
+            if mute { app.send(.toggleMute) } else { app.invalidateVisualAccess() }
+            #expect(!app.visualDeliveryAllowed(until: deadline))
+            throw VisualFailure.stale
+        }
+        let token = InputInterlock()
+        await InputInterlock.$current.withValue(token) { await scene.say("yes", to: app) }
+        #expect(token.stopped)
+        #expect(app.status.isMuted == mute)
+        #expect(scene.delivered.isEmpty)
+    }
+}
+
+extension DesktopScenarioTests {
+    @Test func overlappingInterruptionsInvalidateTheOriginalDesktop() async {
+        let app = DesktopScene().model()
+        let original = app.desktopSession.generation
+        app.send(.speechStarted)
+        app.desktopChanged(.screenSaver, active: true)
+        app.desktopChanged(.lock, active: true)
+        app.desktopChanged(.display, active: true)
+        app.desktopChanged(.sleep, active: true)
+        app.desktopChanged(.screenSaver, active: false)
+        app.desktopChanged(.sleep, active: false)
+        #expect(app.desktopSession.suspended)
+        #expect(app.status == .listening)
+        let reply = await app.observeForMCP {
+            Issue.record("Read while locked")
+            return .unavailable
+        }
+        guard case .busy = reply else { Issue.record("Allowed observation"); return }
+        app.send(.toggleMute)
+        app.desktopChanged(.lock, active: false)
+        #expect(app.desktopSession.suspended)
+        app.desktopChanged(.display, active: false)
+        #expect(!app.desktopSession.suspended)
+        #expect(!app.desktopSession.matches(original))
+        #expect(app.status.isMuted)
+    }
+
+    @Test func switchingUsersDiscardsVisualApproval() async {
+        let scene = DesktopScene()
+        let app = scene.model()
+        app.confirmVisualPoint(.zero, effect: "effect unknown", heard: "click gear") {
+            Issue.record("Delivered a previous session's click")
+        }
+        app.desktopChanged(.userSwitch, active: true)
+        #expect(app.confirmationPrompt == nil)
+        #expect(app.highlight == nil)
+        app.desktopChanged(.userSwitch, active: false)
+        await app.dispatchAcceptedTranscript("yes", addressedVoice: true)
+        #expect(scene.delivered.isEmpty)
+    }
+
+    @Test func lockAndUnlockDuringVisualRevalidationInterruptsApproval() async {
+        let scene = DesktopScene()
+        let app = scene.model()
+        let deadline = scene.time + .seconds(8)
+        let token = InputInterlock()
+        app.confirmVisualPoint(.zero, effect: "effect unknown", heard: "click gear", deadline: deadline) {
+            #expect(app.visualDeliveryAllowed(until: deadline))
+            app.desktopChanged(.lock, active: true)
+            app.desktopChanged(.lock, active: false)
+            #expect(!app.visualDeliveryAllowed(until: deadline))
+            throw VisualFailure.stale
+        }
+        await InputInterlock.$current.withValue(token) {
+            await app.dispatchAcceptedTranscript("yes", addressedVoice: true)
+        }
+        #expect(token.stopped)
+        #expect(app.confirmationPrompt == nil)
+    }
+}

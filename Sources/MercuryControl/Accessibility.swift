@@ -19,9 +19,12 @@ enum Accessibility {
         return CGRect(origin: position, size: size)
     }
 
-    static func raiseWindow(_ window: AXUIElement, pid: pid_t) throws {
+    static func raiseWindow(_ window: AXUIElement, pid: pid_t, token: InputInterlock?) throws {
+        try token?.check()
         let raise = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+        try token?.check()
         let main = AXUIElementSetAttributeValue(window, kAXMainAttribute as CFString, kCFBooleanTrue)
+        try token?.check()
         let focus = AXUIElementSetAttributeValue(window, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         let current: AXUIElement? = attribute(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute)
         if let current, CFEqual(current, window) { return }

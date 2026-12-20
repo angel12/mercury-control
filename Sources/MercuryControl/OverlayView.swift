@@ -30,6 +30,18 @@ struct OverlayView: View {
                     .transition(.opacity)
             }
 
+            if model.followUpSeconds != nil {
+                TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+                    if let seconds = model.followUpSeconds {
+                        Label("Follow-ups · \(seconds)s", systemImage: "mic.fill")
+                            .font(.callout.weight(.medium)).monospacedDigit()
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .background(.regularMaterial, in: Capsule())
+                    }
+                }
+                .padding(.bottom, 30)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            }
             if let rect = mascotRect, mascot.isVisible(for: status) {
                 MascotCallout(model: model, caption: caption, mascot: rect, screen: screenFrame.size)
             }

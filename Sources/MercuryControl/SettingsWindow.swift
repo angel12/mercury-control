@@ -3,11 +3,11 @@ import MercuryCore
 import ServiceManagement
 import SwiftUI
 
-/// The settings window (General, Eyes, Recent Actions, Plugins). A plain NSWindow rather than a SwiftUI
+/// The settings window (General, Eyes, Models, MCP, Recent Actions, Plugins). A plain NSWindow rather than a SwiftUI
 /// `Settings` scene: a menu-bar-only app has to activate itself for the window to come forward.
 @MainActor
-final class SettingsWindowController {
-    enum Tab: Hashable { case general, eyes, history, plugins }
+final class SettingsWindowController: NSObject, NSWindowDelegate {
+    enum Tab: Hashable { case general, eyes, history, plugins, models, mcp }
 
     @Observable final class Selection {
         var tab: Tab = .general
@@ -30,12 +30,17 @@ final class SettingsWindowController {
         self.showPermissions = showPermissions
     }
 
+    func windowWillClose(_ notification: Notification) {
+        model.cancelEnrollment()
+    }
+
     func show(_ tab: Tab = .general) {
         selection.tab = tab
         if window == nil {
             let view = SettingsView(model: model, mascot: mascot, gazeDot: gazeDot, selection: selection,
                                     calibrate: calibrate, showPermissions: showPermissions)
             let window = NSWindow(contentViewController: NSHostingController(rootView: view))
+            window.delegate = self
             window.title = "Mercury Control"
             window.styleMask = [.titled, .closable, .resizable]
             window.isReleasedWhenClosed = false
@@ -64,6 +69,12 @@ private struct SettingsView: View {
             EyeSettings(model: model, gazeDot: gazeDot, calibrate: calibrate)
                 .tabItem { Label("Eyes", systemImage: "eye") }
                 .tag(SettingsWindowController.Tab.eyes)
+            ModelSettings(s1: model.s1, permissions: model.permissions)
+                .tabItem { Label("Models", systemImage: "cpu") }
+                .tag(SettingsWindowController.Tab.models)
+            MCPSettings(model: model)
+                .tabItem { Label("MCP", systemImage: "cable.connector") }
+                .tag(SettingsWindowController.Tab.mcp)
             HistoryList(model: model)
                 .tabItem { Label("Recent Actions", systemImage: "clock") }
                 .tag(SettingsWindowController.Tab.history)
@@ -81,6 +92,10 @@ private struct GeneralSettings: View {
     let showPermissions: () -> Void
     @State private var openAtLogin = SMAppService.mainApp.status == .enabled
     @State private var loginError: String?
+    @AppStorage(CuaDriver.clicks) private var cuaClicks = false
+    @AppStorage(CuaDriver.focus) private var cuaFocus = false
+    @AppStorage(CuaDriver.typing) private var cuaTyping = false
+    @AppStorage(CuaDriver.preference) private var cuaScrolling = false
 
     var body: some View {
         Form {
@@ -108,7 +123,21 @@ private struct GeneralSettings: View {
                     Text("“Mercury, scroll down.” Other speech is ignored. Always-on mode only.")
                 }
                 .disabled(model.listeningMode != .alwaysOn)
+                Toggle(isOn: Binding(get: { model.allowFollowUps }, set: { model.allowFollowUps = $0 })) {
+                    Text("Allow follow-up commands for 10 seconds")
+                    Text(model.requireSpeaker ? "Wake-free commands require a voice match. Confirmations still need “Mercury”." : "Anyone nearby can give commands during the countdown. Say “never mind” to end it. Confirmations still need “Mercury”.")
+                }
+                .disabled(!model.requireWakeWord || model.listeningMode != .alwaysOn)
                 LabeledContent("Mute / unmute", value: "⌃⌥M")
+            }
+            SpeakerSettings(model: model)
+            Section("Cua Driver") {
+                Toggle("Use Cua Driver for background scrolling", isOn: $cuaScrolling)
+                Toggle("Targeted clicks", isOn: $cuaClicks)
+                Toggle("Focus running apps and windows", isOn: $cuaFocus)
+                Toggle("Insert text in focused fields", isOn: $cuaTyping)
+                Text("Cua reads window contents and receives typed text when insertion is enabled. Its telemetry defaults to on. Its history and recording settings apply. Other Cua clients can invalidate targets. Focus brings windows forward. Mercury never retries input.")
+                    .font(.caption)
             }
             Section("Safety") {
                 Toggle(isOn: Binding(get: { model.confirmRiskyClicks }, set: { model.confirmRiskyClicks = $0 })) {

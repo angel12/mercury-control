@@ -12,6 +12,7 @@ struct ScreenSnapshot: Sendable {
     let windowFrame: CGRect
     let takenAt: Date
     let duration: TimeInterval
+    var sourceWindow: AXHandle? = nil
 }
 
 /// Walks the frontmost window's accessibility tree. AX calls are synchronous IPC into the
@@ -98,7 +99,8 @@ enum ElementCollector {
             appName: appName,
             windowFrame: windowFrame,
             takenAt: Date(),
-            duration: Date().timeIntervalSince(started)
+            duration: Date().timeIntervalSince(started),
+            sourceWindow: AXHandle(element: window)
         )
     }
 
@@ -171,6 +173,11 @@ enum ElementCollector {
         var label = ""
         var frame: CGRect?
         var children: [AXUIElement] = []
+    }
+
+    static func matchesLabel(_ element: AXUIElement, target: ScreenElement) -> Bool {
+        let live = attributes(element)
+        return live.role == target.role && live.label == target.label
     }
 
     /// One round trip for everything we need from an element.

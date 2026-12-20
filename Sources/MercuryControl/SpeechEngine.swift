@@ -1,4 +1,5 @@
 import FluidAudio
+import MercuryCore
 import Foundation
 
 /// Voice detection + Parakeet transcription. Feed it microphone chunks with `process(_:)`;
@@ -10,7 +11,7 @@ actor SpeechEngine {
         case speechEnded
         /// `seconds` is the time spent transcribing; `speechEndedAt` is when the detector
         /// decided the utterance was over (stamped here, not when the event is handled).
-        case transcript(String, seconds: TimeInterval, speechEndedAt: Date)
+        case transcript(String, seconds: TimeInterval, speechEndedAt: Date, utterance: UUID, spokenAt: ContinuousClock.Instant, speaker: WakeSession.Speaker)
         case failed(String)
     }
 
@@ -29,6 +30,7 @@ actor SpeechEngine {
     private var preRoll: [[Float]] = []
     private var utterance: [Float] = []
     private var speaking = false
+    private var speechStart: ContinuousClock.Instant?
 
     /// `--debug-audio`: log input level and speech probability about once a second.
     private let debugAudio = CommandLine.arguments.contains("--debug-audio")
@@ -37,6 +39,9 @@ actor SpeechEngine {
     private var debugMaxProbability: Float = 0
 
     private let recognizer: (@Sendable ([Float]) async throws -> String)?
+    typealias SpeakerCheck = @Sendable ([Float], UUID, String) async -> WakeSession.Speaker
+    private var speakerCheck: SpeakerCheck?
+    func setSpeakerCheck(_ check: @escaping SpeakerCheck) { speakerCheck = check }
     private var previousRecognition: Task<Void, Never>?
 
     init(recognizer: (@Sendable ([Float]) async throws -> String)? = nil) {
@@ -136,17 +141,42 @@ actor SpeechEngine {
             return text
         }
         log.info("Vocabulary rescoring took \(Int(Date().timeIntervalSince(started) * 1000)) ms")
-        return output.wasModified ? output.text : text
+        return output.wasModified ? Self.rescoredTranscript(raw: text, candidate: output.text) : text
+    }
+
+    // Recognizer variants only suppress command fallback. They never authorize a key.
+    nonisolated static func containsApproval(_ words: [String]) -> Bool {
+        words.contains { $0.hasPrefix("approv") || $0 == "approof" } ||
+            zip(words, words.dropFirst()).contains { $0 == "a" && $1 == "proof" }
+    }
+
+    // A visible label may be a vocabulary suggestion. It must never supply an
+    // approval phrase or add a wake word to one that was not addressed to us.
+    nonisolated static func rescoredTranscript(raw: String, candidate: String) -> String {
+        for text in [raw, candidate] {
+            let words = CommandParser.normalizedWords(text)
+            if containsApproval(words) {
+                return raw
+            }
+        }
+        return candidate
     }
 
     /// Drops any half-heard utterance, e.g. when muting.
-    func reset(stoppedHold: UUID) async {
+    func reset(stoppedHold: UUID, cutoff: ContinuousClock.Instant = .now) async {
+        if let captureCutoff, cutoff <= captureCutoff { return }
         guard currentHold == nil || currentHold == stoppedHold else { return }
+        captureCutoff = cutoff
         currentHold = nil
         speaking = false
         utterance = []
         preRoll = []
-        if let vad { vadState = await vad.makeStreamState() }
+        speechStart = nil
+        vadState = nil
+        if let vad {
+            let fresh = await vad.makeStreamState()
+            if captureCutoff == cutoff { vadState = fresh }
+        }
     }
 
     // MARK: - Hold to talk
@@ -155,6 +185,7 @@ actor SpeechEngine {
     /// starts and ends, so pauses mid-sentence and background noise don't matter.
     private var holdMode = false
     private var currentHold: UUID?
+    private var captureCutoff: ContinuousClock.Instant?
 
     func setHoldMode(_ on: Bool) {
         holdMode = on
@@ -185,7 +216,9 @@ actor SpeechEngine {
         utterance = []
     }
 
-    func process(_ chunk: [Float]) async {
+    func process(_ chunk: [Float], capturedAt: ContinuousClock.Instant = .now) async {
+        // The stream may still contain buffered chunks from a stopped tap.
+        guard captureCutoff.map({ capturedAt >= $0 }) ?? true else { return }
         if holdMode {
             if let currentHold {
                 utterance.append(contentsOf: chunk)
@@ -201,9 +234,11 @@ actor SpeechEngine {
         do {
             result = try await vad.processStreamingChunk(chunk, state: state, config: segmentation, returnSeconds: true)
         } catch {
+            guard captureCutoff.map({ capturedAt >= $0 }) ?? true else { return }
             continuation.yield(.failed("Voice detection: \(error.localizedDescription)"))
             return
         }
+        guard captureCutoff.map({ capturedAt >= $0 }) ?? true else { return }
         vadState = result.state
         if debugAudio { traceLevels(chunk, probability: result.probability) }
 
@@ -212,6 +247,10 @@ actor SpeechEngine {
         switch result.event?.kind {
         case .speechStart where !speaking:
             speaking = true
+            // VAD can place the onset before the chunk that triggered detection.
+            let onset = result.event?.sampleIndex ?? state.processedSamples
+            let lead = max(0, state.processedSamples - onset)
+            speechStart = capturedAt - .seconds(Double(lead) / Double(VadManager.sampleRate))
             utterance = preRoll.flatMap { $0 } + chunk
             continuation.yield(.speechStarted)
         case .speechEnd where speaking:
@@ -220,10 +259,13 @@ actor SpeechEngine {
             // Safety cap in case the detector never reports an end (e.g. constant background talk).
             if speaking, utterance.count > 15 * VadManager.sampleRate {
                 await finishUtterance()
-                vadState = await vad.makeStreamState()
+                let fresh = await vad.makeStreamState()
+                guard captureCutoff.map({ capturedAt >= $0 }) ?? true else { return }
+                vadState = fresh
             }
         }
 
+        guard captureCutoff.map({ capturedAt >= $0 }) ?? true else { return }
         preRoll.append(chunk)
         if preRoll.count > preRollChunks { preRoll.removeFirst() }
     }
@@ -257,11 +299,14 @@ actor SpeechEngine {
         speaking = false
         let samples = utterance
         utterance = []
-        await recognize(samples)
+        let onset = holdMode ? nil : speechStart
+        speechStart = nil
+        await recognize(samples, spokenAt: onset ?? .now)
     }
 
-    private func recognize(_ samples: [Float]) async {
+    private func recognize(_ samples: [Float], spokenAt: ContinuousClock.Instant = .now) async {
         let endedAt = Date()
+        let utteranceID = UUID()
         continuation.yield(.speechEnded)
         guard !samples.isEmpty, asr != nil || recognizer != nil else { return }
 
@@ -273,7 +318,8 @@ actor SpeechEngine {
                 let text: String
                 if let recognizer { text = try await recognizer(samples) }
                 else { text = try await transcribe(samples) }
-                continuation.yield(.transcript(text, seconds: Date().timeIntervalSince(started), speechEndedAt: endedAt))
+                let speaker = await speakerCheck?(samples, utteranceID, text) ?? .unchecked
+                continuation.yield(.transcript(text, seconds: Date().timeIntervalSince(started), speechEndedAt: endedAt, utterance: utteranceID, spokenAt: spokenAt, speaker: speaker))
             } catch {
                 continuation.yield(.failed("Transcription: \(error.localizedDescription)"))
             }
