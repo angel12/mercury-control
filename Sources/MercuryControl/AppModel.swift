@@ -51,7 +51,7 @@ final class AppModel {
     @ObservationIgnored private var voiceGeneration: UInt64 = 0
 
     private var canObserve: Bool {
-        !desktopSession.suspended && !enrolling && activeInput == nil && pendingConfirmation == nil && visualTask == nil && !dictating &&
+        voiceSimulation == nil && !desktopSession.suspended && !enrolling && activeInput == nil && pendingConfirmation == nil && visualTask == nil && !dictating &&
         (pendingSend?.until ?? .distantPast) <= Date() &&
         status != .hearing && status != .thinking && status != .acting
     }
@@ -384,6 +384,7 @@ final class AppModel {
     init(desktop: ClickDesktop? = nil, listeningDefaults: UserDefaults = .standard, speaker: SpeakerMatching = SpeakerMatching()) {
         self.speaker = speaker
         self.listeningDefaults = listeningDefaults
+        self.voiceSimulationEnabled = listeningDefaults.bool(forKey: "voiceSimulationEnabled")
         self.requireSpeaker = listeningDefaults.bool(forKey: "requireSpeaker")
         self.allowFollowUps = listeningDefaults.bool(forKey: "requireWakeWord") && listeningDefaults.bool(forKey: "allowFollowUps")
         self.requireWakeWord = listeningDefaults.bool(forKey: "requireWakeWord")
@@ -464,6 +465,7 @@ final class AppModel {
 
     private func resetVoiceContext() {
         voiceContextID = UUID()
+        voiceSimulation?.stop()
         cancelEnrollment()
         if let action = mcpAction { finishMCP(id: action.id, state: .cancelled) }
         cancelVisualWork()
@@ -495,7 +497,7 @@ final class AppModel {
         }
         let previous = status
         status = status.applying(event)
-        if case .failed = event { wakeSession.close() }
+        if case .failed = event { wakeSession.close(); voiceSimulation?.stop() }
         if status.isMuted && !previous.isMuted { resetVoiceContext() }
         if previous.isMuted != status.isMuted {
             session.changedMute(to: status.isMuted, at: Date())
@@ -736,6 +738,88 @@ final class AppModel {
         }
     }
 
+    var voiceSimulationEnabled: Bool {
+        didSet {
+            listeningDefaults.set(voiceSimulationEnabled, forKey: "voiceSimulationEnabled")
+            session.invalidateEarlierSpeech(at: Date())
+            if !voiceSimulationEnabled { voiceSimulation?.stop() }
+        }
+    }
+    private(set) var voiceSimulation: CalendarSimulation?
+    @ObservationIgnored var simulationProvider: @MainActor () throws -> any ModelProvider = {
+        try LlamaServerRuntime.shared.provider()
+    }
+
+    // While a task owns speech, even an unrecognized reply stays out of desktop routing.
+    private func routeSimulation(_ text: String, addressedVoice: Bool,
+                                 spokenAt: ContinuousClock.Instant?) -> Bool {
+        guard voiceSimulation != nil || text.localizedCaseInsensitiveContains("task") ||
+              text.localizedCaseInsensitiveContains("simulation") else { return false }
+        // With wake filtering off the incoming text still includes the wake phrase.
+        let body: String
+        let eligible: Bool
+        if case .command(let command) = WakeWord.match(text) {
+            body = command
+            eligible = addressedVoice
+        } else {
+            body = text
+            eligible = addressedVoice && (requireWakeWord || listeningMode == .holdToTalk)
+        }
+        let phrase = CommandParser.normalizedWords(body).joined(separator: " ")
+        if let run = voiceSimulation {
+            wakeSession.close()
+            guard let spokenAt else { return true }
+            if CommandParser.parse(body, plugins: []) == .mute {
+                if !status.isMuted { send(.toggleMute) }
+                return true
+            }
+            if ["stop", "cancel", "stop task", "cancel task"].contains(phrase) {
+                run.stop()
+                return true
+            }
+            guard eligible, spokenAt >= run.stageSince else { return true }
+            switch phrase {
+            case "pause", "pause task": run.pause()
+            case "resume", "resume task": run.resume()
+            case "change recipient": run.changeRecipient()
+            case "approve simulation": run.answer(true, id: run.generation)
+            case "decline", "no": run.answer(false, id: run.generation)
+            default:
+                if let name = CalendarSimulation.names.first(where: { $0.lowercased() == phrase }) {
+                    run.choose(name)
+                }
+            }
+            return true
+        }
+        // A delayed task control must never resolve to a desktop click.
+        if phrase == "approve simulation" ||
+            (voiceSimulationEnabled && ["stop task", "pause task", "resume task", "cancel task"].contains(phrase)) {
+            return true
+        }
+        let start = "task simulate lunch with sam"
+        guard phrase == start || (voiceSimulationEnabled && (phrase == "task" || phrase.hasPrefix("task "))) else {
+            return false
+        }
+        wakeSession.close()
+        guard voiceSimulationEnabled, eligible, spokenAt != nil, phrase == start,
+              pendingSend == nil, pendingConfirmation == nil, !status.isMuted, !desktopSession.suspended else {
+            show(Feedback(heard: "", result: "Task unavailable. Enable voice simulation in Models and say “Mercury, task simulate lunch with Sam”.", succeeded: false))
+            return true
+        }
+        let run = CalendarSimulation()
+        voiceSimulation = run
+        run.onFinish = { [weak self, weak run] message in
+            guard let self, let run, voiceSimulation === run else { return }
+            voiceSimulation = nil
+            session.invalidateEarlierSpeech(at: Date())
+            wakeSession.close()
+            show(Feedback(heard: "", result: message, succeeded: run.session.stopped == .completed))
+        }
+        do { run.start(try simulationProvider()) }
+        catch { run.stop("Start a local model in Settings → Models first.", reason: .failed) }
+        return true
+    }
+
     static func mcpApprovalAttempt(_ heard: String, hold: Bool) -> (text: String, addressed: Bool)? {
         let text: String
         let addressed: Bool
@@ -753,6 +837,10 @@ final class AppModel {
         voiceGeneration &+= 1
         activeInput = InputInterlock.current
         defer { activeInput = nil }
+        if !dictating, routeSimulation(text, addressedVoice: addressedVoice, spokenAt: spokenAt) {
+            send(.actionFinished)
+            return
+        }
         if !dictating {
             let phrase = CommandParser.normalizedWords(text).joined(separator: " ")
             if let action = mcpAction, pendingConfirmation?.mcpID == action.id,
@@ -1382,6 +1470,7 @@ final class AppModel {
     // MARK: - On-screen elements
 
     private func prefetchSnapshot() {
+        guard voiceSimulation == nil else { return }
         let appNames = NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy == .regular }
             .compactMap(\.localizedName)

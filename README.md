@@ -120,7 +120,13 @@ Mercury saves completed ranges under `~/Library/Application Support/MercuryContr
 
 In **Settings → Models → Task simulation**, choose **Simulate lunch with Sam**. The selected model receives only fictional Calendar button labels and goals. A configured network server still requires network consent. Each step uses a fresh set of target IDs. Choose between two fictional contacts, then change the recipient, decline or approve the simulated invitation. Changing the recipient invalidates the old approval.
 
-The simulation stops after 12 model steps, 90 seconds including provider setup and time waiting for your answers, two consecutive invalid choices or a repeated action on the same screen. **Stop** and closing the sheet discard pending results. This exercise has no desktop input, Calendar access or invitation delivery. Ordinary voice commands are unchanged.
+The simulation stops after 12 model steps, 90 seconds including provider setup and time waiting for your answers, two consecutive invalid choices or a repeated action on the same screen. **Stop** and closing the sheet discard pending results. This exercise has no desktop input, Calendar access or invitation delivery. Voice simulation is off by default.
+
+To try it hands-free, start a managed local model and enable **Allow voice simulation** in the same section. Say **“Mercury, task simulate lunch with Sam.”** In always-on mode, start each reply with “Mercury” even if ordinary commands skip the wake word. Hold-to-talk users can omit it. The overlay shows each step. Only the fictional controls and goals reach the local model.
+
+- Say “Sam Lee” or “Sam Patel” when prompted. Then say “approve simulation”, “decline” or “change recipient”. A plain “yes” cannot approve.
+- Say “pause task” or “resume task” to pause or continue within the same 90 seconds. Resuming requests a fresh proposal before approval.
+- Say “stop task” to exit. Muting, locking the desktop or turning off voice simulation also stops the task. Other commands stay out of desktop routing while the task is active, and MCP requests for observations or keys are busy.
 
 To exercise this scenario with an installed model, add `MERCURY_TEST_CALENDAR=1` to one of the managed test commands below. The test chooses Sam Lee and declines the simulated invitation.
 

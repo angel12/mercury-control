@@ -54,6 +54,16 @@ struct OverlayView: View {
                     .clipped()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: above ? .top : .bottom)
                 }
+            } else if let task = model.voiceSimulation {
+                VStack(spacing: 5) {
+                    Text("Calendar simulation · Step \(task.session.steps) of 12").font(.headline)
+                    Text(task.voicePrompt)
+                    Text(model.listeningMode == .alwaysOn ? "Start replies with “Mercury”. Say “Mercury, stop task” to exit." : "Hold to reply. Say “stop task” to exit.")
+                        .font(.caption)
+                }
+                .padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .padding(.bottom, 40)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             } else if model.followUpSeconds != nil {
                 TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                     if let seconds = model.followUpSeconds {

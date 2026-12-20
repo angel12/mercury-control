@@ -9,7 +9,12 @@ final class CalendarSimulation {
         case desktop, calendar, composer, recipient, review(String), approval(String), finished(String)
     }
     nonisolated static let names = ["Sam Lee", "Sam Patel"]
-    private(set) var stage = Stage.desktop
+    private(set) var stage = Stage.desktop {
+        didSet { stageSince = now() }
+    }
+    private(set) var stageSince: ContinuousClock.Instant
+    private(set) var paused = false
+    var onFinish: ((String) -> Void)?
     private(set) var progress: [String] = []
     private(set) var session: AgentSession
     private let now: () -> ContinuousClock.Instant
@@ -25,7 +30,22 @@ final class CalendarSimulation {
          }) {
         self.sleepUntil = sleepUntil
         self.now = now
-        session = AgentSession(start: now())
+        let start = now()
+        stageSince = start
+        session = AgentSession(start: start)
+    }
+
+    var voicePrompt: String {
+        if paused { return "Paused. Say “resume task” to continue." }
+        switch stage {
+        case .desktop: return "Opening fictional Calendar…"
+        case .calendar: return "Creating a fictional event…"
+        case .composer: return "Scheduling lunch tomorrow at noon…"
+        case .recipient: return "Which Sam? Say “Sam Lee” or “Sam Patel”."
+        case .review(let name): return "Checking the simulated invitation to \(name)…"
+        case .approval(let name): return "Lunch tomorrow at noon with \(name)? Say “approve simulation”, “decline” or “change recipient”."
+        case .finished(let message): return message
+        }
     }
 
     var active: Bool {
@@ -67,6 +87,8 @@ final class CalendarSimulation {
         timer?.cancel()
         worker?.cancel()
         provider = nil
+        onFinish?(message)
+        onFinish = nil
     }
 
     private func expire() {
@@ -79,21 +101,45 @@ final class CalendarSimulation {
         return true
     }
 
+    // A pause retires the proposal, but keeps the original clock and step count.
+    func pause() {
+        guard current(), !paused, provider != nil else { return }
+        paused = true
+        generation = UUID()
+        worker?.cancel()
+        session.correct()
+        if case .approval(let name) = stage { stage = .review(name) }
+        stageSince = now()
+    }
+
+    func resume() {
+        guard current(), paused else { return }
+        paused = false
+        stageSince = now()
+        advance()
+    }
+
     func choose(_ name: String) {
-        guard current(), stage == .recipient, Self.names.contains(name) else { return }
+        guard current(), !paused, stage == .recipient, Self.names.contains(name) else { return }
         progress.append("Selected " + name)
         stage = .review(name)
         advance()
     }
 
     func changeRecipient() {
-        guard current(), case .approval = stage else { return }
+        guard current(), !paused else { return }
+        switch stage {
+        case .review, .approval: break
+        default: return
+        }
+        generation = UUID()
+        worker?.cancel()
         session.correct()
         stage = .recipient
     }
 
     func answer(_ approved: Bool, id: UUID) {
-        guard current(), generation == id, case .approval(let recipient) = stage else { return }
+        guard current(), !paused, generation == id, case .approval(let recipient) = stage else { return }
         stop(approved ? "Simulated invitation to \(recipient). Nothing was sent." : "Invitation declined.",
              reason: approved ? .completed : .declined)
     }

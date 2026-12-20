@@ -1,4 +1,5 @@
 import Foundation
+import MercuryMCPKit
 import MercuryCore
 import Testing
 @testable import MercuryControl
@@ -36,6 +37,89 @@ private actor Script: ModelProvider {
             try #require(ContinuousClock.now < deadline)
             try await Task.sleep(for: .milliseconds(5))
         }
+    }
+
+    @Test func voiceSimulationRequiresAddressedSpeechAndFreshApproval() async throws {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let app = AppModel(listeningDefaults: defaults)
+        let model = Script(["11", "20", "31", "40", "50"])
+        app.simulationProvider = { model }
+        let start = "Mercury, task simulate lunch with Sam"
+        func speak(_ phrase: String, at instant: ContinuousClock.Instant = .now) async {
+            await app.dispatchAcceptedTranscript(phrase, addressedVoice: true, spokenAt: instant)
+        }
+        await speak(start)
+        #expect(app.voiceSimulation == nil)
+        app.voiceSimulationEnabled = true
+        await app.dispatchAcceptedTranscript(start)
+        await speak("task simulate lunch with Sam")
+        #expect(app.voiceSimulation == nil)
+        await speak(start)
+        let run = try #require(app.voiceSimulation)
+        try await wait { run.stage == .recipient }
+        let reply = await app.observeForMCP { Issue.record("Unexpected observation"); return .unavailable }
+        guard case .busy = reply else { Issue.record("MCP should be busy"); return }
+        await speak("Mercury, Sam Lee")
+        try await wait { run.stage == .approval("Sam Lee") }
+        let previous = run.stageSince
+        await speak("Mercury, change recipient")
+        await speak("Mercury, Sam Patel")
+        try await wait { run.stage == .approval("Sam Patel") }
+        await speak("Mercury, approve simulation", at: previous)
+        await app.dispatchAcceptedTranscript("Mercury, approve simulation")
+        await speak("Mercury, yes")
+        await speak("approve simulation")
+        #expect(run.stage == .approval("Sam Patel"))
+        await speak("Mercury, approve simulation")
+        #expect(run.session.stopped == .completed && app.voiceSimulation == nil)
+    }
+
+    @Test func voicePauseRetiresInferenceAndStopOwnsSpeech() async throws {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let app = AppModel(listeningDefaults: defaults)
+        app.voiceSimulationEnabled = true
+        app.requireWakeWord = true
+        let model = Script(["wait", "21", "30", "41"])
+        app.simulationProvider = { model }
+        func speak(_ phrase: String) async {
+            await app.dispatchAcceptedTranscript(phrase, addressedVoice: true, spokenAt: .now)
+        }
+        await speak("task simulate lunch with Sam")
+        let run = try #require(app.voiceSimulation)
+        try await wait { await model.calls == 1 }
+        let retired = run.worker
+        let deadline = run.session.deadline
+        await speak("pause task")
+        await speak("click Mail")
+        await model.release()
+        await retired?.value
+        #expect(run.paused && run.progress.isEmpty)
+        await speak("resume task")
+        try await wait { run.stage == .recipient }
+        #expect(run.session.steps == 4 && run.session.deadline == deadline)
+        await speak("stop")
+        #expect(run.session.stopped == .cancelled && app.voiceSimulation == nil)
+    }
+
+    @Test(arguments: ["mute", "lock", "disable"])
+    func interruptedVoiceTaskCannotResume(_ reason: String) async throws {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let app = AppModel(listeningDefaults: defaults)
+        let model = Script(["wait"])
+        app.voiceSimulationEnabled = true
+        app.simulationProvider = { model }
+        await app.dispatchAcceptedTranscript("Mercury, task simulate lunch with Sam", addressedVoice: true, spokenAt: .now)
+        let run = try #require(app.voiceSimulation)
+        try await wait { await model.calls == 1 }
+        switch reason {
+        case "mute": app.send(.toggleMute)
+        case "lock": app.desktopChanged(.lock, active: true)
+        default: app.voiceSimulationEnabled = false
+        }
+        await model.release()
+        await run.worker?.value
+        #expect(run.session.stopped == .cancelled && run.progress.isEmpty)
+        #expect(app.voiceSimulation == nil)
     }
 
     @Test(arguments: [true, false])

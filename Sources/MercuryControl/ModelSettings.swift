@@ -102,6 +102,7 @@ extension LlamaServerRuntime {
 struct ModelSettings: View {
     let s1: S1Service
     let permissions: PermissionsModel
+    @Bindable var model: AppModel
     private let runtime = LlamaServerRuntime.shared
     @State private var report = ""
     @State private var simulateTask = false
@@ -267,6 +268,11 @@ struct ModelSettings: View {
                 }
             }
             Section("Task simulation") {
+                Toggle("Allow voice simulation with a running local model", isOn: $model.voiceSimulationEnabled)
+                Text("Say “Mercury, task simulate lunch with Sam”. Start each reply with “Mercury” in always-on mode. Say “stop task” to exit.").font(.caption)
+                if let run = model.voiceSimulation {
+                    Button("Stop voice simulation") { run.stop() }
+                }
                 Text("Send fictional Calendar controls to the selected model. No screen access, real clicks or invitations.").font(.caption)
                 Button("Simulate lunch with Sam…") { simulateTask = true }
                     .disabled(operation != nil || (runtime.managedSelected && runtime.state != .ready))
