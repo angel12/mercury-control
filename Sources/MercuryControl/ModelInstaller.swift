@@ -15,6 +15,23 @@ struct ModelCatalog: Sendable {
     let shards: [File]
     let projector: File
 
+    static let compact = ModelCatalog(
+        source: URL(string: "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF")!,
+        revision: "3885219b6810b007914f3a7950a8d1b469d598a5",
+        shards: [File(path: "Qwen3.5-9B-Q4_K_M.gguf", bytes: 5_680_522_464,
+                      sha256: "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8")],
+        projector: File(path: "mmproj-F16.gguf", bytes: 918_166_080,
+                        sha256: "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f"))
+
+    static let iq4 = ModelCatalog(
+        source: qwen.source, revision: qwen.revision,
+        shards: [
+            File(path: "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", bytes: 20_516_282_464,
+                 sha256: "9ac1d6d207656af457571f7acd06896f0af1a71c40cd14ea1c99d2c1d2bd1832"),
+            File(path: "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf", bytes: 11_520_258_240,
+                 sha256: "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4")
+        ], projector: qwen.projector)
+
     static let qwen = ModelCatalog(
         source: URL(string: "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF")!,
         revision: "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
@@ -28,12 +45,45 @@ struct ModelCatalog: Sendable {
                         sha256: "3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6"))
 }
 
+enum LocalModel: String, CaseIterable, Sendable {
+    // These identifiers also name the installation folders. Preserve existing downloads.
+    case compact = "Qwen3.5-9B-Q4_K_M"
+    case iq4 = "Qwen4-35B-A3B-UD-IQ4_XS"
+    case standard = "Qwen4-35B-A3B-UD-Q4_K_XL"
+
+    var catalog: ModelCatalog {
+        switch self {
+        case .compact: .compact
+        case .iq4: .iq4
+        case .standard: .qwen
+        }
+    }
+
+    // Qwen4's second shard contains CPU-mapped token tables. Budget the
+    // first shard for GPU residency, but both shards for storage.
+    // Reserve the projector even for text-only installs so adding vision
+    // later doesn't invalidate the recommendation.
+    var residentBytes: UInt64 { UInt64(catalog.shards[0].bytes + catalog.projector.bytes) }
+    var textBytes: UInt64 { UInt64(ModelInstaller.Selection.text.bytes(in: catalog)) }
+
+    static func suggested(physical: UInt64) -> Self {
+        if physical >= 48 << 30 { return .standard }
+        if physical >= 32 << 30 { return .iq4 }
+        return .compact
+    }
+
+    var installer: ModelInstaller { Self.installers[self]! }
+    private static let installers = Dictionary(uniqueKeysWithValues: allCases.map { model in
+        (model, ModelInstaller(root: URL.applicationSupportDirectory
+            .appending(path: "MercuryControl/models/\(model.rawValue)"), catalog: model.catalog))
+    })
+}
+
 actor ModelInstaller {
     enum Selection: Sendable {
         case text, textAndVision, projector
 
-        var bytes: Int {
-            let catalog = ModelCatalog.qwen
+        func bytes(in catalog: ModelCatalog) -> Int {
             let text = self == .projector ? 0 : catalog.shards.reduce(0) { $0 + $1.bytes }
             return text + (self == .text ? 0 : catalog.projector.bytes)
         }
@@ -64,8 +114,6 @@ actor ModelInstaller {
         let damaged: Bool
     }
 
-    static let shared = ModelInstaller(root: URL.applicationSupportDirectory
-        .appending(path: "MercuryControl/models/Qwen4-35B-A3B-UD-Q4_K_XL"))
     typealias Fetch = @Sendable (URL, Range<Int>, Int) async throws -> Data
     private let catalog: ModelCatalog
     private let root: URL
@@ -158,6 +206,8 @@ actor ModelInstaller {
     }
 
     struct Weights: Sendable {
+        static let compactAlias = "mercury-qwen3.5"
+        var alias: String { model.lastPathComponent.hasPrefix("Qwen3.5-") ? Self.compactAlias : "mercury-qwen4" }
         let model: URL
         let projector: URL?
         // Keep removal and installation locked while the server maps these files.

@@ -42,9 +42,12 @@ final class LlamaProcess: Sendable {
         process.standardError = FileHandle.nullDevice
         process.arguments = ["--host", "127.0.0.1", "--port", String(port), "--api-key-file", "/dev/stdin",
                              "--offline", "--no-webui", "--no-agent", "--log-disable", "--reasoning", "off",
-                             "--alias", "mercury-qwen4", "--ctx-size", "8192", "--parallel", "1",
+                             "--alias", weights.alias, "--ctx-size", "8192", "--parallel", "1",
                              "--model", weights.model.path] +
             (weights.projector.map { ["--mmproj", $0.path] } ?? ["--no-mmproj"])
+        if weights.projector != nil, weights.alias == ModelInstaller.Weights.compactAlias {
+            process.arguments?.append(contentsOf: ["--image-min-tokens", "1024"])
+        }
         try control.write(contentsOf: Data((key + "\n").utf8))
         try process.run()
     }

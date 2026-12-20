@@ -7,8 +7,8 @@ import Testing
             ModelCapacity.recommend(appleSilicon: arm, physical: gb << 30, available: available << 30, disk: disk << 30)
         }
         for memory: UInt64 in [8, 16, 32] { #expect(advice(memory) == .lowMemory) }
-        #expect(advice(64) == .qwen4)
-        #expect(advice(128) == .qwen4)
+        #expect(advice(64) == .fits)
+        #expect(advice(128) == .fits)
         #expect(advice(64, available: 28) == .busy)
         #expect(advice(64, disk: 20) == .lowDisk)
         #expect(advice(64, arm: false) == .unsupported)
@@ -19,7 +19,7 @@ import Testing
         for saved in [required / 2, required] {
             let free = required - saved + (4 << 30)
             #expect(ModelCapacity.recommend(appleSilicon: true, physical: 64 << 30, available: 50 << 30,
-                                            disk: free, textBytesOnDisk: saved) == .qwen4)
+                                            disk: free, textBytesOnDisk: saved) == .fits)
             #expect(ModelCapacity.recommend(appleSilicon: true, physical: 64 << 30, available: 50 << 30,
                                             disk: free - 1, textBytesOnDisk: saved) == .lowDisk)
         }
@@ -58,16 +58,17 @@ extension PhaseTwoTests {
 
 extension PhaseTwoTests {
     @Test func capacityThresholds() {
-        let required = ModelCapacity.qwenBytes + (4 << 30)
+        let required = ModelCapacity.qwenBytes + 4_000_000_000
+        let storage = ModelCapacity.qwenBytes + (4 << 30)
         let physical = ((required + 2) / 3) * 4
         func decision(_ ram: UInt64, _ free: UInt64, _ disk: UInt64) -> ModelCapacity.Recommendation {
             ModelCapacity.recommend(appleSilicon: true, physical: ram, available: free, disk: disk)
         }
-        #expect(decision(48 << 30, required, required) == .lowMemory)
-        #expect(decision(physical - 1, required, required) == .lowMemory)
-        #expect(decision(physical, required, required) == .qwen4)
-        #expect(decision(physical, required - 1, required) == .busy)
-        #expect(decision(physical, required, required - 1) == .lowDisk)
+        #expect(decision(48 << 30, required, storage) == .lowMemory)
+        #expect(decision(physical - 1, required, storage) == .lowMemory)
+        #expect(decision(physical, required, storage) == .fits)
+        #expect(decision(physical, required - 1, storage) == .busy)
+        #expect(decision(physical, required, storage - 1) == .lowDisk)
     }
 
     @Test func comparisonCountsAndPercentiles() {

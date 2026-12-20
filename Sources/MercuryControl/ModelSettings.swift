@@ -121,7 +121,9 @@ struct ModelSettings: View {
     }
 
     private func refreshCapacity() async {
-        let state = await ModelInstaller.shared.status()
+        let choice = ModelDownload.shared.model
+        let state = await choice.installer.status()
+        guard !Task.isCancelled, choice == ModelDownload.shared.model else { return }
         #if arch(arm64)
         let supported = true
         #else
@@ -130,9 +132,10 @@ struct ModelSettings: View {
         let disk = try? ModelInstaller.freeSpace(.applicationSupportDirectory)
         let result = ModelCapacity.recommend(appleSilicon: supported, physical: ProcessInfo.processInfo.physicalMemory,
                                              available: Self.memoryHeadroom(), disk: UInt64(max(0, disk ?? 0)),
-                                             textBytesOnDisk: UInt64(state.textBytesOnDisk))
+                                             textBytesOnDisk: UInt64(state.textBytesOnDisk),
+                                             textBytes: choice.textBytes, residentBytes: choice.residentBytes)
         advice = switch result {
-        case .qwen4: "This Mac meets the estimated memory and storage requirements."
+        case .fits: "Estimated memory includes vision. Disk estimate covers text weights only. Mapped files can increase memory use."
         case .busy: "Free up memory before running this model locally."
         case .lowDisk: "Insufficient disk space or disk capacity unavailable."
         case .lowMemory: "This model exceeds the recommended memory budget."
@@ -202,12 +205,22 @@ struct ModelSettings: View {
                 .disabled(operation != nil)
             }
             Section("Local capacity") {
-                Text("Qwen4-35B-A3B · UD-Q4_K_XL · 36.2 GB of text weights")
+                let download = ModelDownload.shared
+                Picker("Local model", selection: Binding(get: { download.model }, set: { download.select($0) })) {
+                    ForEach(LocalModel.allCases, id: \.self) { model in
+                        Text(model.rawValue).tag(model)
+                    }
+                }
+                .disabled(runtime.running || download.task != nil || operation != nil)
+                if ProcessInfo.processInfo.physicalMemory >= 16 << 30 {
+                    Text("Suggested for this Mac: \(ModelDownload.suggested.rawValue)").font(.caption)
+                }
+                Text("\(ByteCountFormatter.string(fromByteCount: Int64(download.model.textBytes), countStyle: .decimal)) of text weights")
                 Text(advice).font(.callout)
                 Button("Check again") { Task { await refreshCapacity() } }
-                ModelDownloadView()
+                ModelDownloadView().id(download.model)
             }
-            Section("Managed Qwen4") {
+            Section("Managed local model") {
                 if !runtime.available {
                     Text("Requires the Apple silicon app build with llama.cpp bundled.")
                 } else {
@@ -223,7 +236,7 @@ struct ModelSettings: View {
                         if runtime.running && runtime.state != .stopping {
                             Button("Stop local model") { operation?.cancel(); runtime.stop() }
                         } else if !runtime.running {
-                            Button("Start local model") { report = ""; status = ""; runtime.start() }
+                            Button("Start local model") { report = ""; status = ""; runtime.start(model: ModelDownload.shared.model) }
                                 .disabled(operation != nil || ModelDownload.shared.task != nil ||
                                           ModelDownload.shared.status?.installed != true)
                         }
@@ -235,7 +248,7 @@ struct ModelSettings: View {
                             }.disabled(operation != nil)
                         }
                     }
-                    Text("Starting selects local Qwen4 for tests, comparisons and optional visual targeting. Stops after five idle minutes, on an idle memory warning or under critical memory pressure. No automatic switch to your configured server during this session.").font(.caption)
+                    Text("Starting selects the local model for tests, comparisons and optional visual targeting. Stops after five idle minutes, on an idle memory warning or under critical memory pressure. No automatic switch to your configured server during this session.").font(.caption)
                     if runtime.endpoint?.vision == true {
                         Button("Test local visual coordinates") { run(.localCalibration) }
                             .disabled(operation != nil)
@@ -245,7 +258,7 @@ struct ModelSettings: View {
                             Text("Preview only").tag(ModelEndpoint.VisualMode?.some(.preview))
                             Text("Ask before every click").tag(ModelEndpoint.VisualMode?.some(.confirm))
                         }.disabled(runtime.endpoint?.pixelTestPassed != true)
-                        Text("The test uses generated images. Enabling screenshots sends the focused window and command to local Qwen4 for unmatched clicks. Windows may contain sensitive data. Screen Recording permission is required. Relaunch Mercury after granting it if needed. Every server restart requires a new coordinate test and screenshot choice.").font(.caption)
+                        Text("The test uses generated images. Enabling screenshots sends the focused window and command to the local model for unmatched clicks. Windows may contain sensitive data. Screen Recording permission is required. Relaunch Mercury after granting it if needed. Every server restart requires a new coordinate test and screenshot choice.").font(.caption)
                         if runtime.endpoint?.visualMode != nil {
                             screenRecordingAccess
                         }
@@ -254,7 +267,7 @@ struct ModelSettings: View {
             }
             Section("Synthetic comparison") {
                 Text("Send fictional targets to the selected server and compare with the matcher and local S1 if ready. No real screen data or clicks.").font(.caption)
-                Button(runtime.managedSelected ? "Compare local Qwen4" : "Compare models") { run(.compare) }
+                Button(runtime.managedSelected ? "Compare local model" : "Compare models") { run(.compare) }
                     .disabled(runtime.managedSelected && runtime.state != .ready)
                 if !report.isEmpty { Text(report).font(.caption).textSelection(.enabled) }
             }
@@ -267,7 +280,7 @@ struct ModelSettings: View {
                             ForEach(models, id: \.self) { name in Button(name) { endpoint.model = name } }
                         }
                     }
-                    Button(runtime.managedSelected ? "Test local Qwen4" : "Test connection") { run(.test) }
+                    Button(runtime.managedSelected ? "Test local model" : "Test connection") { run(.test) }
                         .disabled(runtime.managedSelected && runtime.state != .ready)
                 }
                 HStack {
@@ -285,6 +298,10 @@ struct ModelSettings: View {
                 Text(status).font(.callout)
                 if canCancel { Button("Cancel") { operation?.cancel() } }
             }.padding(8)
+        }
+        .onChange(of: ModelDownload.shared.model) {
+            report = ""
+            status = ""
         }
         .task(id: ModelDownload.shared.status) { await refreshCapacity() }
         .onDisappear {
