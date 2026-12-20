@@ -72,7 +72,7 @@ struct ModelDownloadView: View {
             }
         if let state = download.status {
             if model == .compact {
-                Text("Recommended for text. This model missed the visual calibration target in testing. Screenshots stay disabled unless both probes pass.").font(.caption)
+                Text("Vision uses a padded square image. Both coordinate checks must pass before you can enable screenshots.").font(.caption)
             }
             if state.damaged {
                 Text("Text files are incomplete or changed. Remove them before downloading again.")

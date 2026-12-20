@@ -232,6 +232,7 @@ final class LlamaServerRuntime {
         let id: String
         let capabilities: Set<ModelCapability>
         let locality = ModelLocality.managedLocal
+        var usesSquareCanvas: Bool { id == ModelInstaller.Weights.compactAlias }
         let runtime: LlamaServerRuntime
         let session: UUID
         let calibration: Bool

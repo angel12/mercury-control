@@ -204,7 +204,8 @@ actor ModelInstaller {
     }
 
     struct Weights: Sendable {
-        var alias: String { model.lastPathComponent.hasPrefix("Qwen3.5-") ? "mercury-qwen3.5" : "mercury-qwen4" }
+        static let compactAlias = "mercury-qwen3.5"
+        var alias: String { model.lastPathComponent.hasPrefix("Qwen3.5-") ? Self.compactAlias : "mercury-qwen4" }
         let model: URL
         let projector: URL?
         // Keep removal and installation locked while the server maps these files.

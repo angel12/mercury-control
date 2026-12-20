@@ -175,13 +175,19 @@ struct OpenAICompatibleProvider: ModelProvider {
         guard !id.isEmpty else { throw ModelError.endpoint }
         guard EgressPolicy.permits(locality, networkConsent: endpoint.networkConsent,
                                    image: request.imagePNG != nil, imageConsent: imageConsent) else { throw ModelError.denied }
+        let compactImage = request.imagePNG != nil && endpoint.managedSession != nil && id == ModelInstaller.Weights.compactAlias
         var message: [String: Any] = ["role": "user", "content": request.prompt]
         if let image = request.imagePNG {
             guard capabilities.contains(.vision) else { throw ModelError.unsupported }
-            message["content"] = [["type": "text", "text": request.prompt],
-                                  ["type": "image_url", "image_url": ["url": "data:image/png;base64," + image.base64EncodedString()]]]
+            let text: [String: Any] = ["type": "text", "text": request.prompt]
+            let picture: [String: Any] = ["type": "image_url", "image_url": ["url": "data:image/png;base64," + image.base64EncodedString()]]
+            message["content"] = compactImage ? [picture, text] : [text, picture]
         }
         var body: [String: Any] = ["model": id, "messages": [message], "max_tokens": request.maxTokens, "stream": false]
+        if compactImage {
+            body["temperature"] = 0
+            body["cache_prompt"] = false
+        }
         if let schema = request.jsonSchema {
             guard capabilities.contains(.structuredOutput) else { throw ModelError.unsupported }
             guard let object = try? JSONSerialization.jsonObject(with: schema) as? [String: Any] else { throw ModelError.malformed }

@@ -23,7 +23,12 @@ public struct ModelRequest: Sendable {
     }
 }
 
+extension ModelProvider {
+    public var usesSquareCanvas: Bool { false }
+}
+
 public protocol ModelProvider: Sendable {
+    var usesSquareCanvas: Bool { get }
     var id: String { get }
     var capabilities: Set<ModelCapability> { get }
     var locality: ModelLocality { get }

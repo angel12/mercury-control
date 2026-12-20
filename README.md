@@ -132,17 +132,19 @@ To test a verified installation with all text weights and the projector, stop th
 scripts/build-app.sh release
 # Defaults to the original Qwen4 UD-Q4_K_XL installation.
 MERCURY_TEST_MANAGED_QWEN=1 swift test --filter bundledServer
-MERCURY_TEST_TEXT_ONLY=1 MERCURY_TEST_MANAGED_QWEN=1 MERCURY_TEST_VARIANT=Qwen3.5-9B-Q4_K_M swift test --filter bundledServer
+MERCURY_TEST_MANAGED_QWEN=1 MERCURY_TEST_VARIANT=Qwen3.5-9B-Q4_K_M swift test --filter bundledServer
 MERCURY_TEST_MANAGED_QWEN=1 MERCURY_TEST_VARIANT=Qwen4-35B-A3B-UD-IQ4_XS swift test --filter bundledServer
 ```
 
-The text-only setting skips image requests and works without a projector. Omit it to require both coordinate probes and the toolbar check. Qwen3.5-9B missed the generated calibration marker on our test Mac. Use it for text and leave the projector unchecked unless you want to test vision.
+Set `MERCURY_TEST_TEXT_ONLY=1` to skip image requests when testing without a projector.
+
+Managed Qwen3.5-9B uses a 1,000 × 1,000 image with padding to preserve the window’s aspect ratio and at least 1,024 image tokens. This keeps pixel and normalized coordinates on the same scale. Mercury rejects points in the padding and rechecks the original window image before acting. Qwen4 and configured servers continue to use image pixels directly.
 
 The test times startup through authenticated readiness, warms up once and measures three structured requests. It runs the eight fictional matching cases, checks visual coordinates against two generated markers and looks for an unlabeled gear on a generated toolbar. It uses no desktop screenshots or input events. It records the server’s peak physical footprint and verifies the server exits. For a separate text-only smoke test, set `MERCURY_TEST_LLAMA_MODEL` to a local GGUF path instead of enabling the managed test.
 
 #### Measured on a 64 GiB M4 Max
 
-The two smaller variants were tested on this same Mac with the signed runtime. Lower-memory machines were simulated only for capacity recommendations. In one eight-case run each, Qwen3.5-9B made six correct selections, one correct abstention and one wrong selection, while Qwen4 UD-IQ4_XS made six correct selections and two correct abstentions. Median warm JSON responses took 143 ms and 182 ms respectively. UD-IQ4_XS passed both coordinate probes and found the generated gear. Qwen3.5-9B failed calibration, so Mercury kept screenshot access off.
+The two smaller variants were tested on this same Mac with the signed runtime. Lower-memory machines were simulated only for capacity recommendations. In one eight-case run each, Qwen3.5-9B made six correct selections, one correct abstention and one wrong selection, while Qwen4 UD-IQ4_XS made six correct selections and two correct abstentions. Median warm JSON responses took 143 ms and 182 ms respectively. UD-IQ4_XS passed both coordinate probes and found the generated gear. Qwen3.5-9B initially missed calibration on unpadded images. With square padding, image-first structured requests and the token minimum, it passed both original probes and located the gear.
 
 Two local runs used the pinned UD-Q4_K_XL revision above, its F16 projector, llama.cpp b13549 and an 8,192-token context. S1 was off. The first run followed installation and the second restarted the server without clearing the file cache. Free plus inactive pages before launch were about 19.5 and 26.4 GiB respectively. Both runs stopped the server successfully.
 

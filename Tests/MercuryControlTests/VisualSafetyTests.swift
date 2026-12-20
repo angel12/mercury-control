@@ -20,7 +20,38 @@ private struct MarkerModel: ModelProvider {
     }
 }
 
+private struct CanvasFixture: ModelProvider {
+    let id = "square"
+    let locality = ModelLocality.managedLocal
+    let capabilities: Set<ModelCapability> = [.vision, .structuredOutput]
+    let usesSquareCanvas = true
+    let y: Int
+
+    func complete(_ request: ModelRequest) async throws -> String {
+        #expect(request.jsonSchema != nil)
+        let data = try #require(request.imagePNG)
+        let source = try #require(CGImageSourceCreateWithData(data as CFData, nil))
+        let image = try #require(CGImageSourceCreateImageAtIndex(source, 0, nil))
+        #expect(image.width == 1000 && image.height == 1000)
+        return #"{"matches":[{"x":700,"y":\#(y)}]}"#
+    }
+}
+
 @Suite struct VisualSafetyTests {
+    @Test @MainActor func compactVisionMapsBackToOriginalAndRejectsPadding() async throws {
+        let (frame, expected) = try VisualToolbar.fixture()
+        let target = try await VisualTarget.propose("click gear", provider: CanvasFixture(y: 269), consent: true,
+                                                    capture: { frame }, current: { true })
+        #expect(expected.contains(target.point))
+        try await target.revalidate(capture: { frame }, current: { true })
+        for y in [0, 218, 781, 999] {
+            await #expect(throws: VisualFailure.invalid) {
+                try await VisualTarget.propose("click gear", provider: CanvasFixture(y: y), consent: true,
+                                               capture: { frame }, current: { true })
+            }
+        }
+    }
+
     @Test func coordinatesMustBeImagePixels() async throws {
         try await VisualCalibration.check(MarkerModel(normalized: false))
         await #expect(throws: VisualFailure.self) {
