@@ -258,6 +258,8 @@ import Testing
             try LlamaProcess.validateBundle(executable.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent())
         }
         let managed = env["MERCURY_TEST_MANAGED_QWEN"] == "1"
+        let testVision = managed && env["MERCURY_TEST_TEXT_ONLY"] != "1"
+        let choice = try #require(LocalModel(rawValue: env["MERCURY_TEST_VARIANT"] ?? LocalModel.standard.rawValue))
         let runtime: LlamaServerRuntime
         if managed {
             // Exercise the production installation lease, shard receipts and projector.
@@ -271,7 +273,7 @@ import Testing
         }
         defer { runtime.stop() }
         let start = ContinuousClock.now
-        runtime.start()
+        runtime.start(model: choice)
         try await wait(seconds: 185) { runtime.state != .starting }
         try #require(runtime.state == .ready)
         let load = start.duration(to: .now)
@@ -289,13 +291,16 @@ import Testing
             #expect(try JSONDecoder().decode([String: Bool].self, from: Data(answer.utf8))["ok"] != nil)
         }
         if managed {
-            print("Managed Qwen4 UD-Q4_K_XL revision \(ModelCatalog.qwen.revision), physical memory \(ProcessInfo.processInfo.physicalMemory) bytes")
-            try #require(provider.capabilities.contains(.vision))
+            print("Managed \(choice.rawValue) revision \(choice.catalog.revision), physical memory \(ProcessInfo.processInfo.physicalMemory) bytes")
             let report = try await ModelComparison.run(provider: provider, scorer: nil)
             print(report.summary)
             let score = report.configured
             #expect(!ModelComparison.scenes.isEmpty)
             #expect(score.hits + score.wrong + score.correctSkips + score.missed == ModelComparison.scenes.count)
+            #expect(runtime.endpoint?.allowsCapture == false)
+        }
+        if testVision {
+            try #require(provider.capabilities.contains(.vision))
             let calibration = ContinuousClock.now
             try await runtime.calibrate()
             #expect(runtime.endpoint?.pixelTestPassed == true)
@@ -316,7 +321,7 @@ import Testing
             $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
         }
         try #require(code == 0)
-        print("llama.cpp load \(load), median warm request \(samples.sorted()[1]), peak footprint (\(managed ? "text and vision" : "text only")) \(info.ri_lifetime_max_phys_footprint) bytes")
+        print("llama.cpp load \(load), median warm request \(samples.sorted()[1]), peak footprint (\(testVision ? "text and vision" : "text only")) \(info.ri_lifetime_max_phys_footprint) bytes")
         runtime.stop()
         try await wait { kill(pid, 0) != 0 }
         await #expect(throws: ModelError.unavailable) { try await provider.complete(.init(prompt: "unused")) }

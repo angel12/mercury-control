@@ -122,6 +122,42 @@ import Testing
         try await model.remove()
     }
 
+    @Test func localTiers() {
+        for (gb, choice) in [(16, LocalModel.compact), (24, .compact), (32, .iq4), (36, .standard), (64, .standard)] {
+            let physical = UInt64(gb) << 30
+            #expect(LocalModel.suggested(physical: physical) == choice)
+            let required = choice.textBytes + (4 << 30)
+            func verdict(disk: UInt64) -> ModelCapacity.Recommendation {
+                ModelCapacity.recommend(appleSilicon: true, physical: physical, available: physical,
+                                        disk: disk, textBytes: choice.textBytes, residentBytes: choice.residentBytes)
+            }
+            #expect(verdict(disk: required) == .fits)
+            #expect(verdict(disk: required - 1) == .lowDisk)
+        }
+        #expect(ModelInstaller.Selection.textAndVision.bytes(in: .compact) == 6_598_688_544)
+        #expect(ModelInstaller.Selection.textAndVision.bytes(in: .iq4) == 32_935_823_904)
+        #expect(LocalModel.compact.installer !== LocalModel.iq4.installer)
+        #expect(LocalModel.standard.installer !== LocalModel.iq4.installer)
+    }
+
+    @Test func compactFileAndProjectorAreIndependentOfOtherModels() async throws {
+        defer { try? FileManager.default.removeItem(at: root) }
+        let compact = ModelCatalog(source: catalog.source, revision: catalog.revision,
+                                   shards: [catalog.shards[0]], projector: catalog.projector)
+        let first = ModelInstaller(root: root.appending(path: "compact"), catalog: compact, capacity: { _ in .max },
+                                   fetch: { _, range, _ in bytes.subdata(in: range) })
+        let second = ModelInstaller(root: root.appending(path: "standard"), catalog: catalog, capacity: { _ in .max },
+                                    fetch: { _, range, _ in bytes.subdata(in: range) })
+        try await first.install(.textAndVision) { _,_,_ in }
+        #expect(!(await second.status().installed))
+        try await second.install(.text) { _,_,_ in }
+        try await second.remove()
+        let files = try await first.acquireWeights()
+        defer { try? files.lease?.close() }
+        #expect(files.model.lastPathComponent == "a")
+        #expect(files.projector?.lastPathComponent == "vision")
+    }
+
     @Test func manifest() {
         #expect(ModelCatalog.qwen.shards.reduce(0) { $0 + $1.bytes } == ModelCapacity.qwenBytes)
     }
@@ -194,9 +230,9 @@ import Testing
         #expect(!(await model.status().partial))
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["MERCURY_TEST_HF"] == "1"))
-    func publishedRange() async throws {
-        let model = ModelCatalog.qwen
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MERCURY_TEST_HF"] == "1"), arguments: LocalModel.allCases)
+    func publishedRange(_ choice: LocalModel) async throws {
+        let model = choice.catalog
         for file in model.shards + [model.projector] {
             let url = model.source.appending(path: "resolve/\(model.revision)/\(file.path)")
             let prefix = try await ModelInstaller.download(url, 0..<32, file.bytes)

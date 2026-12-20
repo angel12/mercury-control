@@ -19,7 +19,7 @@ final class LlamaServerRuntime {
         didSet { if managedSelected != oldValue { visualAccessChanged?() } }
     }
     private let executable: URL
-    private let weights: @Sendable () async throws -> ModelInstaller.Weights
+    private let weights: (@Sendable () async throws -> ModelInstaller.Weights)?
     private let startup: Duration
     private let idle: Duration
     private var process: LlamaProcess?
@@ -39,10 +39,10 @@ final class LlamaServerRuntime {
         self.executable = executable
         self.startup = startup
         self.idle = idle
-        self.weights = weights ?? { try await ModelInstaller.shared.acquireWeights() }
+        self.weights = weights
     }
 
-    func start() {
+    func start(model: LocalModel = .standard) {
         guard !running else { return }
         managedSelected = true
         guard available else { state = .failed("The bundled Apple silicon runtime is unavailable."); return }
@@ -60,7 +60,9 @@ final class LlamaServerRuntime {
         supervisor = Task {
             do {
                 try Task.checkCancellation()
-                let files = try await weights()
+                let files: ModelInstaller.Weights
+                if let weights { files = try await weights() }
+                else { files = try await model.installer.acquireWeights() }
                 lease = files.lease
                 try await supervise(files)
             } catch {
@@ -137,7 +139,7 @@ final class LlamaServerRuntime {
             process = child
             defer { child.stop() }
             try await child.authorizeLaunch()
-            var server = ModelEndpoint(address: "http://127.0.0.1:\(child.port)", model: "mercury-qwen4",
+            var server = ModelEndpoint(address: "http://127.0.0.1:\(child.port)", model: files.alias,
                                        timeout: 2, structured: true, vision: files.projector != nil)
             server.managedSession = child.session
             let deadline = ContinuousClock.now + startup

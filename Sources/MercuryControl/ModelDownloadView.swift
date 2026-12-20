@@ -3,14 +3,27 @@ import SwiftUI
 @MainActor @Observable
 final class ModelDownload {
     static let shared = ModelDownload()
+    static let suggested = LocalModel.suggested(physical: ProcessInfo.processInfo.physicalMemory)
+    private(set) var model = UserDefaults.standard.string(forKey: "managedModel")
+        .flatMap(LocalModel.init(rawValue:)) ?? ModelDownload.suggested
+
+    func select(_ choice: LocalModel) {
+        guard task == nil, !LlamaServerRuntime.shared.running, choice != model else { return }
+        status = nil
+        message = ""
+        model = choice
+        UserDefaults.standard.set(choice.rawValue, forKey: "managedModel")
+    }
+
     var status: ModelInstaller.Status?
     var task: Task<Void, Never>?
     var removing = false
     var message = ""
     var fraction = 0.0
 
-    func run(_ selection: ModelInstaller.Selection?) {
-        guard task == nil else { return }
+    func run(_ selection: ModelInstaller.Selection?, for approved: LocalModel) {
+        guard task == nil, model == approved, !LlamaServerRuntime.shared.running else { return }
+        let installer = model.installer
         fraction = 0
         let remove = selection == nil
         removing = remove
@@ -18,18 +31,18 @@ final class ModelDownload {
         task = Task {
             do {
                 if let selection {
-                    try await ModelInstaller.shared.install(selection) { [self] done, total, verifying in
+                    try await installer.install(selection) { [self] done, total, verifying in
                         await update(done, total, verifying)
                     }
                     message = "Download verified."
                 } else {
-                    try await ModelInstaller.shared.remove()
+                    try await installer.remove()
                     message = "Removed local model files."
                 }
             } catch {
                 message = Task.isCancelled ? "Stopped. Resume to continue." : error.localizedDescription
             }
-            status = await ModelInstaller.shared.status()
+            status = await installer.status()
             task = nil
         }
     }
@@ -48,9 +61,19 @@ struct ModelDownloadView: View {
     @State private var removing = false
 
     var body: some View {
+        let model = download.model
+        let catalog = model.catalog
         Text("Downloads stay on this Mac. Starting the local model leaves your saved server settings unchanged.").font(.caption)
-            .task { download.status = await ModelInstaller.shared.status() }
+            .task(id: download.model) {
+                let choice = download.model
+                let state = await choice.installer.status()
+                guard !Task.isCancelled, download.model == choice, download.task == nil else { return }
+                download.status = state
+            }
         if let state = download.status {
+            if model == .compact {
+                Text("Recommended for text. This model missed the visual calibration target in testing. Screenshots stay disabled unless both probes pass.").font(.caption)
+            }
             if state.damaged {
                 Text("Text files are incomplete or changed. Remove them before downloading again.")
             } else if state.installed {
@@ -63,7 +86,7 @@ struct ModelDownloadView: View {
                 }
             } else if !LlamaServerRuntime.shared.running {
                 if !state.installed && !state.damaged {
-                    Toggle("Include F16 vision projector (899 MB)", isOn: $vision)
+                    Toggle("Include F16 vision projector (\(catalog.projector.bytes / 1_000_000) MB)", isOn: $vision)
                 }
                 HStack {
                     if !state.damaged && !state.vision {
@@ -71,18 +94,18 @@ struct ModelDownloadView: View {
                             selection = state.installed ? .projector : vision ? .textAndVision : .text
                             approving = true
                         }
-                        .alert("Download Qwen4 files?", isPresented: $approving) {
-                            Button("Download") { download.run(selection) }
+                        .alert("Download \(model.rawValue)?", isPresented: $approving) {
+                            Button("Download") { download.run(selection, for: model) }
                             Button("Cancel", role: .cancel) {}
                         } message: {
-                            let size = ByteCountFormatter.string(fromByteCount: Int64(selection.bytes), countStyle: .decimal)
-                            Text("Approximately \(size) from huggingface.co/unsloth/Qwen4-35B-A3B-GGUF (Apache 2.0). Revision \(ModelCatalog.qwen.revision). Files stay on this Mac until removed.")
+                            let size = ByteCountFormatter.string(fromByteCount: Int64(selection.bytes(in: catalog)), countStyle: .decimal)
+                            Text("Approximately \(size) from \(catalog.source.absoluteString) (Apache 2.0). Revision \(catalog.revision). Files stay on this Mac until removed.")
                         }
                     }
                     if state.installed || state.partial || state.damaged {
                         Button("Remove files…", role: .destructive) { removing = true }
-                            .alert("Remove all managed Qwen4 files, including partial downloads?", isPresented: $removing) {
-                                Button("Remove", role: .destructive) { download.run(nil) }
+                            .alert("Remove \(model.rawValue) files, including partial downloads?", isPresented: $removing) {
+                                Button("Remove", role: .destructive) { download.run(nil, for: model) }
                                 Button("Cancel", role: .cancel) {}
                             }
                     }
@@ -91,7 +114,7 @@ struct ModelDownloadView: View {
         }
         if !download.message.isEmpty { Text(download.message).font(.callout) }
         if download.status?.installed != true {
-            Link("Model and license", destination: ModelCatalog.qwen.source.appending(path: "tree/\(ModelCatalog.qwen.revision)"))
+            Link("Model and license", destination: catalog.source.appending(path: "tree/\(catalog.revision)"))
         }
     }
 }
