@@ -52,8 +52,9 @@ import Testing
         let access = MCPAccess(connect: { _ in app }, voiceState: { _ in voice.state }, requestKey: { model, key, owner, current in
             await model.requestMCP(key, owner: owner, current: current, read: {
                 // Queue stop during the last focus read, before the worker can drain it.
-                if let queuedStop {
-                    do { try client.write(queuedStop) } catch { Issue.record(error) }
+                if let frame = queuedStop {
+                    queuedStop = nil
+                    do { try client.write(frame) } catch { Issue.record(error) }
                 }
                 return target
             }, post: { key, _ in posts.append(key) })

@@ -156,6 +156,11 @@ final class MascotController {
 
     private func apply() {
         if panel.frame != mascot.frame { panel.setFrame(mascot.frame, display: true) }
+        // This separate panel sits above both the marker and its prompt.
+        if model.visualMarker {
+            if panel.isVisible { panel.orderOut(nil) }
+            return
+        }
         let visible = mascot.isVisible(for: model.status)
         if visible, !panel.isVisible || panel.alphaValue < 1 {
             if !panel.isVisible { panel.alphaValue = 0 }
