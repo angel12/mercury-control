@@ -4,6 +4,17 @@ Based on `7ca2448`. This is a proposed delivery sequence. The [model and agent p
 
 **First milestone:** compare Qwen4 with S1 on the same ambiguous targets, using a configured local server and a simulated desktop. Record the choices without clicking anything. This tests whether a larger model helps before investing in a 36 GB download or giving it control of the desktop.
 
+## Phase three verification
+
+| Issue | User-facing behavior | Verification |
+| --- | --- | --- |
+| #69 | Unresolved explicit clicks can use a calibrated local model. The preview shows the proposed point. Changed displays, windows or consent invalidate approval. | `VisualTargetTests`, `VisualSafetyTests`, `DesktopScenarioTests` and the generated toolbar in the managed benchmark |
+| #70 | A signed MCP client can request redacted observations and locally approved Tab or Escape. Stop and status are session-scoped. | `MCPTests`, `MCPPairingTests` and `scripts/test-mcp.sh` |
+| #71 | Voice profiles and bounded follow-ups are optional. An uncertain speaker must use the wake phrase again. | `WakeSessionTests`, `SpeakerProfileTests`, `SpeechOwnershipTests` and the opt-in synthesized voices |
+| #78 | Mercury installs verified Qwen4 files and supervises a loopback-only llama.cpp process. | `ModelInstallerTests`, `LlamaRuntimeTests` and the [managed benchmark](../README.md#managed-qwen4-on-apple-silicon) |
+
+The hardware benchmark uses generated content. Testing a real UI still requires Screen Recording and Accessibility permission. Speaker accuracy in noisy rooms and event delivery across different apps require separate checks.
+
 ## Delivery order
 
 Each row is an independently reviewable change or a series of small PRs. Work within a wave can overlap. Dependencies in the last column govern when to enable the feature. A partial PR should reference its issue and leave it open until all acceptance criteria pass.

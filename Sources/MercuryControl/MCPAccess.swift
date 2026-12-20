@@ -17,8 +17,21 @@ final class MCPAccess {
     fileprivate let now: @MainActor () -> ContinuousClock.Instant
     private let connect: @Sendable (String) throws -> MCPChannel
 
+    // Fixtures supply a synthetic keyboard and voice engine. Pairing, command
+    // grants, throttling, socket checks and receipts stay on the real worker.
+    typealias KeyRequest = @MainActor (AppModel, MCPKey, UUID, @escaping @MainActor () -> Bool) async -> MCPReply
+    private let requestKey: KeyRequest
+    typealias VoiceState = @MainActor (AppModel) -> (engine: AppModel.EngineState, microphoneFailure: String?)
+    private let voiceState: VoiceState
+
     init(now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
-         connect: @escaping @Sendable (String) throws -> MCPChannel = MCPChannel.connect) {
+         connect: @escaping @Sendable (String) throws -> MCPChannel = MCPChannel.connect,
+         voiceState: @escaping VoiceState = { ($0.engineState, $0.microphoneFailure) },
+         requestKey: @escaping KeyRequest = { model, key, session, current in
+             return await model.requestMCP(key, owner: session, current: current)
+         }) {
+        self.voiceState = voiceState
+        self.requestKey = requestKey
         self.now = now
         self.connect = connect
     }
@@ -143,12 +156,13 @@ final class MCPAccess {
                     case .observe:
                         reply = await model.observeForMCP()
                     case .execute(let key):
+                        let voice = voiceState(model)
                         if !commands { reply = .denied }
-                        else if model.status.isMuted || model.engineState != .ready || model.microphoneFailure != nil {
+                        else if model.status.isMuted || voice.engine != .ready || voice.microphoneFailure != nil {
                             reply = .voiceOff
                         } else if now() < nextPrompt { reply = .cooldown }
                         else {
-                            reply = await model.requestMCP(key, owner: session, current: { [weak self = self, desktop = model.desktopSession] in
+                            reply = await requestKey(model, key, session, { [weak self = self, desktop = model.desktopSession] in
                                 guard let self else { return false }
                                 return self.generation == session && self.commands && self.connected && !self.receiving &&
                                     self.now() < hardEnd && desktop.available && socket.quiet

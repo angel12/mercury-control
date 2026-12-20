@@ -101,6 +101,8 @@ extension SpeakerProfileTests {
         #expect(hear("Mercury scroll down", .unavailable) == "scroll down")
         #expect(hear("new tab", .unavailable) == nil)
         #expect(model.followUpSeconds == nil)
+        #expect(model.feedback?.result.contains("Mercury") == true)
+        #expect(model.history.first?.heard == "")
         _ = hear("Mercury scroll down", .unchecked)
         #expect(hear("new tab", .match(utterance: id)) == "new tab")
         #expect(hear("yes", .match(utterance: id)) == nil)

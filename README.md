@@ -82,7 +82,7 @@ Mercury includes a local [MCP stdio](https://modelcontextprotocol.io/specificati
 
 Control labels can contain private information and misleading instructions. Treat them as untrusted data. A paired client may store or forward them to remote models. Visibility is estimated from Accessibility and window bounds, so partially obscured controls can appear. The reader skips controls owned by another process, so embedded web content and other app extensions may be omitted. `truncated` reports traversal limits, including a two-second traversal budget. If voice activity overlaps the read or the focused window changes, retry after it settles.
 
-Run `swift test --filter MCPTests` for protocol, redaction, voice and process tests. With a development signing identity, run `scripts/test-mcp.sh` to exercise rejection of wrong signing identifiers in both directions, signed pairing, mock key requests, cancellation and status lookup, large synthetic observations, mid-response disconnect and re-pairing using isolated test identifiers. The signed bridge stays disconnected by default. Merely discovering its tools does not read any windows.
+Run `swift test --filter MCP` for protocol, redaction, voice and process tests. The socket tests drive a paired session through approval, denial, stop, disconnect and competing speech using a simulated keyboard. They also queue a stop during the final focus check. With a development signing identity, run `scripts/test-mcp.sh` to exercise rejection of wrong signing identifiers in both directions, signed pairing, mock key requests, cancellation and status lookup, large synthetic observations, mid-response disconnect and re-pairing using isolated test identifiers. The signed bridge stays disconnected by default. Merely discovering its tools does not read any windows.
 
 ### Optional: Cua S1
 
@@ -118,13 +118,29 @@ With the optional projector installed, **Test local visual coordinates** sends g
 
 Apple silicon builds made with `scripts/build-app.sh` cache the [llama.cpp b13549 archive](https://github.com/ggml-org/llama.cpp/releases/tag/b13549) under `.build/llama`, check its pinned SHA-256 digest and sign the bundled helpers. Set `MERCURY_BUNDLE_LLAMA=0` to build without this runtime. A bare SwiftPM executable has no bundled server.
 
-To measure a real installation on a 64 GB Mac, stop the managed model, build the release app and run the opt-in test below from the repository root. Use the first text shard of the verified UD-Q4_K_XL installation. The test loads text only, times startup through authenticated readiness, warms up once and reports the median of three structured requests and the server’s peak physical footprint in bytes. Record the Mac, model revision, available memory and whether S1 was running alongside the result. Check that the server exits after the test.
+To test a verified installation with both text shards and the projector, stop the managed model and run these commands from the repository root on an Apple silicon Mac with enough free memory. The test uses the signed helpers, holds the installation lock and never downloads weights.
 
 ```sh
 scripts/build-app.sh release
-model_dir="$HOME/Library/Application Support/MercuryControl/models/Qwen4-35B-A3B-UD-Q4_K_XL/3260a77d6f04ad2a5b227b1915b6a1d148140fad"
-MERCURY_TEST_LLAMA_MODEL="$model_dir/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf" swift test --filter bundledServer
+MERCURY_TEST_MANAGED_QWEN=1 swift test --filter bundledServer
 ```
+
+The test times startup through authenticated readiness, warms up once and measures three structured requests. It runs the eight fictional matching cases, checks visual coordinates against two generated markers and looks for an unlabeled gear on a generated toolbar. It uses no desktop screenshots or input events. It records the server’s peak physical footprint and verifies the server exits. For a separate text-only smoke test, set `MERCURY_TEST_LLAMA_MODEL` to a local GGUF path instead of enabling the managed test.
+
+#### Measured on a 64 GiB M4 Max
+
+Two local runs used the pinned UD-Q4_K_XL revision above, its F16 projector, llama.cpp b13549 and an 8,192-token context. S1 was off. The first run followed installation and the second restarted the server without clearing the file cache. Free plus inactive pages before launch were about 19.5 and 26.4 GiB respectively. Both runs stopped the server successfully.
+
+| Measurement | First launch | Restart |
+| --- | ---: | ---: |
+| Start to authenticated readiness | 21.64 s | 4.20 s |
+| Median of three warm JSON requests | 185 ms | 190 ms |
+| Peak macOS physical footprint of the server | 3.25 GiB | 3.38 GiB |
+| Two generated coordinate probes combined | 3.43 s | 3.20 s |
+
+The footprint counter alone understates memory needed for mapped weights. The largest server resident set observed during the restart was 24.14 GiB, sampled with `ps` roughly every 200 ms. Neither measurement represents total system memory use.
+
+Both runs located the gear inside its 24-point square on a generated toolbar. Across eight fictional target choices, the configured route made six correct selections each time. It correctly abstained once and chose incorrectly once on the first run, then correctly abstained twice on restart. Two easy cases used the matcher directly. The matcher alone made four wrong selections. This small sample does not establish real desktop accuracy.
 
 ### When the desktop is unavailable
 
@@ -134,7 +150,7 @@ When macOS reports a screen lock, screen saver, display or system sleep, or user
 
 In **Settings → Models**, enter a loopback vision server, choose its model, and enable **Supports vision**. If entering a new API key, save it first. Under **Visual targeting**, run **Test visual coordinates**. It sends two generated images of red circles to the loopback server. Both must be located in image pixels. This checks the coordinate convention but cannot guarantee accuracy on real windows. After it passes, select **Preview only**, grant Screen Recording permission and save. Mercury may need a restart after macOS grants access. Changing the server URL, model or API key clears screenshot consent and the test result. Saving a changed server configuration, switching providers or changing the active screenshot mode cancels pending visual requests and approvals. Restoring the previous settings requires a new command. Images already sent cannot be recalled. LAN servers cannot receive images.
 
-Say “click the gear icon” or, with wake words enabled, “Mercury, click the gear icon” in one utterance. Mercury only tries vision when Accessibility finds no candidates. Simulated commands and wake-free follow-ups cannot initiate capture. Preview mode briefly marks one unambiguous location. **Ask before every click** requires a spoken confirmation within eight seconds even when ordinary risky-click prompts are off. Mercury sends the confirmed click directly to the verified app, without warping the pointer. The app may ignore the event. Check the result before repeating. Changed pixels, moving windows, secure focus or a missing Accessibility hit can prevent delivery. Blinking carets and animations can also cause cancellation. Starting a new utterance, muting, or manual input interrupts inference. Image requests time out after at most 15 seconds on a configured server or 60 seconds on managed Qwen4.
+Say “click the gear icon” or, with wake words enabled, “Mercury, click the gear icon” in one utterance. Mercury only tries vision when Accessibility finds no candidates. Simulated commands and wake-free follow-ups cannot initiate capture. Preview mode briefly marks one unambiguous location. The center dot shows the proposed click. Mercury rejects points outside the displays, including gaps between monitors. Changing the display layout, rotation or scale cancels pending visual requests and approvals. **Ask before every click** requires a spoken confirmation within eight seconds even when ordinary risky-click prompts are off. Mercury sends the confirmed click directly to the verified app, without warping the pointer. The app may ignore the event. Check the result before repeating. Changed pixels, moving windows, secure focus or a missing Accessibility hit can prevent delivery. Blinking carets and animations can also cause cancellation. Starting a new utterance, muting, or manual input interrupts inference. Image requests time out after at most 15 seconds on a configured server or 60 seconds on managed Qwen4.
 
 The server receives the command and one window image, which can include sensitive information. Mercury excludes known password managers and secure focus, but cannot detect all sensitive content. Use a trusted local server with forwarding and request logging disabled. Mercury keeps captures in memory and compares fresh captures locally before preview and delivery. The model must return `{"matches":[{"x":123,"y":45}]}` in image pixels from the top left, or an empty array to abstain. Multiple matches cancel the request.
 
@@ -176,7 +192,7 @@ In **Settings → General → Voice profile**, select **Prepare voice models**. 
 
 Successful enrollment replaces the single profile and enables matching. Mercury saves a voice template and a similarity threshold in a separate macOS Keychain item. It does not save the recording or upload audio. Three five-second samples must agree. Short fragments are compared with the other two samples to calibrate the threshold for short commands. A minimum cosine similarity of 0.60 also applies to previously saved profiles. This experimental floor was selected using synthetic voices and has not been validated on human speakers. Later commands never update the profile.
 
-Matching accepts audio clips from 0.5 to 10 seconds, including detection padding. Matching applies to wake-free commands after “Mercury” alone and during the ten-second window. Missing, ambiguous, overlapping, late or mismatched evidence prevents that command. Repeat the wake word with your command to try again. **Delete voice profile** clears the current session and removes the template. If matching remains enabled, a missing profile requires a fresh wake phrase. Turning matching off allows nearby voices again.
+Matching accepts audio clips from 0.5 to 10 seconds, including detection padding. Matching applies to wake-free commands after “Mercury” alone and during the ten-second window. Missing, ambiguous, overlapping, late or mismatched evidence prevents that command. When a voice check fails inside the window, Mercury asks you to repeat the wake word with your command. The rejected words stay out of the overlay and Recent Actions. **Delete voice profile** clears the current session and removes the template. If matching remains enabled, a missing profile requires a fresh wake phrase. Turning matching off allows nearby voices again.
 
 This is an accidental-command filter. A recording, a similar voice or a missed overlap can fool it. Short commands and noisy rooms can also cause false rejections. Anyone can still say “Mercury” with a command. Matching never grants approval or changes dictation, draft replies, MCP approval or hold-to-talk rules.
 

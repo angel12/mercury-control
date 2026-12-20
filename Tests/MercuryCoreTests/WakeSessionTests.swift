@@ -63,7 +63,7 @@ import MercuryCore
             var session = WakeSession()
             _ = session.receive("Mercury open Safari", at: start, followUps: true, utterance: UUID())
             #expect(session.receive("new tab", at: start, followUps: true, utterance: id,
-                                    requireSpeaker: true, speaker: verdict) == .ignore)
+                                    requireSpeaker: true, speaker: verdict) == .repeatWithWakeWord)
             #expect(session.receive("new tab", at: start, followUps: true, utterance: id,
                                     requireSpeaker: true, speaker: .match(utterance: id)) == .ignore)
         }

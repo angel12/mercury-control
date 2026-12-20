@@ -28,6 +28,7 @@ public enum VisualFailure: String, LocalizedError {
     case unavailable = "Visual targeting needs a local vision model and screenshot permission."
     case permission = "Allow Screen Recording for Mercury in Settings → Models."
     case stale = "The window or its contents changed. Try again."
+    case offscreen = "The target is offscreen. Move the window fully onto a display and try again."
     case invalid = "The vision model returned an invalid location."
     case ambiguous = "Couldn't identify a single visual target."
     case calibration = "The model missed the test marker. Choose a model that reports image pixels."

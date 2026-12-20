@@ -486,6 +486,7 @@ struct ActionExecutor {
         guard original.matches(live), let owner = Self.windowOwner(at: point),
               owner.id == context.window.id, owner.pid == context.window.pid, owner.frame == context.window.frame,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == owner.pid,
+              context.layout == .current, context.layout.supportsPreview(at: point),
               LlamaServerRuntime.shared.visualEndpoint == context.endpoint, context.session.permits(context.generation), stillApproved() else { throw VisualFailure.stale }
         // A pointer warp can reveal a different control. Send one complete
         // pair directly to the verified process without a global fallback.

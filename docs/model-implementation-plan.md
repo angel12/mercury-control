@@ -95,7 +95,7 @@ Each PR is independently mergeable and leaves ordinary commands and S1 working.
 
 ### M6. Visual fallback (#69)
 
-Implemented in `AppModel.performOnScreen` using `VisualTarget.requested`, `VisualWindow` and `VisualFrame.point`. The route requires explicit speech, no AX candidate, loopback consent and a successful two-image pixel test. Confirm mode always needs fresh voice approval. Live image inference and event delivery compatibility remain to be verified.
+Implemented in `AppModel.performOnScreen` using `VisualTarget.requested`, `VisualWindow` and `VisualFrame.point`. The route requires explicit speech, no AX candidate, loopback consent and a successful two-image pixel test. Confirm mode always needs fresh voice approval. Managed Qwen4 located a generated toolbar icon in two runs. Live app event delivery and physical multi-display compatibility still require manual testing.
 
 Original scope
 - Entered only from `Route.visual`: an unresolved explicit click, the feature on, and a local vision-capable provider that passes `EgressPolicy` for `.screenshot`.
@@ -134,7 +134,7 @@ M numbers identify work packages. Follow the companion planâ€™s waves. Start M1â
 
 - **Port squatting on loopback.** Another local process could take the port and receive prompts. Confirm the listener is our child process before the first request, in addition to the API key.
 - **`llama-server` distribution.** Apple silicon builds bundle pinned b13549 with a companion process guard. The archive is checksummed and helpers are signed inside the app. The README describes the opt-out and on-device test.
-- **Qwen4 verification.** The manifest pins the two text shards and optional F16 projector. A small instruction model exercises the packaged server. Full Qwen4 runtime measurements and visual calibration still require the installed model. Each launch starts with screenshot access off.
+- **Qwen4 verification.** The manifest pins the two text shards and optional F16 projector. A small instruction model exercises the packaged server. The [M4 Max results](../README.md#measured-on-a-64-gib-m4-max) cover the full verified installation, projector and generated visual probes. Each launch starts with screenshot access off.
 - **Memory.** Qwen4 beside Parakeet, S1 and gaze may not fit comfortably below 64 GB. The recommender must be able to say "model-free", and the runtime unloads on pressure.
 - **Partial transcripts cost ASR time.** Re-transcribing can delay the final transcript and erase the gain. M8 ships behind a flag with the measurement as its exit criterion.
 - **Schema adherence varies by server.** A network endpoint may ignore `response_format`; `TargetValidator` and `AgentAction` decoding are the enforcement, not the server.
