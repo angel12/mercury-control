@@ -36,7 +36,25 @@ struct OverlayView: View {
                     .transition(.opacity)
             }
 
-            if model.followUpSeconds != nil {
+            if model.visualMarker, let marker = model.highlight {
+                // Only the display containing the center owns the prompt, even
+                // when the highlight straddles a screen boundary.
+                if globalFrame.contains(CGPoint(x: marker.midX, y: marker.midY)) {
+                    let above = marker.midY >= globalFrame.midY
+                    Group {
+                        if let prompt = model.confirmationPrompt {
+                            ConfirmBubble(prompt: prompt)
+                        } else if let feedback = model.feedback {
+                            FeedbackBubble(feedback: feedback)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 40)
+                    .frame(maxHeight: max(0, screenFrame.height / 2 - 24))
+                    .clipped()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: above ? .top : .bottom)
+                }
+            } else if model.followUpSeconds != nil {
                 TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                     if let seconds = model.followUpSeconds {
                         Label("Follow-ups · \(seconds)s", systemImage: "mic.fill")
@@ -48,7 +66,7 @@ struct OverlayView: View {
                 .padding(.bottom, 30)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
-            if let rect = mascotRect, mascot.isVisible(for: status) {
+            if !model.visualMarker, let rect = mascotRect, mascot.isVisible(for: status) {
                 MascotCallout(model: model, caption: caption, mascot: rect, screen: screenFrame.size)
             }
         }
@@ -57,6 +75,8 @@ struct OverlayView: View {
         .animation(.spring(duration: 0.35), value: model.confirmationPrompt)
         .animation(.easeOut(duration: 0.15), value: model.highlight)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        // Never animate a previous callout or marker across the new target.
+        .transaction { if model.visualMarker { $0.disablesAnimations = true; $0.animation = nil } }
         .ignoresSafeArea()
     }
 }

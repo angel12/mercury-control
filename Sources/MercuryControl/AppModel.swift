@@ -1756,7 +1756,7 @@ final class AppModel {
         case .dismissed: show(Feedback(heard: text, result: "Follow-up window closed", succeeded: true))
         case .repeatWithWakeWord:
             // Record the retry message with a blank transcript. The speech may belong to someone else.
-            show(Feedback(heard: "", result: "Voice not matched. Say “Mercury” with your command.", succeeded: false))
+            show(Feedback(heard: "", result: "Please repeat your command starting with “Mercury”.", succeeded: false))
         case .needsWakeWord: show(Feedback(heard: text, result: "Say “Mercury, start dictation” to keep typing", succeeded: false))
         case .ignore: break
         }

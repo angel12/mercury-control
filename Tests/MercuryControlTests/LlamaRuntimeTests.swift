@@ -293,6 +293,9 @@ import Testing
             try #require(provider.capabilities.contains(.vision))
             let report = try await ModelComparison.run(provider: provider, scorer: nil)
             print(report.summary)
+            let score = report.configured
+            #expect(!ModelComparison.scenes.isEmpty)
+            #expect(score.hits + score.wrong + score.correctSkips + score.missed == ModelComparison.scenes.count)
             let calibration = ContinuousClock.now
             try await runtime.calibrate()
             #expect(runtime.endpoint?.pixelTestPassed == true)
@@ -313,7 +316,7 @@ import Testing
             $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
         }
         try #require(code == 0)
-        print("llama.cpp load \(load), median warm request \(samples.sorted()[1]), peak footprint \(info.ri_lifetime_max_phys_footprint) bytes")
+        print("llama.cpp load \(load), median warm request \(samples.sorted()[1]), peak footprint (\(managed ? "text and vision" : "text only")) \(info.ri_lifetime_max_phys_footprint) bytes")
         runtime.stop()
         try await wait { kill(pid, 0) != 0 }
         await #expect(throws: ModelError.unavailable) { try await provider.complete(.init(prompt: "unused")) }
