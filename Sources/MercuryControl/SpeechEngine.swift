@@ -27,7 +27,7 @@ actor SpeechEngine {
     private let segmentation = VadSegmentationConfig(minSilenceDuration: 0.45, maxSpeechDuration: 14)
     /// Chunks kept from before the detector fires, so the first syllable isn't clipped.
     private let preRollChunks = 2
-    private var preRoll: [[Float]] = []
+    private var preRoll: [(samples: [Float], start: ContinuousClock.Instant)] = []
     private var utterance: [Float] = []
     private var speaking = false
     private var speechStart: ContinuousClock.Instant?
@@ -194,14 +194,17 @@ actor SpeechEngine {
         utterance = []
     }
 
-    func beginHold(_ id: UUID) async {
+    func beginHold(_ id: UUID, at pressedAt: ContinuousClock.Instant = .now) async {
         guard holdMode else { return }
         let interrupted = currentHold != nil
         let previous = utterance
+        let previousStart = speechStart
         currentHold = id
-        utterance = interrupted ? [] : preRoll.flatMap { $0 }
+        // Include buffered audio and keep the previous hold's own timestamp on rapid repress.
+        speechStart = interrupted ? pressedAt : min(pressedAt, preRoll.first?.start ?? pressedAt)
+        utterance = interrupted ? [] : preRoll.flatMap { $0.samples }
         preRoll = []
-        if interrupted { await recognize(previous) }
+        if interrupted, let previousStart { await recognize(previous, spokenAt: previousStart) }
     }
 
     func endHold(_ id: UUID) async {
@@ -221,11 +224,12 @@ actor SpeechEngine {
         guard captureCutoff.map({ capturedAt >= $0 }) ?? true else { return }
         if holdMode {
             if let currentHold {
+                speechStart = min(speechStart ?? capturedAt, capturedAt)
                 utterance.append(contentsOf: chunk)
                 if utterance.count > 30 * VadManager.sampleRate { await endHold(currentHold) } // held far too long
                 return
             }
-            preRoll.append(chunk)
+            preRoll.append((chunk, capturedAt))
             if preRoll.count > preRollChunks { preRoll.removeFirst() }
             return
         }
@@ -251,7 +255,7 @@ actor SpeechEngine {
             let onset = result.event?.sampleIndex ?? state.processedSamples
             let lead = max(0, state.processedSamples - onset)
             speechStart = capturedAt - .seconds(Double(lead) / Double(VadManager.sampleRate))
-            utterance = preRoll.flatMap { $0 } + chunk
+            utterance = preRoll.flatMap { $0.samples } + chunk
             continuation.yield(.speechStarted)
         case .speechEnd where speaking:
             await finishUtterance()
@@ -266,7 +270,7 @@ actor SpeechEngine {
         }
 
         guard captureCutoff.map({ capturedAt >= $0 }) ?? true else { return }
-        preRoll.append(chunk)
+        preRoll.append((chunk, capturedAt))
         if preRoll.count > preRollChunks { preRoll.removeFirst() }
     }
 
@@ -299,12 +303,12 @@ actor SpeechEngine {
         speaking = false
         let samples = utterance
         utterance = []
-        let onset = holdMode ? nil : speechStart
+        guard let onset = speechStart else { return }
         speechStart = nil
-        await recognize(samples, spokenAt: onset ?? .now)
+        await recognize(samples, spokenAt: onset)
     }
 
-    private func recognize(_ samples: [Float], spokenAt: ContinuousClock.Instant = .now) async {
+    private func recognize(_ samples: [Float], spokenAt: ContinuousClock.Instant) async {
         let endedAt = Date()
         let utteranceID = UUID()
         continuation.yield(.speechEnded)

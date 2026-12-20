@@ -59,9 +59,9 @@ extension ModelEndpoint {
 
     /// This capability only exists inside the generated-image test. No
     /// screenshot provider is created until the user saves a passing result.
-    func testCoordinates(key: String) async throws {
+    func testCoordinates() async throws {
         guard try resolve().locality == .loopback, vision, !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ModelError.endpoint }
-        let token = try await resolvedKey(key, secrets: ModelKeychain())
+        let token = try await resolvedKey("", secrets: ModelKeychain())
         let probe = try OpenAICompatibleProvider(self, key: token, imageConsent: true)
         try await VisualCalibration.check(probe)
     }
@@ -185,6 +185,8 @@ struct ModelSettings: View {
                 Section("Visual targeting") {
                     Text("For unmatched “click …” commands, send the spoken request and focused window image to this local server. Windows may contain sensitive information. A loopback proxy can forward images. Only use a trusted server with forwarding disabled. Mercury keeps captures in memory.").font(.caption)
                     Button("Test visual coordinates") { run(.calibrate) }
+                        .disabled(!key.isEmpty)
+                    if !key.isEmpty { Text("Save the API key before testing visual coordinates.").font(.caption) }
                     Text("Sends two generated images of red circles, without capturing the screen. A passing pixel test is required to enable screenshots.").font(.caption)
                     Picker("Window screenshots", selection: $endpoint.visualMode) {
                         Text("Off").tag(ModelEndpoint.VisualMode?.none)
@@ -325,9 +327,11 @@ struct ModelSettings: View {
                     if action == .save && endpoint.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         throw ModelError.endpoint
                     }
+                    var saved = endpoint
                     if action == .forget || !key.isEmpty {
-                        self.endpoint.pixelTestPassed = nil
-                        self.endpoint.visualMode = nil
+                        saved.pixelTestPassed = nil
+                        saved.visualMode = nil
+                        self.endpoint = saved
                         try runtime.revokeConfiguredVision(for: account)
                         try await Task.detached {
                             try ModelKeychain().store(action == .forget ? nil : key, for: account)
@@ -335,14 +339,13 @@ struct ModelSettings: View {
                     }
                     self.key = ""
                     if action == .save {
-                        try runtime.saveConfiguredEndpoint(endpoint)
-                        self.endpoint = endpoint
+                        try runtime.saveConfiguredEndpoint(saved)
                         status = "Settings saved."
                     } else { status = "Key removed." }
                 case .calibrate:
                     self.endpoint.pixelTestPassed = nil
                     self.endpoint.visualMode = nil
-                    try await endpoint.testCoordinates(key: key)
+                    try await endpoint.testCoordinates()
                     try Task.checkCancellation()
                     self.endpoint.pixelTestPassed = true
                     status = "Pixel test passed. Choose a screenshot mode and save."

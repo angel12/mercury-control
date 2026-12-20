@@ -74,10 +74,10 @@ private final class ModelServer: Sendable {
 
 @Suite struct ModelProviderTests {
     @Test(arguments: [200, 206])
-    func installerRejectsMissingContentRange(_ status: Int) async throws {
+    func installerRequiresPartialStatusAndContentRange(_ status: Int) async throws {
         let server = try ModelServer()
         defer { server.stop() }
-        let endpoint = try await server.start(status: status, body: "abcd")
+        let endpoint = try await server.start(status: status, body: "abcd", contentRange: status == 200 ? "bytes 4-7/12" : nil)
         let url = try #require(URL(string: endpoint.address))
         await #expect(throws: ModelInstaller.Failure.invalidRange) {
             try await ModelInstaller.download(url, 4..<8, 12)

@@ -25,9 +25,10 @@ import Testing
     }
     await engine.setHoldMode(true)
     let first = UUID(), next = UUID()
-    await engine.beginHold(first)
+    let began = ContinuousClock.now - .seconds(2)
+    await engine.beginHold(first, at: began)
     await engine.process([1, 2])
-    let repress = Task { await engine.beginHold(next) }
+    let repress = Task { await engine.beginHold(next, at: began + .seconds(1)) }
     for await _ in started {}
     await engine.enqueueSimulation("typed")
     gate.finish()
@@ -40,9 +41,11 @@ import Testing
     await engine.enqueueSimulation("done")
     var commands: [String] = []
     var ids = Set<UUID>()
+    var starts: [ContinuousClock.Instant] = []
     for await event in engine.events {
         switch event {
-        case .transcript(let text, _, _, let id, _, _):
+        case .transcript(let text, _, _, let id, let start, _):
+            starts.append(start)
             ids.insert(id)
             commands.append(text)
         case .simulated(let text): commands.append(text)
@@ -51,6 +54,7 @@ import Testing
         if commands.last == "done" { break }
     }
     #expect(ids.count == 2)
+    #expect(starts == [began, began + .seconds(1)])
     #expect(commands == ["12", "typed", "3", "done"])
 }
 

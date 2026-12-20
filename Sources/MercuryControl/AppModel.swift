@@ -524,6 +524,7 @@ final class AppModel {
         releaseTask?.cancel()
         switch event {
         case .began:
+            let pressedAt = ContinuousClock.now
             holdActive = true
             updateMicrophone() // opens the mic now; Bluetooth headsets take ~0.5 s to switch
             let id = UUID()
@@ -531,7 +532,7 @@ final class AppModel {
             Task { [speechReset] in
                 await speechReset?.value
                 guard holdActive, holdID == id, desktopSession.available else { return }
-                await speech.beginHold(id)
+                await speech.beginHold(id, at: pressedAt)
             }
             send(.speechStarted)
             prefetchSnapshot()
@@ -1294,7 +1295,11 @@ final class AppModel {
                 try await Task.sleep(for: .milliseconds(100))
                 guard let updated = await KeyboardFocus.read(), focus.sameDestination(updated),
                       KeyboardFocus.verifiedEdit(before: focus.value, selection: focus.selection,
-                                                 inserted: typing, after: updated.value) else { throw ActionExecutor.Failure.focusLost }
+                                                 inserted: typing, after: updated.value) else {
+                    show(Feedback(heard: heard, result: "Couldn’t verify the typed text. Return wasn’t sent. Check the field before retrying.", succeeded: false))
+                    send(.actionFinished)
+                    return
+                }
                 focus = updated
             }
             try ActionExecutor.checkInput()

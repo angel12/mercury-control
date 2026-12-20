@@ -14,7 +14,7 @@ final class MCPAccess {
     private(set) var approval: Approval?
     private var grant: (at: ContinuousClock.Instant, queued: Bool)?
     var connected: Bool { grant != nil }
-    private let now: @MainActor () -> ContinuousClock.Instant
+    fileprivate let now: @MainActor () -> ContinuousClock.Instant
     private let connect: @Sendable (String) throws -> MCPChannel
 
     init(now: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
@@ -203,7 +203,7 @@ struct MCPSettings: View {
                     Text("Reported launcher: \(launcher). This may be a wrapper. Mercury verifies only the bridge.").font(.caption)
                     if let approval = model.mcp.approval {
                         TimelineView(.periodic(from: .now, by: 1)) { _ in
-                            let remaining = ContinuousClock.now.duration(to: approval.deadline).components
+                            let remaining = model.mcp.now().duration(to: approval.deadline).components
                             let seconds = max(0, remaining.seconds + (remaining.attoseconds > 0 ? 1 : 0))
                             Text("Approval expires in \(seconds)s").monospacedDigit()
                         }
