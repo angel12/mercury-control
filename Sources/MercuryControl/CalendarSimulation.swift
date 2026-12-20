@@ -12,6 +12,7 @@ final class CalendarSimulation {
     private(set) var stage = Stage.desktop {
         didSet { stageSince = now() }
     }
+    let startedAt: ContinuousClock.Instant
     private(set) var stageSince: ContinuousClock.Instant
     private(set) var paused = false
     var onFinish: ((String) -> Void)?
@@ -31,6 +32,7 @@ final class CalendarSimulation {
         self.sleepUntil = sleepUntil
         self.now = now
         let start = now()
+        startedAt = start
         stageSince = start
         session = AgentSession(start: start)
     }
@@ -71,7 +73,7 @@ final class CalendarSimulation {
                 let resolved = try await makeProvider()
                 guard let self, current(), !Task.isCancelled else { return }
                 provider = resolved
-                advance()
+                if !paused { advance() }
             } catch {
                 guard let self, current() else { return }
                 stop((error as? ModelError)?.rawValue ?? "Model unavailable.", reason: .failed)
@@ -103,10 +105,10 @@ final class CalendarSimulation {
 
     // A pause retires the proposal, but keeps the original clock and step count.
     func pause() {
-        guard current(), !paused, provider != nil else { return }
+        guard current(), !paused else { return }
         paused = true
         generation = UUID()
-        worker?.cancel()
+        if provider != nil { worker?.cancel() }
         session.correct()
         if case .approval(let name) = stage { stage = .review(name) }
         stageSince = now()

@@ -6,7 +6,7 @@ import Testing
 
 /// The scene owns all OS effects. No AppModel.start(), microphone, AX reads or model helper.
 @MainActor
-private final class DesktopScene: TargetScorer {
+final class DesktopScene: TargetScorer {
     var windows: [Int: [ScreenElement]] = [:]
     var focus = 1
     var time = ContinuousClock.now

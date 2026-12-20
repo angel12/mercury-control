@@ -56,7 +56,7 @@ struct OverlayView: View {
                 }
             } else if let task = model.voiceSimulation {
                 VStack(spacing: 5) {
-                    Text("Calendar simulation · Step \(task.session.steps) of 12").font(.headline)
+                    Text("Calendar simulation · Step \(task.session.steps) of \(AgentSession.stepLimit)").font(.headline)
                     Text(task.voicePrompt)
                     Text(model.listeningMode == .alwaysOn ? "Start replies with “Mercury”. Say “Mercury, stop task” to exit." : "Hold to reply. Say “stop task” to exit.")
                         .font(.caption)

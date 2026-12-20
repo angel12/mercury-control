@@ -41,7 +41,9 @@ private actor Script: ModelProvider {
 
     @Test func voiceSimulationRequiresAddressedSpeechAndFreshApproval() async throws {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
-        let app = AppModel(listeningDefaults: defaults)
+        let scene = DesktopScene()
+        scene.window(1, ["Task Manager", "Approve simulation"])
+        let app = scene.model(listeningDefaults: defaults)
         let model = Script(["11", "20", "31", "40", "50"])
         app.simulationProvider = { model }
         let start = "Mercury, task simulate lunch with Sam"
@@ -51,6 +53,10 @@ private actor Script: ModelProvider {
         await speak(start)
         #expect(app.voiceSimulation == nil)
         app.voiceSimulationEnabled = true
+        app.simulationSheetPresented = true
+        await speak(start)
+        #expect(app.voiceSimulation == nil)
+        app.simulationSheetPresented = false
         await app.dispatchAcceptedTranscript(start)
         await speak("task simulate lunch with Sam")
         #expect(app.voiceSimulation == nil)
@@ -59,6 +65,16 @@ private actor Script: ModelProvider {
         try await wait { run.stage == .recipient }
         let reply = await app.observeForMCP { Issue.record("Unexpected observation"); return .unavailable }
         guard case .busy = reply else { Issue.record("MCP should be busy"); return }
+        let key = await app.requestMCP(.tab, owner: UUID(), current: { true }, read: {
+            Issue.record("Unexpected focus read")
+            return nil
+        })
+        guard case .busy = key else { Issue.record("MCP key should be busy"); return }
+        for control in ["stop", "mute"] {
+            await speak(control)
+            await speak("Mercury, " + control, at: run.startedAt - .seconds(1))
+        }
+        #expect(!app.status.isMuted && run.stage == .recipient)
         await speak("Mercury, Sam Lee")
         try await wait { run.stage == .approval("Sam Lee") }
         let previous = run.stageSince
@@ -72,14 +88,21 @@ private actor Script: ModelProvider {
         #expect(run.stage == .approval("Sam Patel"))
         await speak("Mercury, approve simulation")
         #expect(run.session.stopped == .completed && app.voiceSimulation == nil)
+        await speak("Mercury, approve the simulation")
+        await speak("Mercury, approof simulation")
+        #expect(scene.events.isEmpty)
+        await speak("Task Manager")
+        #expect(scene.delivered == [1])
     }
 
     @Test func voicePauseRetiresInferenceAndStopOwnsSpeech() async throws {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
-        let app = AppModel(listeningDefaults: defaults)
+        defaults.set(ListeningMode.holdToTalk.rawValue, forKey: "listeningMode")
+        let scene = DesktopScene()
+        scene.window(1, ["Mail"])
+        let app = scene.model(listeningDefaults: defaults)
         app.voiceSimulationEnabled = true
-        app.requireWakeWord = true
-        let model = Script(["wait", "21", "30", "41"])
+        let model = Script(["wait", "21", "30", "41", "50", "60"])
         app.simulationProvider = { model }
         func speak(_ phrase: String) async {
             await app.dispatchAcceptedTranscript(phrase, addressedVoice: true, spokenAt: .now)
@@ -91,13 +114,23 @@ private actor Script: ModelProvider {
         let deadline = run.session.deadline
         await speak("pause task")
         await speak("click Mail")
+        #expect(scene.events.isEmpty)
         await model.release()
         await retired?.value
         #expect(run.paused && run.progress.isEmpty)
         await speak("resume task")
         try await wait { run.stage == .recipient }
         #expect(run.session.steps == 4 && run.session.deadline == deadline)
-        await speak("stop")
+        await speak("Sam Lee")
+        try await wait { run.stage == .approval("Sam Lee") }
+        let oldPrompt = run.stageSince
+        await speak("pause task")
+        await speak("resume task")
+        try await wait { run.stage == .approval("Sam Lee") }
+        #expect(await model.calls == 6)
+        await app.dispatchAcceptedTranscript("approve simulation", addressedVoice: true, spokenAt: oldPrompt)
+        #expect(run.active)
+        await app.dispatchAcceptedTranscript("stop", addressedVoice: true, spokenAt: oldPrompt)
         #expect(run.session.stopped == .cancelled && app.voiceSimulation == nil)
     }
 

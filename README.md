@@ -126,7 +126,7 @@ To try it hands-free, start a managed local model and enable **Allow voice simul
 
 - Say “Sam Lee” or “Sam Patel” when prompted. Then say “approve simulation”, “decline” or “change recipient”. A plain “yes” cannot approve.
 - Say “pause task” or “resume task” to pause or continue within the same 90 seconds. Resuming requests a fresh proposal before approval.
-- Say “stop task” to exit. Muting, locking the desktop or turning off voice simulation also stops the task. Other commands stay out of desktop routing while the task is active, and MCP requests for observations or keys are busy.
+- Say “stop task” to exit. Muting, locking the desktop or turning off voice simulation also stops the task. Other commands stay out of desktop routing while the task is active, and MCP cannot observe or request keys. Close the Settings simulation before starting a voice run.
 
 To exercise this scenario with an installed model, add `MERCURY_TEST_CALENDAR=1` to one of the managed test commands below. The test chooses Sam Lee and declines the simulated invitation.
 

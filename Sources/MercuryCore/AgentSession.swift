@@ -12,6 +12,7 @@ public struct AgentSession: Sendable {
         public let request: Arbiter.Request
     }
 
+    public static let stepLimit = 12
     public let deadline: ContinuousClock.Instant
     public private(set) var steps = 0
     public private(set) var stopped: Stop?
@@ -44,7 +45,7 @@ public struct AgentSession: Sendable {
     public mutating func observe(goal: String, app: String, buttons: [String],
                                  at now: ContinuousClock.Instant) throws -> Observation {
         try check(at: now)
-        guard steps < 12 else { stop(.stepLimit); throw Stop.stepLimit }
+        guard steps < Self.stepLimit else { stop(.stepLimit); throw Stop.stepLimit }
         guard (1...Arbiter.maxOptions).contains(buttons.count) else { stop(.stale); throw Stop.stale }
         steps += 1
         let id = UUID()

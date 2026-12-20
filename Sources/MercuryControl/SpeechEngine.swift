@@ -155,7 +155,11 @@ actor SpeechEngine {
     nonisolated static func rescoredTranscript(raw: String, candidate: String) -> String {
         for text in [raw, candidate] {
             let words = CommandParser.normalizedWords(text)
-            if containsApproval(words) || words.contains("task") {
+            let taskControl = zip(words, words.dropFirst()).contains {
+                ($0 == "task" && $1 == "simulate") ||
+                    ($1 == "task" && ["stop", "cancel", "pause", "resume"].contains($0))
+            }
+            if containsApproval(words) || taskControl {
                 return raw
             }
         }

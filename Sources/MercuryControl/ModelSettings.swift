@@ -105,7 +105,6 @@ struct ModelSettings: View {
     @Bindable var model: AppModel
     private let runtime = LlamaServerRuntime.shared
     @State private var report = ""
-    @State private var simulateTask = false
     @State private var advice = ""
 
     private static func memoryHeadroom() -> UInt64 {
@@ -274,8 +273,10 @@ struct ModelSettings: View {
                     Button("Stop voice simulation") { run.stop() }
                 }
                 Text("Send fictional Calendar controls to the selected model. No screen access, real clicks or invitations.").font(.caption)
-                Button("Simulate lunch with Sam…") { simulateTask = true }
-                    .disabled(operation != nil || (runtime.managedSelected && runtime.state != .ready))
+                Button("Simulate lunch with Sam…") {
+                    if model.voiceSimulation == nil { model.simulationSheetPresented = true }
+                }
+                    .disabled(model.voiceSimulation != nil || operation != nil || (runtime.managedSelected && runtime.state != .ready))
             }
             Section("Synthetic comparison") {
                 Text("Send fictional targets to the selected server and compare with the matcher and local S1 if ready. No real screen data or clicks.").font(.caption)
@@ -305,7 +306,7 @@ struct ModelSettings: View {
             .disabled(operation != nil)
         }
         .formStyle(.grouped)
-        .sheet(isPresented: $simulateTask) {
+        .sheet(isPresented: $model.simulationSheetPresented) {
             CalendarSimulationView {
                 if runtime.managedSelected { return try runtime.provider() }
                 return try await endpoint.provider(key: key)
@@ -323,6 +324,7 @@ struct ModelSettings: View {
         }
         .task(id: ModelDownload.shared.status) { await refreshCapacity() }
         .onDisappear {
+            model.simulationSheetPresented = false
             if canCancel { operation?.cancel() }
             if !key.isEmpty {
                 endpoint.pixelTestPassed = nil

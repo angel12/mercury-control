@@ -745,6 +745,7 @@ final class AppModel {
             if !voiceSimulationEnabled { voiceSimulation?.stop() }
         }
     }
+    var simulationSheetPresented = false
     private(set) var voiceSimulation: CalendarSimulation?
     @ObservationIgnored var simulationProvider: @MainActor () throws -> any ModelProvider = {
         try LlamaServerRuntime.shared.provider()
@@ -765,10 +766,12 @@ final class AppModel {
             body = text
             eligible = addressedVoice && (requireWakeWord || listeningMode == .holdToTalk)
         }
-        let phrase = CommandParser.normalizedWords(body).joined(separator: " ")
+        let words = CommandParser.normalizedWords(body)
+        let phrase = words.joined(separator: " ")
         if let run = voiceSimulation {
             wakeSession.close()
-            guard let spokenAt else { return true }
+            // Stop and mute belong to the whole run, even if a step finished mid-speech.
+            guard eligible, let spokenAt, spokenAt >= run.startedAt else { return true }
             if CommandParser.parse(body, plugins: []) == .mute {
                 if !status.isMuted { send(.toggleMute) }
                 return true
@@ -777,7 +780,7 @@ final class AppModel {
                 run.stop()
                 return true
             }
-            guard eligible, spokenAt >= run.stageSince else { return true }
+            guard spokenAt >= run.stageSince else { return true }
             switch phrase {
             case "pause", "pause task": run.pause()
             case "resume", "resume task": run.resume()
@@ -792,18 +795,24 @@ final class AppModel {
             return true
         }
         // A delayed task control must never resolve to a desktop click.
-        if phrase == "approve simulation" ||
+        if (words.contains("simulation") && SpeechEngine.containsApproval(words)) ||
             (voiceSimulationEnabled && ["stop task", "pause task", "resume task", "cancel task"].contains(phrase)) {
             return true
         }
         let start = "task simulate lunch with sam"
-        guard phrase == start || (voiceSimulationEnabled && (phrase == "task" || phrase.hasPrefix("task "))) else {
+        guard words.starts(with: ["task", "simulate"]) else {
             return false
         }
         wakeSession.close()
-        guard voiceSimulationEnabled, eligible, spokenAt != nil, phrase == start,
-              pendingSend == nil, pendingConfirmation == nil, !status.isMuted, !desktopSession.suspended else {
-            show(Feedback(heard: "", result: "Task unavailable. Enable voice simulation in Models and say “Mercury, task simulate lunch with Sam”.", succeeded: false))
+        guard eligible, spokenAt != nil, !status.isMuted, !desktopSession.suspended else { return true }
+        let refusal: String?
+        if !voiceSimulationEnabled { refusal = "Enable voice simulation in Settings → Models." }
+        else if simulationSheetPresented { refusal = "Close the Calendar simulation in Settings first." }
+        else if pendingSend != nil || pendingConfirmation != nil { refusal = "Finish the pending request first." }
+        else if phrase != start { refusal = "Say “Mercury, task simulate lunch with Sam”." }
+        else { refusal = nil }
+        if let refusal {
+            show(Feedback(heard: "", result: refusal, succeeded: false))
             return true
         }
         let run = CalendarSimulation()
