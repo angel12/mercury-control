@@ -241,18 +241,14 @@ final class CalendarSimulation {
             }
             guard let self, generation == token, current(), !Task.isCancelled else { return }
             do {
-                guard let index = try session.consume(proposal, from: observation, at: now()) else {
+                guard let index = try session.consume(proposal, from: observation, expectedIndex: expected, at: now()) else {
                     progress.append("No valid target. Observing again.")
                     advance()
                     return
                 }
-                let label = buttons[index]
-                if index != expected { progress.append("No progress after choosing " + label) }
-                else if case .approval(let name) = next { progress.append("Proposed inviting " + name) }
-                else { progress.append(label) }
-                // A wrong choice leaves this fixture unchanged. Observe it
-                // again so a repeated action trips the no-progress guard.
-                if index == expected { stage = next }
+                if case .approval(let name) = next { progress.append("Proposed inviting " + name) }
+                else { progress.append(buttons[index]) }
+                stage = next
                 advance()
             } catch { finish(error) }
         }

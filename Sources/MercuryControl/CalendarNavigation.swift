@@ -244,6 +244,12 @@ final class CalendarNavigation {
                 stop("Calendar accepted the navigation commands.", success: true)
             } catch is ActivationFailed {
                 stop("Couldn’t bring Apple Calendar forward. Open it and try again.")
+            } catch AgentSession.Stop.stalled {
+                stop("Stopped. The model couldn’t identify the requested Calendar control.")
+            } catch AgentSession.Stop.stepLimit {
+                stop("Calendar navigation reached the step limit.")
+            } catch AgentSession.Stop.expired {
+                stop("Calendar navigation timed out.")
             } catch {
                 stop("Stopped. Check Calendar’s \(mode.rawValue) and Today controls.")
             }
@@ -354,9 +360,9 @@ final class CalendarNavigation {
         let revision = transition
         try Task.checkCancellation()
         try token.check()
-        progress("Calendar · Choosing “\(action.label)”…")
         let observation = try session.observe(goal: "Press " + action.label, app: "Calendar",
-                                               buttons: mode.controls.map(\.label), at: .now)
+                                               buttons: current.mode.controls.map(\.label), at: .now)
+        progress("Step \(session.steps) of \(AgentSession.stepLimit) · Choosing “\(action.label)”…")
         try token.check()
         let task = Task { [token] in
             try await TargetProposal.ask(provider, request: observation.request) { !token.stopped }
@@ -367,12 +373,23 @@ final class CalendarNavigation {
         try Task.checkCancellation()
         try token.check()
         guard revision == transition else { return nil }
-        let proposal = try result.get()
-        guard let index = try session.consume(proposal, from: observation, at: .now),
-              mode.controls[index] == action else { throw AgentSession.Stop.stalled }
+        // Only malformed replies can be retried. A refusal, a conflicting
+        // choice, or a transport failure ends navigation before any press.
+        let proposal: TargetProposal?
+        do { proposal = try result.get() }
+        catch TargetProposal.Failure.invalid { proposal = nil }
+        let choice = try session.consume(proposal, from: observation, at: .now)
+        if let choice {
+            guard current.mode.controls[choice] == action else { throw AgentSession.Stop.stalled }
+        } else {
+            guard proposal == nil else { throw AgentSession.Stop.stalled }
+            progress("Invalid model reply. Rechecking Calendar controls…")
+        }
         let fresh = try await desktop.read(current.window, current.mode)
         guard revision == transition else { return nil }
         guard current.matches(fresh) else { throw AgentSession.Stop.stale }
-        return fresh
+        // Returning nil makes the loop issue new IDs without resetting the
+        // session failure counter. The toolbar must match even for this retry.
+        return choice == nil ? nil : fresh
     }
 }

@@ -251,7 +251,7 @@ private actor Script: ModelProvider {
         #expect(await model.calls == 5)
     }
 
-    @Test(arguments: [["10", "20"], ["none", "none"], ["999", "11"]])
+    @Test(arguments: [["10", "20"], ["none", "none"], ["999", "11"], ["10", "none"], ["999", "20"]])
     func stallsAndInvalidIDs(_ answers: [String]) async throws {
         let run = CalendarSimulation()
         let model = Script(answers)

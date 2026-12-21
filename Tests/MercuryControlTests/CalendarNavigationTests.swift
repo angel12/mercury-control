@@ -31,6 +31,7 @@ private actor NavigationProvider: ModelProvider {
         let id = try #require(ids.first)
         ids.removeFirst()
         await beforeReply(id)
+        if id == "malformed" { return "{invalid" }
         return #"{"target":"\#(id)"}"#
     }
 }
@@ -551,16 +552,42 @@ actor NavigationFixture {
         #expect(await fixture.pressed == [.view(.month)])
     }
 
+    @Test func invalidRepliesRecoverWithFreshIDsWithoutReplayingPresses() async throws {
+        let fixture = NavigationFixture()
+        let run = CalendarNavigation(token: InputInterlock())
+        // A valid Month choice breaks the failure streak. Its ID cannot
+        // authorize the next action, so Today also needs a fresh proposal.
+        let provider = NavigationProvider(["malformed", "20", "20", "41"])
+        try await run.navigate(provider: provider, desktop: await fixture.desktop) { _ in }
+        #expect(await fixture.pressed == [.view(.month), .today])
+        #expect(await provider.remaining == 0)
+    }
+
+    @Test func changedToolbarPreventsSecondProposal() async throws {
+        let fixture = NavigationFixture(.replaced)
+        let provider = NavigationProvider(["999", "20"])
+        let run = CalendarNavigation(token: InputInterlock())
+        await #expect(throws: AgentSession.Stop.stale) {
+            try await run.navigate(provider: provider, desktop: fixture.desktop) { _ in }
+        }
+        #expect(await provider.remaining == 1)
+        #expect(await fixture.pressed.isEmpty)
+    }
+
     @Test(arguments: ["none", "11", "999", "remote", "expired"])
     func rejectedBeforeDelivery(_ mode: String) async {
         let fixture = NavigationFixture()
-        let provider = NavigationProvider([mode], locality: mode == "remote" ? .network(host: "example.com") : .managedLocal)
+        let provider = NavigationProvider([mode, "10", "30"], locality: mode == "remote" ? .network(host: "example.com") : .managedLocal)
         let start = ContinuousClock.now - .seconds(mode == "expired" ? 91 : 0)
         do {
             try await CalendarNavigation(token: InputInterlock(), start: start).navigate(provider: provider, desktop: await fixture.desktop) { _ in }
             Issue.record("Unexpected navigation")
-        } catch {}
+        } catch let reason as AgentSession.Stop {
+            let expected: AgentSession.Stop = mode == "remote" ? .failed : mode == "expired" ? .expired : .stalled
+            #expect(reason == expected)
+        } catch { Issue.record("Unexpected failure: \(error)") }
         #expect(await fixture.pressed.isEmpty)
         if mode == "remote" || mode == "expired" { #expect(await fixture.reads == 0) }
+        else { #expect(await provider.remaining == (mode == "999" ? 1 : 2)) }
     }
 }

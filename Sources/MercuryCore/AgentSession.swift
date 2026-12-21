@@ -57,16 +57,17 @@ public struct AgentSession: Sendable {
         return Observation(revision: id, request: .init(goal: goal, app: app, axTree: tree, options: options))
     }
 
-    /// Consume once, including failed proposals. A second failure or an
-    /// unchanged screen with the same proposed action ends the task.
+    /// A well-formed choice that misses the required control also counts
+    /// towards the two-failure limit. Never return it for delivery.
     public mutating func consume(_ proposal: TargetProposal?, from observation: Observation,
-                                 at now: ContinuousClock.Instant) throws -> Int? {
+                                 expectedIndex: Int? = nil, at now: ContinuousClock.Instant) throws -> Int? {
         try check(at: now)
         guard observation.revision == revision else { throw Stop.stale }
         revision = nil
         let request = observation.request
         guard case .target(let id) = proposal,
-              let index = request.options.dropLast().firstIndex(where: { $0.id == String(id) }) else {
+              let index = request.options.dropLast().firstIndex(where: { $0.id == String(id) }),
+              expectedIndex == nil || index == expectedIndex else {
             failures += 1
             if failures >= 2 { stop(.stalled); throw Stop.stalled }
             return nil
