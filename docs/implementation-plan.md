@@ -61,7 +61,7 @@ A temporary harness ran the draft’s real Accessibility insertion in disposable
 
 The review window can open a guest-free .ics file with an explicitly selected app. The Swift tests exercise stale confirmation, pending speech, uncertain submission, duplicate prevention and guest-field routing. A separate local check verified the two installed signatures, the destination paths and temporary file cleanup with Launch Services simulated.
 
-Live import remains open. With a disposable calendar, confirm **Open in…** separately for each app. Record whether the app imports immediately or asks first. Verify the title, date, start and duration, then focus the empty guest field and say “Mercury, fill invitee”. Verify suggestions without choosing a recipient or sending. Remove only the disposable events.
+Live .ics import verification is deferred and is optional for Phase 4. To check it later with a disposable calendar, confirm **Open in…** separately for each app. Record whether the app imports immediately or asks first. Verify the title, date, start and duration, then focus the empty guest field and say “Mercury, fill invitee”. Verify suggestions without choosing a recipient or sending. Remove only the disposable events.
 
 ### Repeat the live checks
 
