@@ -36,7 +36,7 @@ Each row is an independently reviewable change or a series of small PRs. Work wi
 
 ## Wave 4 verification
 
-The Calendar task has three distinct paths. The local model can navigate Day, Week and Month with Accessibility. Scheduling uses a fixed grammar, an editable draft and a local Create Event button. The name is title text only. Recipient selection and invitation approval use fictional contacts in simulation. Mercury cannot send actual invitations.
+The Calendar task has three distinct paths. The local model can navigate Day, Week and Month with Accessibility. Scheduling uses a fixed grammar, an editable draft and a local Create Event button. The local event writer keeps the name in the title. During draft review, “fill invitee” can insert that name into a focused Calendar Invitees or Outlook Attendees field. The editor handles contact search, selection and sending. Mercury’s own recipient selection and invitation approval use fictional contacts in simulation.
 
 | Check | Evidence on the 64 GiB M4 Max |
 |---|---|
@@ -52,6 +52,10 @@ The following checks used temporary test harnesses on the same Mac. The default 
 - **Microphone and draft.** A signed build captured three prompted commands through the default microphone and ran cached Parakeet Ultra and the wake gate. The combined scheduling command activated Calendar and prepared lunch for noon. The correction to 1 PM matched on the third attempt. It invalidated the pending confirmation, and invoking that stale confirmation produced zero writes. “Stop task” discarded the draft. This used timed recording windows and an in-memory event writer. It did not test continuous listening or send an invitation.
 - **Real toolbar.** Managed Qwen3.5 9B selected Day, Week and Month in that order, each followed by Today. Calendar accepted all six Accessibility presses. Fresh reads confirmed the requested views. Calendar showed December 20 in Day view and December 2026 in Week and Month views. The original Month view was restored. Mercury itself checks view selection, not the displayed date.
 - **Physical takeover.** A signed build held a real model reply for Day before returning it to the navigation task. Moving the mouse over Calendar stopped the task. The provider then returned the delayed reply and Calendar remained in Month view. This exercised AppKit input monitoring in the running app. The command-line runner alone gave no reliable takeover result.
+
+### Live invitee search, 20 December 2026
+
+A temporary harness ran the draft’s real Accessibility insertion in disposable event editors. Outlook exposed its empty Attendees field as “Add required people” without an AXEnabled attribute. Inserting “Sam” produced two matches. Apple Calendar exposed “Add Invitees”. One edit reported an uncertain result although the text appeared. After clearing the field, inserting “Jo” produced inline completion and a list of matches. No suggestion was accepted or invitation sent. Both test events were discarded. These checks started after speech recognition.
 
 ### Repeat the live checks
 

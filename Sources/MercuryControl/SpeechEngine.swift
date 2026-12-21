@@ -1,6 +1,7 @@
 import FluidAudio
 import MercuryCore
 import Foundation
+import Synchronization
 
 /// Voice detection + Parakeet transcription. Feed it microphone chunks with `process(_:)`;
 /// it emits start/end events and one transcript per utterance on `events`.
@@ -10,7 +11,7 @@ actor SpeechEngine {
         case speechStarted(UUID)
         case discarded(UUID)
         case partial(String, utterance: UUID)
-        case speechEnded
+        case speechEnded(UUID, InviteeField?)
         /// `seconds` is the time spent transcribing; `speechEndedAt` is when the detector
         /// decided the utterance was over (stamped here, not when the event is handled).
         case transcript(String, seconds: TimeInterval, speechEndedAt: Date, utterance: UUID, spokenAt: ContinuousClock.Instant, speaker: WakeSession.Speaker)
@@ -20,6 +21,8 @@ actor SpeechEngine {
     nonisolated let events: AsyncStream<Event>
     private let continuation: AsyncStream<Event>.Continuation
     private let log = Log("speech")
+
+    nonisolated let captureInvitee = Mutex(false)
 
     private var vad: VadManager?
     private var asr: AsrManager?
@@ -201,7 +204,7 @@ actor SpeechEngine {
             if containsApproval(words) || taskControl { return raw }
             let body = if case .command(let command) = WakeWord.match(text) { command } else { text }
             let phrase = CommandParser.normalizedWords(body).joined(separator: " ")
-            if CalendarToolbar.ViewMode.correction(phrase) != nil || CalendarDraft.Correction(phrase) != nil {
+            if phrase == "fill invitee" || CalendarToolbar.ViewMode.correction(phrase) != nil || CalendarDraft.Correction(phrase) != nil {
                 return raw
             }
             switch CommandParser.parse(body, plugins: []) {
@@ -374,7 +377,9 @@ actor SpeechEngine {
 
     private func recognize(_ samples: [Float], spokenAt: ContinuousClock.Instant, id utteranceID: UUID) async {
         let endedAt = Date()
-        continuation.yield(.speechEnded)
+        // Bind focus before queueing. The consumer may still be routing an earlier command.
+        let field = captureInvitee.withLock { $0 } ? InviteeField.capture() : nil
+        continuation.yield(.speechEnded(utteranceID, field))
         guard !samples.isEmpty, asr != nil || recognizer != nil else {
             // Even a hold released before the first audio buffer needs a terminal event.
             continuation.yield(.transcript("", seconds: 0, speechEndedAt: endedAt, utterance: utteranceID,

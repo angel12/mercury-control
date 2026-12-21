@@ -405,7 +405,7 @@ final class AppModel {
         navigate: { [weak self] name, text in await self?.openAgentOrApp(name, heard: text) },
         press: { [executor] in try await executor.targetedPress($0, handle: $1, confirmed: $2) },
         scoring: { [s1] in s1.state == .ready ? (s1, s1.mode) : nil },
-        confirmRiskyClicks: { [weak self] in self?.confirmRiskyClicks ?? true })
+        confirmRiskyClicks: { [weak self] in self?.confirmRiskyClicks ?? true }, invitee: .live)
 
     private let log = Log("app")
 
@@ -721,7 +721,9 @@ final class AppModel {
         // Retire even dropped results, but keep accepted speech pending through routing.
         defer {
             switch event {
-            case .transcript(_, _, _, let id, _, _), .failed(_, let id), .discarded(let id): pendingSpeech.resolve(id)
+            case .transcript(_, _, _, let id, _, _), .failed(_, let id), .discarded(let id):
+                calendarDraft?.retireInvitee(id)
+                pendingSpeech.resolve(id)
             default: break
             }
         }
@@ -746,9 +748,10 @@ final class AppModel {
                 text = body
             } else { text = raw }
             speculation.prepare(text, id: id, mode: desktop.scoring()?.1 ?? .off)
-        case .speechEnded:
+        case .speechEnded(let id, let field):
             gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
             send(.speechEnded)
+            calendarDraft?.captureInvitee(id, field: field)
         case .failed(let message, let id):
             log.error(message)
             if let active = pendingSpeech.latest, active != id { return }
@@ -806,7 +809,12 @@ final class AppModel {
             if !voiceSimulationEnabled { voiceSimulation?.stop() }
         }
     }
-    private(set) var calendarDraft: CalendarDraftReview?
+    private(set) var calendarDraft: CalendarDraftReview? {
+        didSet {
+            let enabled = calendarDraft != nil && injectedDesktop == nil
+            speech.captureInvitee.withLock { $0 = enabled }
+        }
+    }
     var calendarDraftEnabled: Bool {
         didSet {
             listeningDefaults.set(calendarDraftEnabled, forKey: "calendarDraftEnabled")
@@ -833,7 +841,7 @@ final class AppModel {
 
     // While a task owns speech, even an unrecognized reply stays out of desktop routing.
     func routeVoiceTask(_ text: String, addressedVoice: Bool,
-                                 spokenAt: ContinuousClock.Instant?) -> Bool {
+                         spokenAt: ContinuousClock.Instant?, utterance: UUID? = nil) async -> Bool {
         guard calendarDraftEnabled || calendarDraft != nil || calendarNavigationEnabled || calendarNavigation != nil || voiceSimulation != nil ||
               text.localizedCaseInsensitiveContains("task") ||
               text.localizedCaseInsensitiveContains("simulation") else { return false }
@@ -864,7 +872,13 @@ final class AppModel {
                 return true
             }
             if let calendarDraft {
-                calendarDraft.handle(phrase, spokenAt: spokenAt)
+                if phrase == "fill invitee" {
+                    if let driver = desktop.invitee {
+                        await calendarDraft.fillInvitee(spokenAt: spokenAt, utterance: utterance, driver: driver)
+                    }
+                } else {
+                    calendarDraft.handle(phrase, spokenAt: spokenAt)
+                }
                 return true
             }
             if let navigation = calendarNavigation {
@@ -898,7 +912,7 @@ final class AppModel {
             return true
         }
         // A delayed task control must never resolve to a desktop click.
-        if (calendarDraftEnabled && CalendarDraft.Correction(phrase) != nil) ||
+        if (calendarDraftEnabled && (phrase == "fill invitee" || CalendarDraft.Correction(phrase) != nil)) ||
             (calendarNavigationEnabled && CalendarToolbar.ViewMode.correction(phrase) != nil) ||
             (words.contains("simulation") && SpeechEngine.containsApproval(words)) ||
             ((calendarDraftEnabled || voiceSimulationEnabled || calendarNavigationEnabled) && ["stop task", "pause task", "resume task", "cancel task"].contains(phrase)) {
@@ -1019,7 +1033,7 @@ final class AppModel {
         voiceGeneration &+= 1
         activeInput = InputInterlock.current
         defer { activeInput = nil }
-        if !dictating, routeVoiceTask(text, addressedVoice: addressedVoice, spokenAt: spokenAt) {
+        if !dictating, await routeVoiceTask(text, addressedVoice: addressedVoice, spokenAt: spokenAt, utterance: utterance) {
             send(.actionFinished)
             return
         }
