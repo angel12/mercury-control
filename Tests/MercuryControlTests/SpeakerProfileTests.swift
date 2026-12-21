@@ -6,18 +6,6 @@ import Synchronization
 @testable import MercuryControl
 
 @Suite struct SpeakerProfileTests {
-    private func audio(_ voice: String, _ text: String) async throws -> [Float] {
-        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".aiff")
-        defer { try? FileManager.default.removeItem(at: path) }
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-        process.arguments = ["-v", voice, "-o", path.path, text]
-        try process.run()
-        process.waitUntilExit()
-        try #require(process.terminationStatus == 0)
-        return try AudioConverter().resampleAudioFile(path)
-    }
-
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MERCURY_TEST_SPEAKER"] == "1"))
     @MainActor func syntheticVoices() async throws {
         let encoder = SpeakerEncoder()
@@ -26,18 +14,18 @@ import Synchronization
         let vault = SpeakerVault(store: MemorySecrets())
         let matching = SpeakerMatching(vault: vault)
         await matching.prepare(download: false)
-        var passage = try await audio("Samantha", SpeakerSettings.passage)
+        var passage = try syntheticAudio("Samantha", SpeakerSettings.passage)
         passage += [Float](repeating: 0, count: max(0, 240_000 - passage.count))
         try await matching.enroll(Array(passage.prefix(240_000)))
         let restored = SpeakerMatching(vault: vault)
         await restored.prepare(download: false)
         #expect(restored.enrolled)
-        let command = try await audio("Samantha", "Open a new tab.")
+        let command = try syntheticAudio("Samantha", "Open a new tab.")
         for phrase in ["New tab", "Scroll down", "Next window", "Switch to Safari", "Move left", "Show downloads", "Open settings", "Go back"] {
-            let enrolled = try await audio("Samantha", phrase)
+            let enrolled = try syntheticAudio("Samantha", phrase)
             #expect(await restored.verdict(enrolled, id: id) == .match(utterance: id))
             for voice in ["Daniel", "Karen"] {
-                let different = try await audio(voice, phrase)
+                let different = try syntheticAudio(voice, phrase)
                 let result = await restored.verdict(different, id: id)
                 #expect(result == .mismatch)
             }

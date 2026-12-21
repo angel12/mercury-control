@@ -29,6 +29,19 @@ final class InputInterlock: Sendable {
         await $current.withValue(token) { await work() }
     }
 
+    /// Calendar work continues after the utterance monitor is removed. Watch
+    /// both Mercury and other apps, and tear down both monitors on setup failure.
+    @MainActor func installCalendarMonitors(onInterrupt: @escaping @Sendable () -> Void) throws -> [Any] {
+        guard AXIsProcessTrusted() else { throw ActionExecutor.Failure.needsAccessibility }
+        let monitors = [install(onInterrupt: onInterrupt), install(local: true, onInterrupt: onInterrupt)].compactMap { $0 }
+        guard !stopped else {
+            for monitor in monitors { NSEvent.removeMonitor(monitor) }
+            if !AXIsProcessTrusted() { throw ActionExecutor.Failure.needsAccessibility }
+            throw ActionExecutor.Failure.interrupted
+        }
+        return monitors
+    }
+
     /// Install synchronously when handing off to a longer-lived task.
     @MainActor func install(local: Bool = false, onInterrupt: @escaping @Sendable () -> Void) -> Any? {
         let token = self

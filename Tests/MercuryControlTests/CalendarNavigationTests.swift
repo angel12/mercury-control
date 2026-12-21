@@ -190,6 +190,51 @@ actor NavigationFixture {
         #expect(app.calendarDraft == nil && app.calendarNavigation == nil && scene.events.isEmpty)
     }
 
+    // Run the real recognizer and wake gate without microphone input or a live event store.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MERCURY_TEST_CALENDAR_SPEECH"] == "1"))
+    func spokenSchedulingWorkflow() async throws {
+        let scene = DesktopScene()
+        var desktop = await NavigationFixture().desktop
+        desktop.open = { _, _ in
+            scene.events.append("open")
+            return .init(pid: 4001, id: 1, frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        }
+        scene.calendar = (desktop, NavigationProvider([]))
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        defaults.set(true, forKey: "requireWakeWord")
+        let app = scene.model(listeningDefaults: defaults)
+        app.calendarDraftEnabled = true
+        app.calendarNavigationEnabled = true
+        let engine = try await cachedHoldEngine(speculation: true)
+        func hear(_ phrase: String) async throws {
+            let samples = try syntheticAudio("Samantha", phrase)
+            let id = UUID()
+            await engine.beginHold(id)
+            await engine.process(samples)
+            await engine.endHold(id)
+            for await event in engine.events {
+                await app.handle(event)
+                switch event {
+                case .transcript(_, _, _, let owner, _, _):
+                    try #require(owner == id)
+                    return
+                case .failed(let message, _): Issue.record("Recognition failed: \(message)"); return
+                default: continue
+                }
+            }
+        }
+        try await hear(scheduleLunch)
+        let review = try #require(app.calendarDraft)
+        defer { review.stop() }
+        try await waitFor { !review.openingCalendar }
+        #expect(review.draft.title == "Lunch with Sam" && review.canExport)
+        let noon = try #require(review.draft.start)
+        try await hear("Mercury, change time to one PM")
+        #expect(review.draft.start == noon.addingTimeInterval(3600))
+        try await hear("Mercury, stop task")
+        #expect(app.calendarDraft == nil && scene.events == ["open"])
+    }
+
     enum Scheduling: CaseIterable { case review, stop, takeover, disable, failed, denied, interrupted }
 
     @Test(arguments: Scheduling.allCases)

@@ -132,7 +132,9 @@ To draft without opening Calendar, enable just **Settings → Models → Allow l
   - **Export .ics…** saves a file without requesting Calendar permission. The file includes the name in plain text. Open it in Calendar to import the event yourself.
 - Changing the name, time or duration cancels any pending creation or export dialog. Clarifications and edits share the original 90-second deadline. If you click Save while Mercury is processing speech, review the result and export again. The desktop overlay omits the draft details. Saying “Mercury, stop task”, muting, locking the Mac or turning off drafts discards the in-memory draft. Mercury ignores other voice commands and blocks MCP observation and key requests during review.
 
-Run `swift test --filter 'Calendar(Event|Draft)Tests'` to check drafting, confirmation and export using an in-memory event writer.
+Run `swift test --filter 'Calendar(Event|Draft|Navigation|Simulation)Tests'` for the Calendar scenarios. They use a simulated desktop and an in-memory event writer. The default tests need no Calendar permission, microphone or model downloads.
+
+To test recognition with Parakeet Ultra already cached, run `MERCURY_TEST_CALENDAR_SPEECH=1 swift test --filter spokenSchedulingWorkflow` in an unlocked macOS session. The test uses the Samantha system voice to synthesize the scheduling request, a time correction and a stop command. It checks the wake word, draft and cancellation without opening Calendar or creating an event.
 
 ### Calendar navigation (experimental)
 

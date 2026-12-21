@@ -195,14 +195,15 @@ final class CalendarNavigation {
         progress = paused ? "Calendar navigation paused." : "Checking Calendar controls…"
     }
 
-    private var monitor: Any?
+    private var monitors: [Any] = []
     private(set) var worker: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private var finish: ((String, Bool) -> Void)?
 
     func stop(_ message: String = "Calendar navigation stopped.", success: Bool = false) {
         token.interrupt()
-        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        for monitor in monitors { NSEvent.removeMonitor(monitor) }
+        monitors.removeAll()
         inference?.cancel()
         delivery?.cancel()
         worker?.cancel()
@@ -225,8 +226,16 @@ final class CalendarNavigation {
             self?.stop("Calendar navigation timed out.")
         }
         if fixture == nil {
-            monitor = token.install { [weak self] in
-                Task { @MainActor in self?.stop() }
+            do {
+                monitors = try token.installCalendarMonitors { [weak self] in
+                    Task { @MainActor in self?.stop() }
+                }
+            } catch ActionExecutor.Failure.needsAccessibility {
+                stop("Allow Mercury Control in System Settings → Privacy & Security → Accessibility.")
+                return
+            } catch {
+                stop("Couldn’t monitor input. Calendar navigation stopped.")
+                return
             }
         }
         let desktop = fixture ?? Desktop(

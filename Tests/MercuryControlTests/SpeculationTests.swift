@@ -114,25 +114,10 @@ import Testing
     @Test(.enabled(if: ProcessInfo.processInfo.environment["MERCURY_TEST_SPECULATION"] != nil))
     func benchmarkEarlyMatching() async throws {
         let enabled = ProcessInfo.processInfo.environment["MERCURY_TEST_SPECULATION"] == "on"
-        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".aiff")
-        defer { try? FileManager.default.removeItem(at: file) }
-        let say = Process()
-        say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-        say.arguments = ["-v", "Samantha", "-r", "195", "-o", file.path, "Click Settings"]
-        try say.run()
-        say.waitUntilExit()
-        try #require(say.terminationStatus == 0)
-        var clip = try AudioConverter().resampleAudioFile(file)
+        var clip = try syntheticAudio("Samantha", "Click Settings", rate: 195)
         try #require(clip.count <= 20480)
         clip += Array(repeating: 0, count: 20480 - clip.count)
-        let asr = AsrManager(config: .default)
-        try await asr.loadModels(AsrModels.loadFromCache(version: .ultra))
-        let engine = SpeechEngine(speculation: enabled) { samples in
-            var state = TdtDecoderState.make(decoderLayers: await asr.decoderLayerCount)
-            let result = try await asr.transcribe(samples, decoderState: &state)
-            return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        await engine.setHoldMode(true)
+        let engine = try await cachedHoldEngine(speculation: enabled)
         let scene = DesktopScene()
         scene.window(1, ["Settings"] + (1...64).map { "Option \($0)" })
         let app = scene.model(earlyMatching: enabled)

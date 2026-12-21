@@ -180,15 +180,17 @@ final class CalendarDraftReview {
         guard finish != nil, launch == nil else { return }
         let token = InputInterlock(checkConsole: fixture == nil)
         if fixture == nil {
-            guard AXIsProcessTrusted() else { complete(.needsAccessibility); return }
-            let interrupt: @Sendable () -> Void = { [weak self] in
-                Task { @MainActor in
-                    if self?.openingCalendar == true { self?.stop() }
+            do {
+                monitors = try token.installCalendarMonitors { [weak self] in
+                    Task { @MainActor in
+                        if self?.openingCalendar == true { self?.stop() }
+                    }
                 }
-            }
-            monitors = [token.install(onInterrupt: interrupt), token.install(local: true, onInterrupt: interrupt)].compactMap { $0 }
-            guard !token.stopped else {
-                complete(AXIsProcessTrusted() ? .activationFailed : .needsAccessibility)
+            } catch ActionExecutor.Failure.needsAccessibility {
+                complete(.needsAccessibility)
+                return
+            } catch {
+                complete(.activationFailed)
                 return
             }
         }
