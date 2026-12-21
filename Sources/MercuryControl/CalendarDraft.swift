@@ -111,14 +111,26 @@ struct CalendarDraft {
 }
 
 @MainActor @Observable
+final class PendingSpeech {
+    private var ids: Set<UUID> = []
+    var isEmpty: Bool { ids.isEmpty }
+
+    func begin(_ id: UUID) { ids.insert(id) }
+    func resolve(_ id: UUID) { ids.remove(id) }
+    func reset() { ids.removeAll() }
+}
+
+@MainActor @Observable
 final class CalendarDraftReview {
+    private let speech: PendingSpeech
     private(set) var draft: CalendarDraft
     private(set) var error: String?
     private var panel: NSSavePanel?
     private var timer: Task<Void, Never>?
     private var finish: ((Bool) -> Void)?
 
-    init(_ draft: CalendarDraft, finish: @escaping (Bool) -> Void) {
+    init(_ draft: CalendarDraft, speech: PendingSpeech, finish: @escaping (Bool) -> Void) {
+        self.speech = speech
         self.draft = draft
         self.finish = finish
         timer = Task { [weak self, deadline = draft.deadline] in
@@ -127,12 +139,9 @@ final class CalendarDraftReview {
         }
     }
 
-    // Recognition can overlap a second hold. Only retire the matching utterance.
-    private var pendingSpeech: Set<UUID> = []
-    var resolvingSpeech: Bool { !pendingSpeech.isEmpty }
-
-    func speechStarted(_ id: UUID) { pendingSpeech.insert(id) }
-    func speechResolved(_ id: UUID) { pendingSpeech.remove(id) }
+    var canExport: Bool {
+        finish != nil && panel == nil && speech.isEmpty && ContinuousClock.now < draft.deadline
+    }
 
     func stop() { complete(exported: false) }
 
@@ -156,7 +165,7 @@ final class CalendarDraftReview {
     }
 
     func export(revision: UUID) {
-        guard finish != nil, !resolvingSpeech, panel == nil, revision == draft.revision, ContinuousClock.now < draft.deadline else { return }
+        guard canExport, revision == draft.revision else { return }
         error = nil
         let sheet = NSSavePanel()
         sheet.allowedContentTypes = [UTType(filenameExtension: "ics") ?? .data]
@@ -178,7 +187,7 @@ final class CalendarDraftReview {
     func commit(revision: UUID, now: ContinuousClock.Instant = .now, write: (Data) throws -> Void) rethrows {
         guard finish != nil, draft.revision == revision else { return }
         guard now < draft.deadline else { stop(); return }
-        guard !resolvingSpeech else {
+        guard speech.isEmpty else {
             error = "Speech was still being processed. Review the draft and export again."
             return
         }

@@ -343,6 +343,8 @@ final class AppModel {
     }
     let permissions = PermissionsModel()
     let s1 = S1Service()
+    // A second hold can start before the first transcript opens a draft.
+    let pendingSpeech = PendingSpeech()
     private let holdKey = HoldKeyMonitor()
     /// Hold-to-talk opens the microphone only while the key is held (and until the last words
     /// are transcribed).
@@ -473,6 +475,7 @@ final class AppModel {
         speculation.discard()
         voiceContextID = UUID()
         calendarDraft?.stop()
+        pendingSpeech.reset()
         voiceSimulation?.stop()
         calendarNavigation?.stop()
         cancelEnrollment()
@@ -548,11 +551,11 @@ final class AppModel {
             updateMicrophone() // opens the mic now; Bluetooth headsets take ~0.5 s to switch
             let id = UUID()
             holdID = id
-            calendarDraft?.speechStarted(id)
+            pendingSpeech.begin(id)
             Task { [speechReset] in
                 await speechReset?.value
                 guard holdActive, holdID == id, desktopSession.available else {
-                    calendarDraft?.speechResolved(id)
+                    pendingSpeech.resolve(id)
                     return
                 }
                 await speech.beginHold(id, at: pressedAt)
@@ -572,7 +575,7 @@ final class AppModel {
             }
         case .cancelled:
             let id = holdID
-            calendarDraft?.speechResolved(id)
+            pendingSpeech.resolve(id)
             releaseTask = Task {
                 await speech.cancelHold(id)
                 guard !Task.isCancelled else { return }
@@ -717,7 +720,7 @@ final class AppModel {
         guard !enrolling, desktopSession.available else { return }
         switch event {
         case .speechStarted(let id):
-            calendarDraft?.speechStarted(id)
+            pendingSpeech.begin(id)
             send(.speechStarted)
             prefetchSnapshot(id: id)
         case .partial(let raw, let id):
@@ -733,7 +736,7 @@ final class AppModel {
             gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
             send(.speechEnded)
         case .failed(let message, let id):
-            calendarDraft?.speechResolved(id)
+            pendingSpeech.resolve(id)
             log.error(message)
             if let active = speculation.utterance, active != id { return }
             speculation.discard()
@@ -748,7 +751,7 @@ final class AppModel {
             speechEndedAt = Date()
             await perform(text, utterance: id)
         case .transcript(let text, let seconds, let endedAt, let utterance, let spokenAt, let speaker):
-            defer { calendarDraft?.speechResolved(utterance) }
+            defer { pendingSpeech.resolve(utterance) }
             guard session.accepts(endedAt: endedAt, capturedAt: spokenAt) else {
                 if speculation.utterance == utterance { speculation.discard() }
                 send(.actionFinished)
@@ -916,7 +919,7 @@ final class AppModel {
                 show(Feedback(heard: "", result: "Say “Mercury, task draft lunch with Sam tomorrow at noon”.", succeeded: false))
                 return true
             }
-            calendarDraft = CalendarDraftReview(draft) { [weak self] exported in
+            calendarDraft = CalendarDraftReview(draft, speech: pendingSpeech) { [weak self] exported in
                 guard let self else { return }
                 calendarDraft = nil
                 session.invalidateEarlierSpeech(at: Date())

@@ -11,15 +11,18 @@ import Testing
         let zone = try #require(TimeZone(identifier: "America/Denver"))
         let draft = try #require(CalendarDraft(words: CommandParser.normalizedWords(request), now: now, zone: zone))
         let data = draft.iCalendar(stamp: now)
-        let file = String(decoding: data, as: UTF8.self)
+        let file = try #require(String(data: data, encoding: .utf8))
         #expect(file.contains("DTSTART:20260308T180000Z\r\nDTEND:20260308T190000Z\r\n"))
         #expect(file.contains("SUMMARY:Lunch with Sam\r\n"))
         #expect(file.hasSuffix("END:VEVENT\r\nEND:VCALENDAR\r\n"))
         #expect(!file.contains("ATTENDEE") && !file.contains("ORGANIZER") && !file.contains("METHOD:"))
         let name = String(repeating: "é", count: 27)
         let longest = try #require(CalendarDraft(words: CommandParser.normalizedWords("task draft lunch with " + name + " tomorrow at noon")))
-        let lines = String(decoding: longest.iCalendar(), as: UTF8.self).components(separatedBy: "\r\n")
-        #expect(lines.map { $0.utf8.count }.max() == 73)
+        let multibyte = try #require(String(data: longest.iCalendar(), encoding: .utf8))
+        #expect(multibyte.contains("SUMMARY:" + longest.title + "\r\n"))
+        for output in [file, multibyte] {
+            #expect(output.components(separatedBy: "\r\n").allSatisfy { $0.utf8.count <= 75 })
+        }
     }
 
     @Test func draftRequiresBoundedRequest() {
@@ -75,23 +78,38 @@ import Testing
         #expect(app.history.allSatisfy { !$0.heard.contains("Sam") && !$0.result.contains("Sam") })
     }
 
-    @Test func exportWaitsForAllSpeechAndRequiresAnotherClick() throws {
-        let draft = try #require(CalendarDraft(words: CommandParser.normalizedWords(request)))
-        let review = CalendarDraftReview(draft) { _ in }
-        defer { review.stop() }
+    @Test func draftInheritsOverlappingSpeechBeforeReview() async throws {
+        let app = DesktopScene().model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        app.calendarDraftEnabled = true
         let first = UUID(), second = UUID()
-        review.speechStarted(first)
-        review.speechStarted(second)
-        review.speechResolved(first)
+        app.pendingSpeech.begin(first)
+        app.pendingSpeech.begin(second)
+        await app.dispatchAcceptedTranscript("Mercury, " + request, addressedVoice: true, spokenAt: .now, utterance: first)
+        let review = try #require(app.calendarDraft)
+        defer { review.stop() }
+        app.pendingSpeech.resolve(first)
+        let revision = review.draft.revision
+        #expect(!review.canExport)
+        app.pendingSpeech.resolve(second)
+        #expect(review.canExport)
+        // Speech starts after the panel opened but before the write.
+        let third = UUID()
+        app.pendingSpeech.begin(third)
         var writes = 0
-        review.commit(revision: draft.revision) { _ in writes += 1 }
-        #expect(writes == 0 && review.resolvingSpeech)
-        review.correct("make it an hour", spokenAt: draft.startedAt + .seconds(1))
-        review.correct("change time to noon", spokenAt: draft.startedAt + .seconds(2))
-        review.speechResolved(second)
-        #expect(writes == 0 && review.draft.revision == draft.revision)
-        review.commit(revision: draft.revision) { _ in writes += 1 }
-        #expect(writes == 1)
+        review.commit(revision: revision) { _ in writes += 1 }
+        app.pendingSpeech.resolve(third)
+        #expect(writes == 0 && review.canExport)
+        review.commit(revision: revision) { _ in writes += 1 }
+        #expect(writes == 1 && !review.canExport)
+    }
+
+    @Test func unchangedCorrectionsKeepRevisionAndRetireEarlierSpeech() throws {
+        var draft = try #require(CalendarDraft(words: CommandParser.normalizedWords(request)))
+        let original = draft.revision
+        draft.correct("make it an hour", spokenAt: draft.startedAt + .seconds(1))
+        draft.correct("change time to noon", spokenAt: draft.startedAt + .seconds(3))
+        draft.correct("change time to one PM", spokenAt: draft.startedAt + .seconds(2))
+        #expect(draft.revision == original)
     }
 
     @Test(arguments: ["stop", "lock", "mute", "disable", "timeout"])
