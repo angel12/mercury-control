@@ -959,6 +959,7 @@ final class AppModel {
                 let message = switch outcome {
                 case .needsAccessibility: "Allow Mercury Control in System Settings → Privacy & Security → Accessibility."
                 case .activationFailed: "Couldn’t bring Apple Calendar forward. Open it and try again."
+                case .handedOff: "Mercury stopped. Check the event in your calendar app."
                 case .discarded: "Calendar draft discarded."
                 case .exported: "Calendar file exported. No invitations sent."
                 case .added: "Event added to Calendar. No invitations sent."

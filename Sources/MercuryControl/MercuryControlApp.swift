@@ -158,6 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        CalendarEditor.cleanUp()
         model.cancelEnrollment()
         model.mcp.disconnect()
         LlamaServerRuntime.shared.stop()

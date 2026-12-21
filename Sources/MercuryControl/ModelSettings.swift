@@ -151,6 +151,47 @@ struct ModelSettings: View {
     @State private var canCancel = false
     @State private var operation: Task<Void, Never>?
 
+    @ViewBuilder
+    private func calendarActions(_ review: CalendarDraftReview, revision: UUID) -> some View {
+        switch review.calendarStep {
+        case .idle:
+            Text("Choose an app to open the event details, save directly without guests, or export a file.").font(.caption)
+            HStack {
+                Menu("Open in…") {
+                    ForEach(CalendarEditor.allCases, id: \.self) { editor in
+                        Button(editor.rawValue) { review.prepareEditor(editor, revision: revision) }
+                    }
+                }
+                Button("Add to Calendar…") {
+                    review.prepareCalendar(revision: revision, using: .live(deadline: review.draft.deadline))
+                }
+                Button("Export .ics…") { review.export(revision: revision) }
+            }
+            .disabled(!review.canExport)
+        case .requesting:
+            HStack {
+                Text("Checking calendar access…")
+                Button("Cancel") { review.cancelCalendar() }
+            }
+        case .editor(let id, let editor):
+            Text("Open a temporary .ics file in \(editor.rawValue)? The app may import or sync the event. It includes the title and schedule but no attendees. Check the destination calendar before saving.")
+            HStack {
+                Button("Cancel") { review.cancelCalendar() }
+                Button("Open in \(editor.rawValue)") { review.confirmEditor(id) }
+                    .disabled(!review.canConfirmCalendar)
+            }
+        case .confirming(let id):
+            Text("Create this event in your default calendar? It may sync or be visible to others if shared. No invitations will be sent.")
+            HStack {
+                Button("Cancel") { review.cancelCalendar() }
+                Button("Create Event") { review.confirmCalendar(id) }
+                    .disabled(!review.canConfirmCalendar)
+            }
+        case .saving:
+            Text("Adding event…")
+        }
+    }
+
     var body: some View {
         Form {
             if let review = model.calendarDraft {
@@ -165,43 +206,23 @@ struct ModelSettings: View {
                     } else if review.draft.start == nil {
                         Text("Say “Mercury, set time to noon” or “Mercury, set time to one PM”.")
                     }
-                    if !paused {
+                    if !paused, review.destination == nil {
                         Text("To revise, say “Mercury, change name to Alex”, “Mercury, remove name”, “Mercury, change time to one PM” or “Mercury, make it 30 minutes”.").font(.caption)
                     }
-                    if !paused, review.draft.inviteeName != nil {
-                        Text("In an open event, focus the empty Invitees field in Calendar or Attendees field in Outlook and say “Mercury, fill invitee”. Choose the matching contact and send in the editor. This won’t add a guest to the local event below.").font(.caption)
+                    if !paused, review.canSearchInvitees {
+                        Text("In an open event, focus the empty Invitees field in Calendar or Attendees field in Outlook and say “Mercury, fill invitee”. Choose the matching contact and send in the editor. Mercury never selects a contact or sends an invitation.").font(.caption)
                     }
-                    switch review.calendarStep {
-                    case .idle:
-                        Text("Add a new event without attendees, or export a file without Calendar access.").font(.caption)
-                        HStack {
-                            Button("Add to Calendar…") {
-                                review.prepareCalendar(revision: revision, using: .live(deadline: review.draft.deadline))
-                            }
-                            Button("Export .ics…") { review.export(revision: revision) }
-                        }
-                        .disabled(!review.canExport)
-                    case .requesting:
-                        HStack {
-                            Text("Waiting for Calendar permission…")
-                            Button("Cancel") { review.cancelCalendar() }
-                        }
-                    case .confirming(let id):
-                        Text("Create this event in your default calendar? It may sync or be visible to others if shared. No invitations will be sent.")
-                        HStack {
-                            Button("Cancel") { review.cancelCalendar() }
-                            Button("Create Event") { review.confirmCalendar(id) }
-                                .disabled(!review.canConfirmCalendar)
-                        }
-                    case .saving:
-                        Text("Adding event…")
+                    if let editor = review.destination {
+                        Text("Check \(editor.rawValue) for the event or import prompt. Make changes there. Ending this task won’t undo an import.")
+                    } else {
+                        calendarActions(review, revision: revision)
                     }
                     HStack {
                         Button(paused ? "Resume" : "Pause") {
                             guard review.draft.revision == revision else { return }
                             review.setPaused(!paused)
                         }
-                        Button("Discard") { review.stop() }
+                        Button(review.destination == nil ? "Discard" : "Finish") { review.stop() }
                     }
                     if let error = review.error { Text(error).foregroundStyle(.red) }
                 }

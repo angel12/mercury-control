@@ -20,7 +20,7 @@ import Testing
         #expect(SpeechEngine.rescoredTranscript(raw: "fill in", candidate: "fill invitee") == "fill in")
     }
 
-    enum Change: CaseIterable { case none, focus, rename, takeover, stop, uncertain }
+    enum Change: CaseIterable { case none, focus, rename, takeover, stop, uncertain, wrongApp }
 
     @Test(arguments: Change.allCases)
     func onlyFreshAddressedSpeechFillsTheOriginalField(_ change: Change) async throws {
@@ -35,7 +35,7 @@ import Testing
             reads += 1
             if reads == 2 {
                 switch change {
-                case .none, .uncertain, .focus: break
+                case .none, .uncertain, .focus, .wrongApp: break
                 case .rename: review?.handle("change name to Alex", spokenAt: .now)
                 case .takeover: token.interrupt()
                 case .stop: review?.stop()
@@ -56,6 +56,12 @@ import Testing
         let draft = try #require(app.calendarDraft)
         review = draft
         defer { draft.stop() }
+        if change == .wrongApp || change == .none {
+            let editor: CalendarEditor = change == .wrongApp ? .calendar : .outlook
+            await draft.prepareEditor(editor, revision: draft.draft.revision, installed: { _ in true })?.value
+            guard case .editor(let id, _) = draft.calendarStep else { throw CancellationError() }
+            draft.confirmEditor(id) { _, _, _, done in done(true) }
+        }
         await InputInterlock.$current.withValue(token) {
             let id = UUID()
             app.pendingSpeech.begin(id)
@@ -74,7 +80,7 @@ import Testing
             }
             await app.dispatchAcceptedTranscript("Mercury, fill invitee", addressedVoice: true, spokenAt: .now, utterance: id)
         }
-        #expect(reads == 2)
+        #expect(reads == (change == .wrongApp ? 1 : 2))
         #expect(inserted == (change == .none || change == .uncertain ? ["Sam Lee"] : []))
         if change == .uncertain { #expect(draft.inviteeStatus?.contains("verify") == true) }
     }

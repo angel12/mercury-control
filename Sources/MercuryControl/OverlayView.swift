@@ -59,6 +59,11 @@ struct OverlayView: View {
                     if review.draft.paused {
                         Text("Calendar draft paused").font(.headline)
                         Text("Say “Mercury, resume task”. The 90-second timer is still running.")
+                    } else if let editor = review.destination {
+                        Text("Check \(editor.rawValue)").font(.headline)
+                        if review.canSearchInvitees {
+                            Text("Focus the empty guest field and say “Mercury, fill invitee”.")
+                        }
                     } else if review.openingCalendar {
                         Text("Opening Apple Calendar…").font(.headline)
                     } else if review.draft.start == nil {
@@ -71,7 +76,8 @@ struct OverlayView: View {
                     if !review.draft.paused, let status = review.inviteeStatus {
                         Text(status).font(.caption)
                     }
-                    Text(review.draft.paused ? "Say “Mercury, stop task” to discard." :
+                    Text(review.destination != nil ? "“Mercury, stop task” ends assistance without undoing an import." :
+                         review.draft.paused ? "Say “Mercury, stop task” to discard." :
                          "Say “Mercury, pause task” to pause or “Mercury, stop task” to discard.").font(.caption)
                 }
                 .padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))

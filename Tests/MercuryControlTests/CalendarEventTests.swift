@@ -44,6 +44,45 @@ import Testing
         #expect(app.calendarDraft == nil && app.feedback?.succeeded == true)
     }
 
+    @Test(arguments: CalendarEditor.allCases)
+    func handoffRequiresCurrentApprovalAndCannotReplay(_ editor: CalendarEditor) async throws {
+        let speech = PendingSpeech()
+        let review = CalendarDraftReview(try draft(), speech: speech) { _ in }
+        defer { review.stop() }
+        func prepare() async throws -> UUID {
+            await review.prepareEditor(editor, revision: review.draft.revision, installed: { _ in true })?.value
+            guard case .editor(let id, editor) = review.calendarStep else { throw CancellationError() }
+            return id
+        }
+        let old = try await prepare()
+        review.handle("make it 30 minutes", spokenAt: review.draft.startedAt + .seconds(1))
+        let current = try await prepare()
+        var submissions = 0
+        func confirm(_ id: UUID) {
+            review.confirmEditor(id) { app, data, deadline, done in
+                submissions += 1
+                #expect(app == editor && deadline == review.draft.deadline)
+                let file = String(decoding: data, as: UTF8.self)
+                #expect(file.contains("SUMMARY:Lunch with Sam\r\n"))
+                #expect(!file.contains("ATTENDEE") && !file.contains("METHOD:"))
+                done(false) // Launch Services failure may arrive after the editor imported it.
+            }
+        }
+        confirm(old)
+        let pending = UUID()
+        speech.begin(pending)
+        confirm(current)
+        #expect(submissions == 0)
+        speech.resolve(pending)
+        confirm(current)
+        confirm(current)
+        #expect(submissions == 1 && review.destination == editor && review.error != nil)
+        #expect(!review.canExport && !review.canSearchInvitees)
+        review.commit(revision: review.draft.revision) { _ in Issue.record("Duplicate export") }
+        review.handle("change name to Alex", spokenAt: review.draft.startedAt + .seconds(2))
+        #expect(review.draft.inviteeName == "Sam")
+    }
+
     @Test func latePermissionCannotRestoreConfirmation() async throws {
         let review = CalendarDraftReview(try draft(), speech: PendingSpeech()) { _ in }
         defer { review.stop() }

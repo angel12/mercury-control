@@ -173,11 +173,11 @@ final class CalendarDraftReview {
     private(set) var inviteeStatus: String?
     private var panel: NSSavePanel?
     private var timer: Task<Void, Never>?
-    enum Outcome { case discarded, exported, added, uncertain, activationFailed, needsAccessibility }
+    enum Outcome { case handedOff, discarded, exported, added, uncertain, activationFailed, needsAccessibility }
     private var launch: Task<Void, Never>?
     private var monitors: [Any] = []
     var openingCalendar: Bool { launch != nil }
-    enum CalendarStep: Equatable { case idle, requesting(UUID), confirming(UUID), saving }
+    enum CalendarStep: Equatable { case idle, requesting(UUID), confirming(UUID), editor(UUID, CalendarEditor), saving }
     private(set) var calendarStep: CalendarStep = .idle
     private var writer: CalendarEventWriter?
     private var finish: ((Outcome) -> Void)?
@@ -245,13 +245,63 @@ final class CalendarDraftReview {
         launch = nil
     }
 
-    var canExport: Bool { calendarStep == .idle && ready }
+    private(set) var destination: CalendarEditor?
+    private var editorAccepted = false
+    var canSearchInvitees: Bool { draft.inviteeName != nil && (destination == nil || editorAccepted) }
+
+    var canExport: Bool { destination == nil && calendarStep == .idle && ready }
+
+    @discardableResult
+    func prepareEditor(_ editor: CalendarEditor, revision: UUID,
+                       installed: @escaping @Sendable (CalendarEditor) -> Bool = { $0.installed() }) -> Task<Void, Never>? {
+        guard canExport, draft.revision == revision else { return nil }
+        let id = UUID()
+        calendarStep = .requesting(id)
+        error = nil
+        return Task { [weak self] in
+            let available = await Task.detached { installed(editor) }.value
+            guard let self, calendarStep == .requesting(id) else { return }
+            guard available, ready, draft.revision == revision else {
+                cancelCalendar()
+                error = available ? "Review the draft again." : "Couldn’t verify \(editor.rawValue) in Applications."
+                return
+            }
+            calendarStep = .editor(id, editor)
+        }
+    }
+
+    func confirmEditor(_ id: UUID, open: (CalendarEditor, Data, ContinuousClock.Instant,
+                       @escaping @MainActor @Sendable (Bool) -> Void) throws -> Void = {
+        try $0.open($1, deadline: $2, completion: $3)
+    }) {
+        guard case .editor(id, let editor) = calendarStep, ready, destination == nil,
+              let data = draft.iCalendar() else { return }
+        // Once submitted, only invitee search in the chosen app and task controls remain.
+        destination = editor
+        calendarStep = .idle
+        target = nil
+        inviteeStatus = nil
+        do {
+            try open(editor, data, draft.deadline) { [weak self] accepted in
+                guard let self, finish != nil else { return }
+                editorAccepted = accepted
+                guard !accepted else { return }
+                error = "Couldn’t verify opening the draft. Check \(editor.rawValue) before trying again."
+            }
+        } catch ActionExecutor.Failure.interrupted {
+            destination = nil
+            stop()
+        } catch {
+            destination = nil
+            self.error = "Couldn’t prepare the event file."
+        }
+    }
 
     private var ready: Bool {
         finish != nil && !openingCalendar && !draft.paused && draft.start != nil && panel == nil && speech.isEmpty && ContinuousClock.now < draft.deadline
     }
 
-    func stop() { complete(.discarded) }
+    func stop() { complete(destination == nil ? .discarded : .handedOff) }
 
     private func complete(_ outcome: Outcome) {
         guard let finish else { return }
@@ -269,7 +319,8 @@ final class CalendarDraftReview {
         switch phrase {
         case "pause", "pause task": setPaused(true, at: spokenAt)
         case "resume", "resume task": setPaused(false, at: spokenAt)
-        default: update { $0.correct(phrase, spokenAt: spokenAt) }
+        default:
+            if destination == nil { update { $0.correct(phrase, spokenAt: spokenAt) } }
         }
     }
 
@@ -295,8 +346,9 @@ final class CalendarDraftReview {
 
     func captureInvitee(_ id: UUID, field: InviteeField?) {
         target = nil
-        guard speech.latest == id, draft.inviteeName != nil, !draft.paused, !openingCalendar,
-              panel == nil, calendarStep == .idle, let field, finish != nil else { return }
+        guard speech.latest == id, canSearchInvitees, !draft.paused, !openingCalendar,
+              panel == nil, calendarStep == .idle, let field, finish != nil,
+              destination == nil || destination?.bundleID == field.focus.app else { return }
         target = (id, field)
     }
 
@@ -366,8 +418,10 @@ final class CalendarDraftReview {
     }
 
     var canConfirmCalendar: Bool {
-        guard case .confirming = calendarStep else { return false }
-        return ready
+        switch calendarStep {
+        case .confirming, .editor: return ready
+        default: return false
+        }
     }
 
     func export(revision: UUID) {
@@ -396,7 +450,7 @@ final class CalendarDraftReview {
     }
 
     func commit(revision: UUID, now: ContinuousClock.Instant = .now, write: (Data) throws -> Void) rethrows {
-        guard finish != nil, !openingCalendar, calendarStep == .idle, draft.revision == revision else { return }
+        guard finish != nil, destination == nil, !openingCalendar, calendarStep == .idle, draft.revision == revision else { return }
         guard now < draft.deadline else { stop(); return }
         guard speech.isEmpty else {
             error = "Speech was still being processed. Review the draft and export again."
