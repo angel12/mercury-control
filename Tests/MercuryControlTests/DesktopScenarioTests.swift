@@ -8,6 +8,7 @@ import Testing
 @MainActor
 final class DesktopScene: TargetScorer {
     var windows: [Int: [ScreenElement]] = [:]
+    var keyboard: KeyboardDriver?
     var invitee: InviteeField.Driver?
     var calendar: (desktop: CalendarNavigation.Desktop, provider: any ModelProvider)?
     var focus = 1
@@ -82,7 +83,7 @@ final class DesktopScene: TargetScorer {
            waitUntil: { [self] deadline in
                guard fireTimeout else { throw CancellationError() }
                time = deadline
-           }, calendar: calendar, invitee: invitee, preview: .zero), listeningDefaults: listeningDefaults, earlyMatching: earlyMatching)
+           }, calendar: calendar, invitee: invitee, keyboard: keyboard, preview: .zero), listeningDefaults: listeningDefaults, earlyMatching: earlyMatching)
     }
     func say(_ text: String, to app: AppModel) async {
         let replying = app.confirmationPrompt != nil
@@ -188,7 +189,61 @@ extension DesktopScenarioTests {
         #expect(InputInterlock.deliberate(own: false, hotkey: false, movement: nil))
     }
 
-    @Test(arguments: ["resume", "cancel", "switch"])
+    @Test(arguments: ["resume", "stop", "edited", "changedAfterResume", "partial"])
+    func takeoverBetweenTypingAndReturn(_ step: String) async {
+        let scene = DesktopScene()
+        let token = InputInterlock()
+        let handle = AXHandle(element: AXUIElementCreateApplication(7000))
+        var text = ""
+        var inputs: [Command] = []
+        scene.keyboard = KeyboardDriver(read: {
+            KeyboardFocus(window: handle, input: handle, pid: 7000, app: "com.apple.MobileSMS",
+                          role: "AXTextArea", secure: false, button: nil, title: nil, document: "chat/1",
+                          value: text, inputDescription: nil, defaultControl: nil, selection: nil)
+        }, execute: { command, _ in
+            inputs.append(command)
+            if case .type(let body, false) = command {
+                text = step == "partial" ? "hel" : body
+                token.interrupt()
+            }
+            return "Delivered"
+        })
+        let app = scene.model()
+        await InputInterlock.$current.withValue(token) {
+            await scene.say("type hello and press enter", to: app)
+        }
+        let typed = Command.type("hello", pressEnter: false)
+        #expect(inputs == [typed])
+        if step == "partial" {
+            #expect(app.confirmationPrompt == nil)
+            #expect(app.feedback?.succeeded == false)
+            return
+        }
+        #expect(app.confirmationPrompt?.contains("Paused before Return") == true)
+        if step == "resume" {
+            // A new takeover can arrive before either reply starts its focus read.
+            for reply in ["resume", "yes"] {
+                if reply == "yes" { await scene.say("resume", to: app) }
+                let again = InputInterlock()
+                again.interrupt()
+                await InputInterlock.$current.withValue(again) { await scene.say(reply, to: app) }
+                #expect(app.confirmationPrompt?.contains("Paused before Return") == true)
+                #expect(inputs == [typed])
+            }
+        }
+        if step == "edited" { text = "edited" }
+        await scene.say(step == "stop" ? "stop" : "resume", to: app)
+        #expect(inputs == [typed])
+        if step == "resume" || step == "changedAfterResume" {
+            #expect(app.confirmationPrompt?.contains("Send the current message") == true)
+            if step == "changedAfterResume" { text = "changed again" }
+            await scene.say("yes", to: app)
+        }
+        #expect(app.confirmationPrompt == nil)
+        #expect(inputs == (step == "resume" ? [typed, .pressKey(.enter)] : [typed]))
+    }
+
+    @Test(arguments: ["resume", "cancel", "switch", "draft", "field"])
     func takeoverBeforeClick(_ step: String) async {
         let scene = DesktopScene()
         scene.window(1, ["Delete"])
@@ -206,6 +261,8 @@ extension DesktopScenarioTests {
         #expect(app.confirmationPrompt?.contains("Still paused") == true)
         #expect(scene.delivered.isEmpty)
         if step == "switch" { scene.focus = 2 }
+        if step == "draft" { scene.draft = "Edited" }
+        if step == "field" { scene.field += 1 }
         await scene.say(step == "cancel" ? "cancel" : "resume please", to: app)
         #expect(scene.delivered.isEmpty)
         if step == "resume" {

@@ -227,7 +227,7 @@ final class CalendarNavigation {
         }
         if fixture == nil {
             do {
-                monitors = try token.installCalendarMonitors { [weak self] in
+                monitors = try token.installMonitors { [weak self] in
                     Task { @MainActor in self?.stop() }
                 }
             } catch ActionExecutor.Failure.needsAccessibility {

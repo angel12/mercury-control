@@ -156,7 +156,9 @@ struct ActionExecutor {
                 try await Self.insertWithDriver(text, target: target)
             } else {
                 try await Self.typeText(text, target: target)
-                try Self.checkInput()
+                // A verified composer has a separate Return gate. After the last
+                // chunk, let it verify the completed edit and pause before Return.
+                if verifiedTarget == nil { try Self.checkInput() }
             }
             return "Typed “\(text)”"
         case .pressKey(let k):
@@ -176,7 +178,7 @@ struct ActionExecutor {
                       NSWorkspace.shared.frontmostApplication == app else { throw Failure.focusLost }
                 try key(code, [], pid: target.processIdentifier)
             } else if k == .enter, let verifiedTarget {
-                guard Self.postDraftReturn(pid: verifiedTarget.pid) else { throw Failure.focusLost }
+                try Self.postDraftReturn(pid: verifiedTarget.pid)
             } else {
                 try key(code, [], pid: verifiedTarget?.pid)
             }
@@ -196,16 +198,17 @@ struct ActionExecutor {
     // MARK: - Keyboard
 
     /// Keep a late application switch from redirecting a verified Return to another process.
-    nonisolated static func postDraftReturn(pid: pid_t) -> Bool {
-        guard InputInterlock.current?.stopped != true, AXIsProcessTrusted(), let source = CGEventSource(stateID: .hidSystemState),
+    nonisolated static func postDraftReturn(pid: pid_t) throws {
+        guard let token = InputInterlock.current, AXIsProcessTrusted(),
+              let source = CGEventSource(stateID: .hidSystemState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Return), keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Return), keyDown: false) else { return false }
+              let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Return), keyDown: false) else { throw Failure.focusLost }
         down.flags = []
         up.flags = []
-        guard current(approvalDeadline) else { return false }
+        try token.check()
+        guard !Task.isCancelled, current(approvalDeadline) else { throw Failure.focusLost }
         down.postToPid(pid)
         up.postToPid(pid)
-        return true
     }
 
     func postMCPKey(_ request: MCPKey, target: KeyboardFocus) throws {
@@ -434,7 +437,11 @@ struct ActionExecutor {
             }
         }
         let point = CGPoint(x: element.frame.midX, y: element.frame.midY)
-        guard let handle, await Self.click(at: point, handle: handle, target: element, context: context) else { throw Failure.targetChanged }
+        guard let handle, await Self.click(at: point, handle: handle, target: element, context: context) else {
+            // A false result guarantees that no mouse-down was posted.
+            try Self.checkInput()
+            throw Failure.targetChanged
+        }
         return "Clicked “\(element.label)”"
     }
 
