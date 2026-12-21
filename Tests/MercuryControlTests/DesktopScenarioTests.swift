@@ -8,6 +8,7 @@ import Testing
 @MainActor
 final class DesktopScene: TargetScorer {
     var windows: [Int: [ScreenElement]] = [:]
+    var invitee: InviteeField.Driver?
     var calendar: (desktop: CalendarNavigation.Desktop, provider: any ModelProvider)?
     var focus = 1
     var time = ContinuousClock.now
@@ -64,7 +65,7 @@ final class DesktopScene: TargetScorer {
            waitUntil: { [self] deadline in
                guard fireTimeout else { throw CancellationError() }
                time = deadline
-           }, calendar: calendar, preview: .zero), listeningDefaults: listeningDefaults, earlyMatching: earlyMatching)
+           }, calendar: calendar, invitee: invitee, preview: .zero), listeningDefaults: listeningDefaults, earlyMatching: earlyMatching)
     }
     func say(_ text: String, to app: AppModel) async {
         let replying = app.confirmationPrompt != nil

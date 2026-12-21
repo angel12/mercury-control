@@ -11,6 +11,10 @@ struct CalendarDraft {
     private(set) var paused = false
     private(set) var changedAt: ContinuousClock.Instant
     private(set) var title: String
+    var inviteeName: String? {
+        let prefix = "Lunch with "
+        return title.hasPrefix(prefix) ? String(title.dropFirst(prefix.count)) : nil
+    }
     private let day: Date
     private let calendar: Calendar
     private(set) var start: Date?
@@ -141,6 +145,7 @@ struct CalendarDraft {
 final class PendingSpeech {
     private var ids: Set<UUID> = []
     var isEmpty: Bool { ids.isEmpty }
+    func hasOtherSpeech(than id: UUID?) -> Bool { ids.contains { $0 != id } }
 
     private(set) var latest: UUID?
 
@@ -165,6 +170,7 @@ final class CalendarDraftReview {
     private let speech: PendingSpeech
     private(set) var draft: CalendarDraft
     private(set) var error: String?
+    private(set) var inviteeStatus: String?
     private var panel: NSSavePanel?
     private var timer: Task<Void, Never>?
     enum Outcome { case discarded, exported, added, uncertain, activationFailed, needsAccessibility }
@@ -276,11 +282,31 @@ final class CalendarDraftReview {
         let old = draft.revision
         edit(&draft)
         guard old != draft.revision else { return }
+        inviteeStatus = nil
         cancelCalendar()
         let obsolete = panel
         panel = nil
         obsolete?.cancel(nil)
         error = nil
+    }
+
+    func fillInvitee(spokenAt: ContinuousClock.Instant, utterance: UUID?, driver: InviteeField.Driver) async {
+        let revision = draft.revision
+        func current() -> Bool {
+            finish != nil && !draft.paused && !openingCalendar && panel == nil && calendarStep == .idle &&
+                draft.revision == revision && spokenAt > draft.changedAt && ContinuousClock.now < draft.deadline &&
+                !speech.hasOtherSpeech(than: utterance) && !Task.isCancelled && InputInterlock.current?.stopped == false
+        }
+        guard current(), let name = draft.inviteeName else { return }
+        inviteeStatus = "Focus an empty Invitees field in Calendar or Attendees field in Outlook."
+        guard let initial = await driver.read(), current(), let live = await driver.read(),
+              current(), initial.matches(live) else { return }
+        do {
+            try driver.insert(live, name, draft.deadline)
+            inviteeStatus = "Check the suggestions and choose the guest in the event editor."
+        } catch {
+            inviteeStatus = "Couldn’t verify the edit. Check the invitee field."
+        }
     }
 
     func cancelCalendar() {

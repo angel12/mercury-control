@@ -201,7 +201,7 @@ actor SpeechEngine {
             if containsApproval(words) || taskControl { return raw }
             let body = if case .command(let command) = WakeWord.match(text) { command } else { text }
             let phrase = CommandParser.normalizedWords(body).joined(separator: " ")
-            if CalendarToolbar.ViewMode.correction(phrase) != nil || CalendarDraft.Correction(phrase) != nil {
+            if phrase == "fill invitee" || CalendarToolbar.ViewMode.correction(phrase) != nil || CalendarDraft.Correction(phrase) != nil {
                 return raw
             }
             switch CommandParser.parse(body, plugins: []) {

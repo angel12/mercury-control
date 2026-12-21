@@ -122,7 +122,7 @@ To open Calendar and prepare a draft together, enable **Allow local Calendar dra
 
 Wait for **Calendar draft ready**, then choose **Review Calendar draft…** from the Mercury menu. Opening Calendar does not create an event. If you take over the mouse or keyboard during activation, Mercury discards the draft. A launch already requested can finish even after you pause or stop. The 90-second deadline includes launch time.
 
-To draft without opening Calendar, enable just **Settings → Models → Allow local Calendar drafts by voice** and say **“Mercury, task draft lunch with Sam tomorrow at noon”**. You can omit “with Sam” or use a name of up to three words. The name is title text only. Mercury does not look up contacts, add attendees, send invitations or read existing events. No planning model is needed.
+To draft without opening Calendar, enable just **Settings → Models → Allow local Calendar drafts by voice** and say **“Mercury, task draft lunch with Sam tomorrow at noon”**. You can omit “with Sam” or use a name of up to three words. The name appears in the title. Mercury does not look up contacts, select attendees, send invitations or read existing events to prepare a draft. No planning model is needed.
 
 - Choose noon or 1 PM in the Mac’s local time zone. Lunch lasts an hour unless you add “for 30 minutes”. If you leave out the time, Mercury asks you to choose. Say “Mercury, set time to noon” or “Mercury, set time to one PM”. Export stays disabled until you choose.
 - Say “Mercury, change time to one PM” or “Mercury, make it 30 minutes” to revise the draft. Say “Mercury, change name to Alex Chen” or “Mercury, remove name” to edit the title. Hold-to-talk users can omit “Mercury”.
@@ -132,7 +132,13 @@ To draft without opening Calendar, enable just **Settings → Models → Allow l
   - **Export .ics…** saves a file without requesting Calendar permission. The file includes the name in plain text. Open it in Calendar to import the event yourself.
 - Changing the name, time or duration cancels any pending creation or export dialog. Clarifications and edits share the original 90-second deadline. If you click Save while Mercury is processing speech, review the result and export again. The desktop overlay omits the draft details. Saying “Mercury, stop task”, muting, locking the Mac or turning off drafts discards the in-memory draft. Mercury ignores other voice commands and blocks MCP observation and key requests during review.
 
-Run `swift test --filter 'Calendar(Event|Draft|Navigation|Simulation)Tests'` for the Calendar scenarios. They use a simulated desktop and an in-memory event writer. The default tests need no Calendar permission, microphone or model downloads.
+#### Use the event editor’s contact search (experimental)
+
+While a named draft is active, focus the empty **Invitees** field in an open Apple Calendar event or **Attendees** in an Outlook for Mac event. Say **“Mercury, fill invitee”**. For “Lunch with Sam Lee”, Mercury inserts only “Sam Lee” and leaves the editor in control of suggestions. Check the address, choose the matching contact and send in the editor yourself. The app may search its own online directory.
+
+This requires Accessibility and a supported English field that exposes an empty value and writable selected text. A mail **To** field is never eligible. Mercury does not press Return, open an event editor, or copy the date and time into it. The separate **Add to Calendar…** action still creates a new event without guests. Say **“Mercury, stop task”** to discard the Mercury draft after using the editor. Stopping does not undo text already inserted.
+
+Run `swift test --filter '(Calendar(Event|Draft|Navigation|Simulation)|InviteeField)Tests'` for the Calendar scenarios. They use a simulated desktop and an in-memory event writer. The default tests need no Calendar permission, microphone or model downloads.
 
 To test recognition with Parakeet Ultra already cached, run `MERCURY_TEST_CALENDAR_SPEECH=1 swift test --filter spokenSchedulingWorkflow` in an unlocked macOS session. The test uses the Samantha system voice to synthesize the scheduling request, a time correction and a stop command. It checks the wake word, draft and cancellation without opening Calendar or creating an event.
 

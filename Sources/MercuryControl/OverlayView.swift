@@ -68,6 +68,9 @@ struct OverlayView: View {
                         Text("Calendar draft ready").font(.headline)
                         Text("Mercury menu → Review Calendar draft… to add or export within 90 seconds.")
                     }
+                    if !review.draft.paused, let status = review.inviteeStatus {
+                        Text(status).font(.caption)
+                    }
                     Text(review.draft.paused ? "Say “Mercury, stop task” to discard." :
                          "Say “Mercury, pause task” to pause or “Mercury, stop task” to discard.").font(.caption)
                 }

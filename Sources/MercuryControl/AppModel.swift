@@ -405,7 +405,7 @@ final class AppModel {
         navigate: { [weak self] name, text in await self?.openAgentOrApp(name, heard: text) },
         press: { [executor] in try await executor.targetedPress($0, handle: $1, confirmed: $2) },
         scoring: { [s1] in s1.state == .ready ? (s1, s1.mode) : nil },
-        confirmRiskyClicks: { [weak self] in self?.confirmRiskyClicks ?? true })
+        confirmRiskyClicks: { [weak self] in self?.confirmRiskyClicks ?? true }, invitee: .live)
 
     private let log = Log("app")
 
@@ -833,7 +833,7 @@ final class AppModel {
 
     // While a task owns speech, even an unrecognized reply stays out of desktop routing.
     func routeVoiceTask(_ text: String, addressedVoice: Bool,
-                                 spokenAt: ContinuousClock.Instant?) -> Bool {
+                         spokenAt: ContinuousClock.Instant?, utterance: UUID? = nil) async -> Bool {
         guard calendarDraftEnabled || calendarDraft != nil || calendarNavigationEnabled || calendarNavigation != nil || voiceSimulation != nil ||
               text.localizedCaseInsensitiveContains("task") ||
               text.localizedCaseInsensitiveContains("simulation") else { return false }
@@ -864,7 +864,13 @@ final class AppModel {
                 return true
             }
             if let calendarDraft {
-                calendarDraft.handle(phrase, spokenAt: spokenAt)
+                if phrase == "fill invitee" {
+                    if let driver = desktop.invitee {
+                        await calendarDraft.fillInvitee(spokenAt: spokenAt, utterance: utterance, driver: driver)
+                    }
+                } else {
+                    calendarDraft.handle(phrase, spokenAt: spokenAt)
+                }
                 return true
             }
             if let navigation = calendarNavigation {
@@ -898,7 +904,7 @@ final class AppModel {
             return true
         }
         // A delayed task control must never resolve to a desktop click.
-        if (calendarDraftEnabled && CalendarDraft.Correction(phrase) != nil) ||
+        if (calendarDraftEnabled && (phrase == "fill invitee" || CalendarDraft.Correction(phrase) != nil)) ||
             (calendarNavigationEnabled && CalendarToolbar.ViewMode.correction(phrase) != nil) ||
             (words.contains("simulation") && SpeechEngine.containsApproval(words)) ||
             ((calendarDraftEnabled || voiceSimulationEnabled || calendarNavigationEnabled) && ["stop task", "pause task", "resume task", "cancel task"].contains(phrase)) {
@@ -1019,7 +1025,7 @@ final class AppModel {
         voiceGeneration &+= 1
         activeInput = InputInterlock.current
         defer { activeInput = nil }
-        if !dictating, routeVoiceTask(text, addressedVoice: addressedVoice, spokenAt: spokenAt) {
+        if !dictating, await routeVoiceTask(text, addressedVoice: addressedVoice, spokenAt: spokenAt, utterance: utterance) {
             send(.actionFinished)
             return
         }

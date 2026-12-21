@@ -453,17 +453,17 @@ actor NavigationFixture {
         #expect(await fixture.pressed == [.view(.month), .view(.day), .today])
     }
 
-    @Test func idleCorrectionsCannotSwitchApps() throws {
+    @Test func idleCorrectionsCannotSwitchApps() async throws {
         let app = DesktopScene().model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
-        func consumed(_ text: String) -> Bool {
-            app.routeVoiceTask(text, addressedVoice: true, spokenAt: .now)
+        func consumed(_ text: String) async -> Bool {
+            await app.routeVoiceTask(text, addressedVoice: true, spokenAt: .now)
         }
-        #expect(!consumed("change to week view"))
+        #expect(await !consumed("change to week view"))
         app.calendarNavigationEnabled = true
-        #expect(consumed("Mercury, change to week view"))
-        #expect(consumed("change to day view"))
-        #expect(!consumed("change to Mail"))
-        #expect(!consumed("change to weekly review"))
+        #expect(await consumed("Mercury, change to week view"))
+        #expect(await consumed("change to day view"))
+        #expect(await !consumed("change to Mail"))
+        #expect(await !consumed("change to weekly review"))
     }
 
     @Test func wrongViewCannotAuthorizeToday() async throws {

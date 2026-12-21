@@ -168,6 +168,9 @@ struct ModelSettings: View {
                     if !paused {
                         Text("To revise, say “Mercury, change name to Alex”, “Mercury, remove name”, “Mercury, change time to one PM” or “Mercury, make it 30 minutes”.").font(.caption)
                     }
+                    if !paused, review.draft.inviteeName != nil {
+                        Text("In an open event, focus the empty Invitees field in Calendar or Attendees field in Outlook and say “Mercury, fill invitee”. Choose the matching contact and send in the editor. This won’t add a guest to the local event below.").font(.caption)
+                    }
                     switch review.calendarStep {
                     case .idle:
                         Text("Add a new event without attendees, or export a file without Calendar access.").font(.caption)

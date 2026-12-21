@@ -1,0 +1,62 @@
+import AppKit
+import MercuryCore
+
+/// Start the editor's native contact search. Never choose a suggestion or submit.
+@MainActor struct InviteeField: Sendable {
+    @MainActor struct Driver {
+        var read: () async -> InviteeField?
+        var insert: (InviteeField, String, ContinuousClock.Instant) throws -> Void
+
+        static let live = Driver(read: InviteeField.read) { field, name, deadline in
+            try field.insert(name, deadline: deadline)
+        }
+    }
+
+    let focus: KeyboardFocus
+    let label: String
+
+    static func accepts(app: String, role: String, label: String, value: String?) -> Bool {
+        guard value == "", ["AXTextField", "AXComboBox"].contains(role) else { return false }
+        let field = label.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        switch app {
+        case "com.apple.iCal":
+            return ["invitees", "add invitees", "add invitee"].contains(field)
+        case "com.microsoft.Outlook":
+            // Outlook also has mail composers. Never treat a generic To field as an attendee list.
+            return ["attendees", "add attendees", "required attendees", "add required attendees"].contains(field)
+        default: return false
+        }
+    }
+
+    static func read() async -> Self? {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              ["com.apple.iCal", "com.microsoft.Outlook"].contains(app.bundleIdentifier),
+              let focus = await KeyboardFocus.read(mcpPID: app.processIdentifier), !focus.secure else { return nil }
+        let input = focus.input.element
+        let title: String? = Accessibility.attribute(input, kAXTitleAttribute)
+        let placeholder: String? = Accessibility.attribute(input, kAXPlaceholderValueAttribute)
+        guard let label = [focus.inputDescription, title, placeholder].compactMap({ $0 }).first(where: {
+            accepts(app: focus.app, role: focus.role, label: $0, value: focus.value)
+        }), Accessibility.attribute(input, kAXEnabledAttribute) as Bool? == true else { return nil }
+        return Self(focus: focus, label: label)
+    }
+
+    func matches(_ other: Self) -> Bool {
+        label == other.label && focus.matches(other.focus)
+    }
+
+    func insert(_ name: String, deadline: ContinuousClock.Instant) throws {
+        let input = focus.input.element
+        var writable = DarwinBoolean(false)
+        guard AXUIElementIsAttributeSettable(input, kAXSelectedTextAttribute as CFString, &writable) == .success,
+              writable.boolValue, focus.stillFocused(),
+              Accessibility.attribute(input, kAXValueAttribute) as String? == "",
+              DesktopSession.consoleAvailable(), ContinuousClock.now < deadline else {
+            throw ActionExecutor.Failure.focusLost
+        }
+        try ActionExecutor.checkInput()
+        // Address this field directly. A focus change cannot redirect keystrokes to another app.
+        guard AXUIElementSetAttributeValue(input, kAXSelectedTextAttribute as CFString, name as CFString) == .success
+        else { throw ActionExecutor.Failure.focusLost }
+    }
+}

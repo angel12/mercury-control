@@ -36,7 +36,7 @@ Each row is an independently reviewable change or a series of small PRs. Work wi
 
 ## Wave 4 verification
 
-The Calendar task has three distinct paths. The local model can navigate Day, Week and Month with Accessibility. Scheduling uses a fixed grammar, an editable draft and a local Create Event button. The name is title text only. Recipient selection and invitation approval use fictional contacts in simulation. Mercury cannot send actual invitations.
+The Calendar task has three distinct paths. The local model can navigate Day, Week and Month with Accessibility. Scheduling uses a fixed grammar, an editable draft and a local Create Event button. The local event writer keeps the name in the title. During draft review, “fill invitee” can insert that name into a focused Calendar Invitees or Outlook Attendees field. The editor handles contact search, selection and sending. Mercury’s own recipient selection and invitation approval use fictional contacts in simulation.
 
 | Check | Evidence on the 64 GiB M4 Max |
 |---|---|
