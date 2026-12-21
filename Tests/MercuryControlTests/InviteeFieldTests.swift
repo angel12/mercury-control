@@ -20,7 +20,7 @@ import Testing
         #expect(SpeechEngine.rescoredTranscript(raw: "fill in", candidate: "fill invitee") == "fill in")
     }
 
-    enum Change: CaseIterable { case none, focus, rename, takeover, stop, uncertain, wrongApp }
+    enum Change: CaseIterable { case none, focus, rename, takeover, stop, uncertain, handoff, wrongApp, wrongPID, exited }
 
     @Test(arguments: Change.allCases)
     func onlyFreshAddressedSpeechFillsTheOriginalField(_ change: Change) async throws {
@@ -30,12 +30,14 @@ import Testing
         var review: CalendarDraftReview?
         let token = InputInterlock()
         let window = AXHandle(element: AXUIElementCreateApplication(5010))
+        var running = true
         var input = window
         scene.invitee = .init(read: {
             reads += 1
             if reads == 2 {
                 switch change {
-                case .none, .uncertain, .focus, .wrongApp: break
+                case .none, .uncertain, .focus, .handoff, .wrongApp, .wrongPID: break
+                case .exited: running = false
                 case .rename: review?.handle("change name to Alex", spokenAt: .now)
                 case .takeover: token.interrupt()
                 case .stop: review?.stop()
@@ -56,11 +58,13 @@ import Testing
         let draft = try #require(app.calendarDraft)
         review = draft
         defer { draft.stop() }
-        if change == .wrongApp || change == .none {
+        if [.handoff, .wrongApp, .wrongPID, .exited].contains(change) {
             let editor: CalendarEditor = change == .wrongApp ? .calendar : .outlook
             await draft.prepareEditor(editor, revision: draft.draft.revision, installed: { _ in true })?.value
             guard case .editor(let id, _) = draft.calendarStep else { throw CancellationError() }
-            draft.confirmEditor(id) { _, _, _, done in done(true) }
+            draft.confirmEditor(id) { _, _, _, done in
+                done(.init(pid: change == .wrongPID ? 5020 : 5010, stillRunning: { running }))
+            }
         }
         await InputInterlock.$current.withValue(token) {
             let id = UUID()
@@ -80,8 +84,8 @@ import Testing
             }
             await app.dispatchAcceptedTranscript("Mercury, fill invitee", addressedVoice: true, spokenAt: .now, utterance: id)
         }
-        #expect(reads == (change == .wrongApp ? 1 : 2))
-        #expect(inserted == (change == .none || change == .uncertain ? ["Sam Lee"] : []))
+        #expect(reads == (change == .wrongApp || change == .wrongPID ? 1 : 2))
+        #expect(inserted == ([.none, .handoff, .uncertain].contains(change) ? ["Sam Lee"] : []))
         if change == .uncertain { #expect(draft.inviteeStatus?.contains("verify") == true) }
     }
 }

@@ -15,17 +15,39 @@ enum CalendarEditor: String, CaseIterable, Sendable {
             "/Applications/Microsoft Outlook.app")
     }
 
-    func installed() -> Bool {
+    private var requirement: SecRequirement? {
         // Outlook can be signed by the Mac App Store or by Microsoft directly.
         let signer = self == .calendar ? "anchor apple" :
             "anchor apple generic and (certificate leaf[field.1.2.840.113635.100.6.1.9] exists or certificate leaf[subject.OU] = \"UBF8T346G9\")"
         let rule = "identifier \"\(bundleID)\" and \(signer)"
         var requirement: SecRequirement?
+        guard SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess else { return nil }
+        return requirement
+    }
+
+    func installed() -> Bool {
         var code: SecStaticCode?
-        guard SecRequirementCreateWithString(rule as CFString, [], &requirement) == errSecSuccess,
+        guard application.resolvingSymlinksInPath().path == application.path,
               let requirement, SecStaticCodeCreateWithPath(application as CFURL, [], &code) == errSecSuccess,
               let code else { return false }
         return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSBasicValidateOnly), requirement) == errSecSuccess
+    }
+
+    struct Recipient: Sendable {
+        let pid: pid_t
+        let stillRunning: @MainActor @Sendable () -> Bool
+    }
+
+    @MainActor private func recipient(_ app: NSRunningApplication) -> Recipient? {
+        let pid = app.processIdentifier
+        var code: SecCode?
+        guard pid > 0, app.bundleIdentifier == bundleID, app.bundleURL?.path == application.path,
+              let requirement,
+              SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &code) == errSecSuccess,
+              let code, SecCodeCheckValidity(code, [], requirement) == errSecSuccess,
+              !app.isTerminated else { return nil }
+        // Retain the launch instance so a restarted app cannot inherit approval via PID reuse.
+        return Recipient(pid: pid) { !app.isTerminated && NSRunningApplication(processIdentifier: pid) == app }
     }
 
     @MainActor private static var temporaryDirectories: Set<URL> = []
@@ -45,7 +67,7 @@ enum CalendarEditor: String, CaseIterable, Sendable {
     // The editor may consume its open-document event after Launch Services replies.
     // Give it a short lease. A late failure cannot authorize a second import.
     @MainActor func open(_ data: Data, deadline: ContinuousClock.Instant,
-                         completion: @escaping @MainActor @Sendable (Bool) -> Void) throws {
+                         completion: @escaping @MainActor @Sendable (Recipient?) -> Void) throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
@@ -53,14 +75,17 @@ enum CalendarEditor: String, CaseIterable, Sendable {
         let file = directory.appendingPathComponent("Lunch.ics")
         do {
             try data.write(to: file, options: .withoutOverwriting)
+            guard installed() else { throw CocoaError(.executableNotLoadable) }
             guard DesktopSession.consoleAvailable(), ContinuousClock.now < deadline else {
                 throw ActionExecutor.Failure.interrupted
             }
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.addsToRecentItems = false
             NSWorkspace.shared.open([file], withApplicationAt: application, configuration: configuration) { app, error in
-                let accepted = error == nil && app?.bundleIdentifier == self.bundleID
-                Task { @MainActor in completion(accepted) }
+                Task { @MainActor in
+                    guard error == nil, let app else { completion(nil); return }
+                    completion(self.recipient(app))
+                }
             }
         } catch {
             Self.remove(directory)

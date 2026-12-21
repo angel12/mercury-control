@@ -168,9 +168,10 @@ struct ModelSettings: View {
                 Button("Export .ics…") { review.export(revision: revision) }
             }
             .disabled(!review.canExport)
-        case .requesting:
+        case .requesting, .verifying:
             HStack {
-                Text("Checking calendar access…")
+                if case .verifying = review.calendarStep { Text("Verifying app…") }
+                else { Text("Checking calendar access…") }
                 Button("Cancel") { review.cancelCalendar() }
             }
         case .editor(let id, let editor):

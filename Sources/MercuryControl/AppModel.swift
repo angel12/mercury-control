@@ -965,7 +965,7 @@ final class AppModel {
                 case .added: "Event added to Calendar. No invitations sent."
                 case .uncertain: "Couldn’t confirm the save. Check Calendar before trying again."
                 }
-                show(Feedback(heard: "", result: message, succeeded: outcome == .exported || outcome == .added))
+                show(Feedback(heard: "", result: message, succeeded: outcome == .exported || outcome == .added || outcome == .handedOff))
             }
             calendarDraft = review
             if launchDraft {

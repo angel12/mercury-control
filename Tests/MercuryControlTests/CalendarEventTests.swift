@@ -65,7 +65,7 @@ import Testing
                 let file = String(decoding: data, as: UTF8.self)
                 #expect(file.contains("SUMMARY:Lunch with Sam\r\n"))
                 #expect(!file.contains("ATTENDEE") && !file.contains("METHOD:"))
-                done(false) // Launch Services failure may arrive after the editor imported it.
+                done(nil) // Launch Services failure may arrive after the editor imported it.
             }
         }
         confirm(old)
