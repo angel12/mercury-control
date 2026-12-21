@@ -11,6 +11,14 @@ final class DesktopScene: TargetScorer {
     var invitee: InviteeField.Driver?
     var calendar: (desktop: CalendarNavigation.Desktop, provider: any ModelProvider)?
     var focus = 1
+    var field = 7000
+    var draft = "Hello"
+    var secure = false
+    var defaultID: Int?
+    var shortcut: Command?
+    var appID = "fixture"
+    var confirmClicks = true
+    var onObservation: (() -> Void)?
     var time = ContinuousClock.now
     var fireTimeout = false
     var scoringError: (any Error)?
@@ -48,11 +56,11 @@ final class DesktopScene: TargetScorer {
 
     func model(listeningDefaults: UserDefaults = .standard, earlyMatching: Bool = false) -> AppModel {
         AppModel(desktop: ClickDesktop(trusted: { true }, snapshot: { [self] in
+            onObservation?()
             events.append("observe \(focus)")
             return snapshot()
-        }, navigate: { _, _ in Issue.record("Unexpected navigation") }, press: { [self] target, handle, confirmed in
+        }, navigate: { _, _ in Issue.record("Unexpected navigation") }, press: { [self] target, handle, confirmed, _ in
             events.append("attempt \(target.id) confirmed=\(confirmed)")
-            guard let handle else { throw ActionExecutor.Failure.targetChanged }
             let focused = AXUIElementCreateApplication(pid_t(5000 + focus))
             let owner = handle.window
             _ = try ActionExecutor.checkedPress(handle, focused: focused, owner: owner) {
@@ -61,7 +69,15 @@ final class DesktopScene: TargetScorer {
             }
             focus = afterClick[target.id] ?? focus
             return "Pressed"
-        }, scoring: { (self, .decide) }, confirmRiskyClicks: { true }, now: { self.time },
+        }, scoring: { (self, .decide) }, confirmRiskyClicks: { self.confirmClicks }, context: { [self] _, handle in
+            guard let owner = handle.window else { return nil }
+            let button = defaultID.flatMap { snapshot()?.handles[$0] }
+            let focus = KeyboardFocus(window: AXHandle(element: owner), input: AXHandle(element: AXUIElementCreateApplication(pid_t(field))),
+                                      pid: 5000, app: appID, role: "AXTextArea", secure: secure,
+                                      button: button == nil ? nil : "Delete", title: nil, document: nil, value: draft,
+                                      inputDescription: nil, defaultControl: button, selection: nil)
+            return ControlContext(focus: focus, shortcut: shortcut)
+        }, now: { self.time },
            waitUntil: { [self] deadline in
                guard fireTimeout else { throw CancellationError() }
                time = deadline
@@ -414,5 +430,48 @@ extension DesktopScenarioTests {
         }
         #expect(token.stopped)
         #expect(app.confirmationPrompt == nil)
+    }
+}
+
+extension DesktopScenarioTests {
+    @Test(arguments: ["unchanged", "field", "text", "default", "secure", "shortcut"])
+    func approvedMenuRequiresOriginalContext(_ change: String) async {
+        let scene = DesktopScene()
+        scene.windows[1] = [ScreenElement(id: 1, role: "AXMenuItem", label: "Dispatch",
+                                         frame: CGRect(x: 10, y: 0, width: 150, height: 30))]
+        scene.shortcut = .pressKey(.enter)
+        scene.appID = "com.apple.MobileSMS"
+        scene.confirmClicks = false
+        let app = scene.model()
+        await scene.say("click Dispatch", to: app)
+        #expect(app.confirmationPrompt?.contains("Send the current message") == true)
+        #expect(scene.delivered.isEmpty)
+        switch change {
+        case "field":
+            // The approval has already been accepted when the control is read again.
+            scene.onObservation = { [weak scene] in scene?.field += 1 }
+        case "text": scene.draft = "Updated"
+        case "default": scene.defaultID = 1
+        case "secure": scene.secure = true
+        case "shortcut": scene.shortcut = .closeTab
+        default: break
+        }
+        await scene.say("yes", to: app)
+        #expect(scene.delivered == (change == "unchanged" ? [1] : []))
+        #expect(app.confirmationPrompt == nil)
+    }
+
+    @Test func protectedAndUnknownControls() async {
+        let scene = DesktopScene()
+        scene.confirmClicks = false
+        scene.window(1, ["Continue"])
+        scene.secure = true
+        let app = scene.model()
+        await scene.say("click Continue", to: app)
+        #expect(app.confirmationPrompt == nil)
+        scene.secure = false
+        await scene.say("click Continue", to: app)
+        #expect(app.confirmationPrompt?.contains("effect unknown") == true)
+        #expect(scene.delivered.isEmpty)
     }
 }

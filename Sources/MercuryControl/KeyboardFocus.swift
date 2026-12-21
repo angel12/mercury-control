@@ -16,6 +16,7 @@ struct KeyboardFocus: Sendable {
     let inputDescription: String?
     let defaultControl: AXHandle?
     let selection: NSRange?
+    var focusedAction: String? = nil
 
     private static func selection(of input: AXUIElement) -> NSRange? {
         var raw: CFTypeRef?
@@ -50,7 +51,8 @@ struct KeyboardFocus: Sendable {
               mcpPID == nil || AXUIElementSetMessagingTimeout(app, 0.2) == .success,
               let window: AXUIElement = Accessibility.attribute(app, kAXFocusedWindowAttribute),
               let input: AXUIElement = Accessibility.attribute(app, kAXFocusedUIElementAttribute) else { return nil }
-        guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return nil }
+        guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+              !KeyboardPolicy.protectedApp(bundle) else { return nil }
         if mcpPID != nil {
             // Embedded controls can still belong to another process.
             var owner: pid_t = 0
@@ -66,14 +68,17 @@ struct KeyboardFocus: Sendable {
         var rawSubrole: CFTypeRef?
         let status = AXUIElementCopyAttributeValue(input, kAXSubroleAttribute as CFString, &rawSubrole)
         let subrole = rawSubrole as? String
-        if mcpPID != nil {
-            guard (status == .success && subrole != nil) || status == .attributeUnsupported || status == .noValue,
-                  ![role, subrole ?? ""].contains(where: {
-                      $0.localizedCaseInsensitiveContains("secure") || $0.localizedCaseInsensitiveContains("password")
-                  }) else { return nil }
+        guard (status == .success && subrole != nil) || status == .attributeUnsupported || status == .noValue else { return nil }
+        let secure = [role, subrole ?? ""].contains {
+            $0.localizedCaseInsensitiveContains("secure") || $0.localizedCaseInsensitiveContains("password")
         }
-        let secure = subrole == "AXSecureTextField" || role == "AXSecureTextField"
-        let button: AXUIElement? = Accessibility.attribute(window, kAXDefaultButtonAttribute)
+        if mcpPID != nil && secure { return nil }
+        // A failed AX read must not turn a dialog into an ordinary editor newline.
+        var rawButton: CFTypeRef?
+        let buttonStatus = AXUIElementCopyAttributeValue(window, kAXDefaultButtonAttribute as CFString, &rawButton)
+        guard buttonStatus == .noValue || buttonStatus == .attributeUnsupported ||
+                (buttonStatus == .success && rawButton.map(CFGetTypeID) == AXUIElementGetTypeID()) else { return nil }
+        let button = rawButton.map { $0 as! AXUIElement }
         let result = Self(window: AXHandle(element: window), input: AXHandle(element: input), pid: pid,
                     app: bundle, role: role, secure: secure,
                     button: button.map { Accessibility.attribute($0, kAXTitleAttribute) ?? "" },
@@ -82,7 +87,8 @@ struct KeyboardFocus: Sendable {
                     value: secure ? nil : Accessibility.attribute(input, kAXValueAttribute),
                     inputDescription: Accessibility.attribute(input, kAXDescriptionAttribute),
                     defaultControl: button.map { AXHandle(element: $0) },
-                    selection: secure ? nil : selection(of: input))
+                    selection: secure ? nil : selection(of: input),
+                    focusedAction: ["AXButton", "AXMenuItem"].contains(role) ? Accessibility.attribute(input, kAXTitleAttribute) : nil)
         guard result.stillFocused() else { return nil }
         return result
     }
@@ -107,7 +113,7 @@ struct KeyboardFocus: Sendable {
         pid == other.pid && app == other.app && !secure && !other.secure && role == other.role &&
         CFEqual(window.element, other.window.element) && CFEqual(input.element, other.input.element) &&
         inputDescription == other.inputDescription && defaultControl?.element == other.defaultControl?.element &&
-        button == other.button && title == other.title && document == other.document
+        button == other.button && focusedAction == other.focusedAction && title == other.title && document == other.document
     }
 
     func matches(_ other: Self, for command: Command? = nil) -> Bool {
@@ -117,6 +123,6 @@ struct KeyboardFocus: Sendable {
     }
 
     func decision(_ command: Command) -> KeyboardPolicy.Decision {
-        KeyboardPolicy.decide(app: app, role: role, secure: secure, defaultButton: button, command: command)
+        KeyboardPolicy.decide(app: app, role: role, secure: secure, defaultButton: button, command: command, focusedAction: focusedAction)
     }
 }

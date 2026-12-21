@@ -142,7 +142,7 @@ private struct GeneralSettings: View {
             Section("Safety") {
                 Toggle(isOn: Binding(get: { model.confirmRiskyClicks }, set: { model.confirmRiskyClicks = $0 })) {
                     Text("Ask before risky clicks")
-                    Text("Delete, send, post, buy, sign out… Say “yes” to click, “no” or “stop” to cancel.")
+                    Text("Check labels such as Delete, Buy and Sign Out. Default buttons, known send actions and uncertain confirmations still require approval when this is off.")
                 }
             }
             Section {

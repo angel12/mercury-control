@@ -403,7 +403,7 @@ final class AppModel {
         trusted: { AXIsProcessTrusted() },
         snapshot: { await ElementCollector.snapshot() },
         navigate: { [weak self] name, text in await self?.openAgentOrApp(name, heard: text) },
-        press: { [executor] in try await executor.targetedPress($0, handle: $1, confirmed: $2) },
+        press: { [executor] in try await executor.targetedPress($0, handle: $1, confirmed: $2, context: $3) },
         scoring: { [s1] in s1.state == .ready ? (s1, s1.mode) : nil },
         confirmRiskyClicks: { [weak self] in self?.confirmRiskyClicks ?? true }, invitee: .live)
 
@@ -1114,7 +1114,7 @@ final class AppModel {
         switch command {
         case .type(let body, true):
             await keyboardAction(.pressKey(.enter), heard: text, typing: body)
-        case .pressKey(.enter), .pressKey(.delete), .closeTab:
+        case .pressKey, .closeTab, .closeWindow:
             await keyboardAction(command, heard: text)
         case .mute:
             show(Feedback(heard: text, result: "Muted", succeeded: true))
@@ -1901,18 +1901,36 @@ final class AppModel {
         visualMarker = true
     }
 
-    /// Clicks the element, or asks first if it looks risky.
     private func act(on target: ScreenElement, handle: AXHandle?, heard text: String) async {
-        if desktop.confirmRiskyClicks(), let risk = RiskPolicy.risk(label: target.label, role: target.role) {
-            askToConfirm(target, risk: risk, heard: text) { [weak self] in
-                await self?.press(target, handle: handle, heard: text, confirmed: true)
-            }
+        let generation = desktopSession.generation
+        let voice = voiceContextID
+        guard let handle, let context = await desktop.context(target, handle),
+              desktopSession.matches(generation), voice == voiceContextID, !Task.isCancelled else {
+            show(Feedback(heard: text, result: "Couldn’t verify the focused control", succeeded: false))
+            send(.actionFinished)
             return
         }
-        await press(target, handle: handle, heard: text)
+        let focus = context.focus
+        let isDefault = focus.defaultControl.map { CFEqual($0.element, handle.element) } ?? false
+        switch KeyboardPolicy.activation(app: focus.app, role: focus.role, secure: focus.secure,
+                                         defaultButton: focus.button, target: target, isDefault: isDefault,
+                                         shortcut: context.shortcut, confirmRiskyClicks: desktop.confirmRiskyClicks()) {
+        case .block:
+            show(Feedback(heard: text, result: "Protected input — click manually", succeeded: false))
+            send(.actionFinished)
+        case .confirm(let effect):
+            let deadline = desktop.now().advanced(by: .seconds(8))
+            askToConfirm(target, risk: effect, heard: text, expires: deadline) { [weak self] in
+                await self?.press(target, handle: handle, heard: text, context: context, approvedUntil: deadline)
+            }
+        case .allow:
+            await press(target, handle: handle, heard: text, context: context)
+        }
     }
 
-    private func press(_ target: ScreenElement, handle: AXHandle?, heard text: String, confirmed: Bool = false) async {
+    private func press(_ target: ScreenElement, handle: AXHandle, heard text: String,
+                       context: ControlContext, approvedUntil: ContinuousClock.Instant? = nil) async {
+        let confirmed = approvedUntil != nil
         let originalSession = desktopSession.generation
         send(.actionStarted)
         flashHighlight(target.frame)
@@ -1925,7 +1943,11 @@ final class AppModel {
                 try Task.checkCancellation()
             }
             try ActionExecutor.checkInput()
-            let result = try await desktop.press(target, handle, confirmed)
+            guard let live = await desktop.context(target, handle), context.matches(live),
+                  desktopSession.matches(originalSession),
+                  approvedUntil.map({ desktop.now() < $0 }) ?? true else { throw ActionExecutor.Failure.targetChanged }
+            try ActionExecutor.checkInput()
+            let result = try await desktop.press(target, handle, confirmed, context)
             log.info("Action took \(Int(Date().timeIntervalSince(actionStarted) * 1000)) ms")
             recordLatency()
             show(Feedback(heard: text, result: result, succeeded: true))
@@ -1934,7 +1956,8 @@ final class AppModel {
             guard !status.isMuted, desktopSession.matches(originalSession) else { return }
             askToConfirm(target, risk: "", heard: text, paused: true) { [weak self] in
                 guard let self else { return }
-                guard await desktop.stillMatches(target, handle: handle) else {
+                guard await desktop.stillMatches(target, handle: handle),
+                      let live = await desktop.context(target, handle), context.matches(live) else {
                     show(Feedback(heard: text, result: "Target changed — cancelled", succeeded: false))
                     send(.actionFinished)
                     return
@@ -1959,7 +1982,7 @@ final class AppModel {
         endConfirmation()
         highlightTask?.cancel()
         highlight = target?.frame
-        let label = target.map { "Click “" + String($0.label.prefix(40)) + "”" } ?? risk
+        let label = paused ? "Resume click" : risk
         let deadline = expires ?? desktop.now().advanced(by: .seconds(8))
         wakeSession.close()
         session.invalidateEarlierSpeech(at: Date())
@@ -2077,7 +2100,7 @@ final class AppModel {
                RiskPolicy.matchesCancelControl(word: word, label: element.label, role: element.role)
            }) {
             log.info("“\(word)”: pressing the on-screen “\(button.label)”")
-            await press(button, handle: snapshot.handles[button.id], heard: text)
+            await act(on: button, handle: snapshot.handles[button.id], heard: text)
             return
         }
         show(Feedback(heard: text, result: "Nothing to stop", succeeded: true))
@@ -2324,7 +2347,9 @@ enum DraftReply {
         guard Date() < until else { return .other }
         // A pending draft must not fall through to global keyboard input.
         switch command {
-        case .pressKey(.enter), .type(_, pressEnter: true): return .clarify
+        case .pressKey(.enter), .pressKey(.space), .clickGaze, .type(_, pressEnter: true): return .clarify
+        case .other where !WakeWord.draftSendReplies.contains(words):
+            if words.split(separator: " ").contains(where: { ["send", "submit", "return"].contains($0) }) { return .clarify }
         default: break
         }
         if ["send", "send that", "send this", "send now", "yes send"].contains(words) { return .clarify }

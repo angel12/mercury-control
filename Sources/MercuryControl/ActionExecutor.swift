@@ -49,7 +49,7 @@ struct ActionExecutor {
         guard AXIsProcessTrusted() else { throw Failure.needsAccessibility }
 
         switch command {
-        case .pressKey(.enter), .pressKey(.delete), .closeTab:
+        case .pressKey, .closeTab, .closeWindow:
             guard let verifiedTarget, let actual = await KeyboardFocus.read(), actual.matches(verifiedTarget, for: command) else {
                 throw Failure.focusLost
             }
@@ -106,8 +106,10 @@ struct ActionExecutor {
             let close = command == .closeWindow
             let token = InputInterlock.current
             let result = await Task.detached {
-                guard let window = Self.focusedWindow() else { return AXError.attributeUnsupported }
+                guard let window = Self.focusedWindow() else { return close ? AXError.invalidUIElement : AXError.attributeUnsupported }
                 if close {
+                    guard let verifiedTarget, CFEqual(window, verifiedTarget.window.element),
+                          verifiedTarget.stillFocused() else { return .invalidUIElement }
                     guard let button: AXUIElement = Accessibility.attribute(window, kAXCloseButtonAttribute) else { return .attributeUnsupported }
                     guard token?.stopped != true else { return .cannotComplete }
                     return AXUIElementPerformAction(button, kAXPressAction as CFString)
@@ -119,7 +121,10 @@ struct ActionExecutor {
             switch result {
             case .success: break
             case .actionUnsupported, .attributeUnsupported, .notImplemented:
-                try key(close ? kVK_ANSI_W : kVK_ANSI_M, .maskCommand)
+                if close {
+                    guard let verifiedTarget, let live = await KeyboardFocus.read(), verifiedTarget.matches(live) else { throw Failure.focusLost }
+                }
+                try key(close ? kVK_ANSI_W : kVK_ANSI_M, .maskCommand, pid: verifiedTarget?.pid)
             default: throw Failure.windowAction(result)
             }
             return close ? "Closed window" : "Minimised window"
@@ -372,11 +377,11 @@ struct ActionExecutor {
 
     /// Only standalone clicks use the driver. A compound command must never
     /// continue to type or submit after an unverified click.
-    func targetedPress(_ element: ScreenElement, handle: AXHandle?, confirmed: Bool) async throws -> String {
+    func targetedPress(_ element: ScreenElement, handle: AXHandle, confirmed: Bool, context: ControlContext) async throws -> String {
         guard UserDefaults.standard.bool(forKey: CuaDriver.clicks) else {
-            return try await press(element, handle: handle, confirmed: confirmed)
+            return try await press(element, handle: handle, confirmed: confirmed, context: context)
         }
-        guard AXIsProcessTrusted(), let handle, let original = handle.snapshotFrame,
+        guard AXIsProcessTrusted(), let original = handle.snapshotFrame,
               let expected = handle.window, let window = await Self.driverWindow(at: nil)
         else { throw Failure.targetChanged }
         let owner = AXHandle(element: expected)
@@ -387,14 +392,14 @@ struct ActionExecutor {
                   let focused = Self.focusedWindow(), CFEqual(owner.element, focused),
                   let actual: AXUIElement = Accessibility.attribute(handle.element, kAXWindowAttribute),
                   CFEqual(actual, focused), ElementCollector.frame(of: handle.element) == original,
-                  ElementCollector.matchesLabel(handle.element, target: element) else { return false }
+                  let live = await ControlContext.read(element, handle), context.matches(live) else { return false }
             return await Self.driverWindow(at: nil) == window
         }
     }
 
     /// Activates an on-screen element: `AXPress` for buttons and links (no pointer movement),
     /// otherwise — or if the press is refused — a real click at its centre.
-    func press(_ element: ScreenElement, handle: AXHandle?, confirmed: Bool = false) async throws -> String {
+    func press(_ element: ScreenElement, handle: AXHandle?, confirmed: Bool = false, context: ControlContext? = nil) async throws -> String {
         guard AXIsProcessTrusted() else { throw Failure.needsAccessibility }
         let pressable: Set<String> = ["AXButton", "AXLink", "AXMenuItem", "AXMenuButton", "AXTab", "AXRadioButton", "AXCheckBox", "AXPopUpButton"]
         if confirmed {
@@ -404,14 +409,14 @@ struct ActionExecutor {
         }
         try Self.checkInput()
         if let handle, pressable.contains(element.role) {
-            switch try await Self.performPress(handle) {
+            switch try await Self.performPress(handle, focus: context?.focus) {
             case .success: return "Pressed “\(element.label)”"
             case .actionUnsupported, .attributeUnsupported: break
             case let error: throw Failure.pressFailed(error)
             }
         }
         let point = CGPoint(x: element.frame.midX, y: element.frame.midY)
-        guard let handle, await Self.click(at: point, handle: handle) else { throw Failure.targetChanged }
+        guard let handle, await Self.click(at: point, handle: handle, target: element, context: context) else { throw Failure.targetChanged }
         return "Clicked “\(element.label)”"
     }
 
@@ -486,11 +491,12 @@ struct ActionExecutor {
         return try press()
     }
 
-    nonisolated private static func performPress(_ handle: AXHandle) async throws -> AXError {
+    nonisolated private static func performPress(_ handle: AXHandle, focus: KeyboardFocus?) async throws -> AXError {
         let token = InputInterlock.current
         return try await Task.detached(priority: .userInitiated) {
             let owner: AXUIElement? = Accessibility.attribute(handle.element, kAXWindowAttribute)
             return try checkedPress(handle, focused: focusedWindow(), owner: owner) {
+                guard focus?.stillFocused() != false else { throw Failure.focusLost }
                 if token?.stopped == true { return .cannotComplete }
                 return AXUIElementPerformAction(handle.element, kAXPressAction as CFString)
             }
@@ -558,7 +564,7 @@ struct ActionExecutor {
         up.postToPid(owner.pid)
     }
 
-    nonisolated private static func click(at point: CGPoint, handle: AXHandle) async -> Bool {
+    nonisolated private static func click(at point: CGPoint, handle: AXHandle, target: ScreenElement, context: ControlContext?) async -> Bool {
         let token = InputInterlock.current
         return await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
             DispatchQueue.global(qos: .userInteractive).async {
@@ -579,6 +585,12 @@ struct ActionExecutor {
                 else { return done.resume(returning: false) }
                 do { try token?.check() } catch { return done.resume(returning: false) }
                 CGWarpMouseCursorPosition(point)
+                // Hover can change a control or the focused composer.
+                if let context {
+                    guard let live = ControlContext.capture(target, handle), context.matches(live) else {
+                        return done.resume(returning: false)
+                    }
+                }
                 let posted = postClickIfFocused(handle, focused: focusedWindow(), token: token) {
                     down.post(tap: .cghidEventTap)
                     usleep(20_000)

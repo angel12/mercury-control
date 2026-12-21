@@ -81,3 +81,26 @@ extension PhaseTwoTests {
         #expect(score.missed == 1)
     }
 }
+
+extension PhaseTwoTests {
+    @Test(arguments: [
+        ("com.apple.TextEdit", nil, KeyboardPolicy.Decision.allow),
+        ("com.apple.MobileSMS", nil, .confirm("Send the current message")),
+        ("com.apple.Terminal", nil, .confirm("Run the current command")),
+        ("com.apple.TextEdit", "Delete", .confirm("Activate “Delete”")),
+        ("com.apple.SecurityAgent", "Allow", .block),
+        ("com.apple.Passwords", nil, .block),
+        ("com.apple.LocalAuthentication.UIAgent", "Allow", .block)
+    ] as [(String, String?, KeyboardPolicy.Decision)])
+    func equivalentActions(app: String, button: String?, expected: KeyboardPolicy.Decision) {
+        for command in [Command.pressKey(.enter), .type("hello", pressEnter: true)] {
+            #expect(KeyboardPolicy.decide(app: app, role: "AXTextArea", secure: false,
+                                          defaultButton: button, command: command) == expected)
+        }
+        let target = ScreenElement(id: 1, role: button == nil ? "AXMenuItem" : "AXButton",
+                                   label: button ?? "Return", frame: .zero)
+        #expect(KeyboardPolicy.activation(app: app, role: "AXTextArea", secure: false, defaultButton: button,
+                                          target: target, isDefault: button != nil, shortcut: nil,
+                                          confirmRiskyClicks: false) == expected)
+    }
+}

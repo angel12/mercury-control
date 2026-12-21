@@ -176,9 +176,14 @@ enum ElementCollector {
         var children: [AXUIElement] = []
     }
 
-    static func matchesLabel(_ element: AXUIElement, target: ScreenElement) -> Bool {
-        let live = attributes(element)
-        return live.role == target.role && live.label == target.label
+    static func matchesControl(_ handle: AXHandle, target: ScreenElement) -> Bool {
+        let live = attributes(handle.element)
+        guard live.role == target.role, live.frame == handle.snapshotFrame, let owner = handle.window else { return false }
+        if !live.label.isEmpty { return clip(live.label) == target.label }
+        // Links can derive their accessible name from child text.
+        guard let visible = frame(of: owner) else { return false }
+        var walker = Walker(visible: visible, window: owner)
+        return walker.visit(handle.element, depth: 0).text == target.label
     }
 
     /// One round trip for everything we need from an element.

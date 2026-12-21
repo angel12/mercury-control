@@ -47,7 +47,7 @@ private actor SendRecorder {
 }
 
 @Test func enterCommandsCannotBypassPendingDraftConfirmation() async {
-    for phrase in ["press enter", "hit return", "push submit", "type hello and send", "type hello and hit enter"] {
+    for phrase in ["press enter", "hit return", "push submit", "click Send", "click Submit", "press space", "type hello and send", "type hello and hit enter"] {
         let command = CommandParser.parse(phrase, plugins: [])
         let result = await DraftReply.evaluate(phrase, command: command, until: .distantFuture) {
             Issue.record("Unexpected draft submission for \(phrase)")

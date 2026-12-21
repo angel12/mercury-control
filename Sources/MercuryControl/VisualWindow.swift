@@ -29,10 +29,7 @@ struct VisualWindow: Sendable {
 
     static func permitsApp(_ bundle: String?, pid: pid_t) -> Bool {
         guard pid != getpid(), let id = bundle?.lowercased(), !id.isEmpty else { return false }
-        let restricted = ["com.apple.loginwindow", "com.apple.screensaver.engine", "com.apple.passwords", "com.apple.keychainaccess", "com.apple.securityagent",
-                          "com.apple.localauthentication", "com.1password", "com.agilebits", "com.bitwarden",
-                          "com.lastpass", "com.dashlane", "org.keepassxc", "me.proton.pass"]
-        return !restricted.contains { id == $0 || id.hasPrefix($0 + ".") }
+        return !KeyboardPolicy.protectedApp(id)
     }
 
     func current() async -> Bool {
