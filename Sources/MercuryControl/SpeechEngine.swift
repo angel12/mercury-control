@@ -199,6 +199,9 @@ actor SpeechEngine {
             }
             if containsApproval(words) || taskControl { return raw }
             let body = if case .command(let command) = WakeWord.match(text) { command } else { text }
+            if CalendarToolbar.ViewMode.correction(CommandParser.normalizedWords(body).joined(separator: " ")) != nil {
+                return raw
+            }
             switch CommandParser.parse(body, plugins: []) {
             case .cancel, .mute: return raw
             default: break

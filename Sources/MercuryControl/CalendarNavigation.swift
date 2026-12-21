@@ -7,6 +7,10 @@ struct CalendarToolbar: Sendable {
     enum ViewMode: String, CaseIterable, Sendable {
         case day = "Day", week = "Week", month = "Month"
 
+        static func correction(_ phrase: String) -> Self? {
+            allCases.first { phrase == "change to " + $0.rawValue.lowercased() + " view" }
+        }
+
         var controls: [Control] { [.view(self), .today] }
     }
 
@@ -144,13 +148,14 @@ final class CalendarNavigation {
             return .now
         }
         var open: (@MainActor (InputInterlock, ContinuousClock.Instant) async throws -> CuaDriver.Window)?
-        var read: @Sendable (CuaDriver.Window?) async throws -> CalendarToolbar
+        var read: @Sendable (CuaDriver.Window?, CalendarToolbar.ViewMode) async throws -> CalendarToolbar
         var press: @Sendable (CalendarToolbar, Control, InputInterlock, ContinuousClock.Instant) async throws -> Void
     }
 
     private(set) var progress = "Checking Calendar controls…"
     let startedAt: ContinuousClock.Instant
-    private let mode: CalendarToolbar.ViewMode
+    private(set) var mode: CalendarToolbar.ViewMode
+    private(set) var sendingToday = false
     private let token: InputInterlock
 
     init(mode: CalendarToolbar.ViewMode = .month, token: InputInterlock = InputInterlock(checkConsole: true), start: ContinuousClock.Instant = .now) {
@@ -176,6 +181,18 @@ final class CalendarNavigation {
             delivery?.cancel()
         }
         progress = value ? "Calendar navigation paused." : "Rechecking Calendar controls…"
+    }
+
+    func changeView(_ requested: CalendarToolbar.ViewMode, spokenAt: ContinuousClock.Instant) {
+        guard !token.stopped, !sendingToday, spokenAt >= startedAt else { return }
+        if let transition, spokenAt <= transition { return }
+        guard requested != mode else { return }
+        transition = spokenAt
+        mode = requested
+        needsRefresh = true
+        inference?.cancel()
+        delivery?.cancel()
+        progress = paused ? "Calendar navigation paused." : "Checking Calendar controls…"
     }
 
     private var monitor: Any?
@@ -214,7 +231,7 @@ final class CalendarNavigation {
         }
         let desktop = fixture ?? Desktop(
             open: ActionExecutor.openCalendar,
-            read: { [mode] in try await CalendarToolbar.read(expected: $0, mode: mode) },
+            read: CalendarToolbar.read,
             press: ActionExecutor.pressCalendar
         )
         worker = Task { [weak self] in
@@ -253,51 +270,68 @@ final class CalendarNavigation {
             }
             try await waitUntilResumed(desktop, session: &session)
         }
-        let initial = try await desktop.read(launched)
-        if let launched, initial.window != launched { throw AgentSession.Stop.stale }
+        let initialMode = mode
+        let initial = try await desktop.read(launched, initialMode)
+        guard initial.mode == initialMode, launched == nil || initial.window == launched else {
+            throw AgentSession.Stop.stale
+        }
         var current = initial
-        for action in mode.controls {
+        while true {
+            try await waitUntilResumed(desktop, session: &session)
+            let revision = transition
+            let requested = mode
+            if needsRefresh {
+                let resumed = try await desktop.read(initial.window, requested)
+                guard initial.sameWindow(as: resumed), resumed.mode == requested else {
+                    throw AgentSession.Stop.stale
+                }
+                guard revision == transition else { continue }
+                // A paused, unchanged goal must still have the same controls.
+                // A new view gets its own controls in the original window.
+                if current.mode == requested, !current.matches(resumed) { throw AgentSession.Stop.stale }
+                current = resumed
+                needsRefresh = false
+                session.correct()
+            }
+            guard current.mode == requested, let view = current.buttons[.view(requested)],
+                  current.buttons[.today] != nil else { throw AgentSession.Stop.stale }
+            let action: Control = view.selected ? .today : .view(requested)
+            guard let fresh = try await confirmChoice(action, current: current, session: &session,
+                                                       provider: provider, desktop: desktop, progress: progress) else { continue }
             try Task.checkCancellation()
             try token.check()
             try session.check(at: .now)
-            guard current.mode == mode, let view = current.buttons[.view(mode)],
-                  current.buttons[.today] != nil else { throw AgentSession.Stop.stale }
-            if action == .view(mode) && view.selected { continue }
-            if action == .today && !view.selected { throw AgentSession.Stop.stale }
-            while true {
-                let fresh = try await confirmChoice(action, current: current, session: &session,
-                                                    provider: provider, desktop: desktop, progress: progress)
-                try Task.checkCancellation()
+            guard revision == transition else { continue }
+            sendingToday = action == .today
+            let press = Task { [token, deadline = session.deadline] in
                 try token.check()
-                try session.check(at: .now)
-                let revision = transition
-                let press = Task { [token, deadline = session.deadline] in
-                    try token.check()
-                    if Task.isCancelled { throw ActionExecutor.CalendarPressSkipped() }
-                    try await desktop.press(fresh, action, token, deadline)
-                }
-                delivery = press
-                let outcome = await withTaskCancellationHandler { await press.result } onCancel: { press.cancel() }
-                delivery = nil
-                // Only a confirmed skip during a pause permits a fresh choice.
-                // CancellationError or an AX error could follow a delivered press.
-                do { try outcome.get(); break }
-                catch is ActionExecutor.CalendarPressSkipped {
-                    try token.check()
-                    try Task.checkCancellation()
-                    guard revision != transition else { throw CancellationError() }
-                }
+                if Task.isCancelled { throw ActionExecutor.CalendarPressSkipped() }
+                try await desktop.press(fresh, action, token, deadline)
             }
+            delivery = press
+            let outcome = await withTaskCancellationHandler { await press.result } onCancel: { press.cancel() }
+            delivery = nil
+            // Only confirmed non-delivery allows replanning after interruption.
+            do { try outcome.get() }
+            catch is ActionExecutor.CalendarPressSkipped {
+                try token.check()
+                try Task.checkCancellation()
+                guard revision != transition else { throw CancellationError() }
+                sendingToday = false
+                continue
+            }
+            // Verify the press that actually went out, even if the goal changed.
             let settleBy = min(session.deadline, ContinuousClock.now + .seconds(1))
             repeat {
                 try await Task.sleep(for: .milliseconds(100))
                 try token.check()
                 try session.check(at: .now)
-                current = try await desktop.read(initial.window)
-                guard current.mode == mode, initial.sameWindow(as: current) else { throw AgentSession.Stop.stale }
-                if current.buttons[.view(mode)]?.selected == true { break }
+                current = try await desktop.read(initial.window, requested)
+                guard current.mode == requested, initial.sameWindow(as: current) else { throw AgentSession.Stop.stale }
+                if current.buttons[.view(requested)]?.selected == true { break }
                 guard ContinuousClock.now < settleBy else { throw AgentSession.Stop.stale }
             } while true
+            if action == .today { break }
         }
         try token.check()
         try session.check(at: .now)
@@ -316,37 +350,29 @@ final class CalendarNavigation {
 
     private func confirmChoice(_ action: Control, current: CalendarToolbar, session: inout AgentSession,
                                provider: any ModelProvider, desktop: Desktop,
-                               progress: (String) -> Void) async throws -> CalendarToolbar {
-        while true {
-            try await waitUntilResumed(desktop, session: &session)
-            let revision = transition
-            if needsRefresh {
-                let resumed = try await desktop.read(current.window)
-                guard current.matches(resumed) else { throw AgentSession.Stop.stale }
-                guard revision == transition else { continue }
-                needsRefresh = false
-                session.correct()
-            }
-            progress("Calendar · Choosing “\(action.label)”…")
-            let observation = try session.observe(goal: "Press " + action.label, app: "Calendar",
-                                                   buttons: mode.controls.map(\.label), at: .now)
-            try token.check()
-            let task = Task { [token] in
-                try await TargetProposal.ask(provider, request: observation.request) { !token.stopped }
-            }
-            inference = task
-            let result = await withTaskCancellationHandler { await task.result } onCancel: { task.cancel() }
-            inference = nil
-            try Task.checkCancellation()
-            try token.check()
-            guard revision == transition else { continue }
-            let proposal = try result.get()
-            guard let index = try session.consume(proposal, from: observation, at: .now),
-                  mode.controls[index] == action else { throw AgentSession.Stop.stalled }
-            let fresh = try await desktop.read(current.window)
-            guard revision == transition else { continue }
-            guard current.matches(fresh) else { throw AgentSession.Stop.stale }
-            return fresh
+                               progress: (String) -> Void) async throws -> CalendarToolbar? {
+        let revision = transition
+        try Task.checkCancellation()
+        try token.check()
+        progress("Calendar · Choosing “\(action.label)”…")
+        let observation = try session.observe(goal: "Press " + action.label, app: "Calendar",
+                                               buttons: mode.controls.map(\.label), at: .now)
+        try token.check()
+        let task = Task { [token] in
+            try await TargetProposal.ask(provider, request: observation.request) { !token.stopped }
         }
+        inference = task
+        let result = await withTaskCancellationHandler { await task.result } onCancel: { task.cancel() }
+        inference = nil
+        try Task.checkCancellation()
+        try token.check()
+        guard revision == transition else { return nil }
+        let proposal = try result.get()
+        guard let index = try session.consume(proposal, from: observation, at: .now),
+              mode.controls[index] == action else { throw AgentSession.Stop.stalled }
+        let fresh = try await desktop.read(current.window, current.mode)
+        guard revision == transition else { return nil }
+        guard current.matches(fresh) else { throw AgentSession.Stop.stale }
+        return fresh
     }
 }

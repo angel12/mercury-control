@@ -318,9 +318,9 @@ import Testing
             simulation.answer(false, id: simulation.generation)
             #expect(simulation.stage == .finished("Invitation declined."))
             for mode in CalendarToolbar.ViewMode.allCases {
-                let toolbar = NavigationFixture(mode: mode)
-                let navigation = CalendarNavigation(mode: mode, token: InputInterlock())
-                let desktop = await toolbar.pausingBeforeFirstPress(navigation)
+                let toolbar = NavigationFixture()
+                let navigation = CalendarNavigation(token: InputInterlock())
+                let desktop = await toolbar.pausingBeforeFirstPress(navigation, changeTo: mode)
                 try await navigation.navigate(provider: provider, desktop: desktop) { _ in }
                 #expect(await toolbar.pressed == [.view(mode), .today])
                 print("Calendar toolbar fixture: paused, resumed, \(mode.rawValue) then Today")

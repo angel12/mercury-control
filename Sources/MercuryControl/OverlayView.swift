@@ -56,7 +56,11 @@ struct OverlayView: View {
                 }
             } else if let navigation = model.calendarNavigation {
                 VStack {
-                    Text(navigation.progress).font(.headline)
+                    Text("\(navigation.mode.rawValue) view · \(navigation.progress)").font(.headline)
+                    if !navigation.sendingToday {
+                        let alternative = navigation.mode == .week ? "day" : "week"
+                        Text("Say “Mercury, change to \(alternative) view”.").font(.caption)
+                    }
                     Text(navigation.paused ? "Say “Mercury, resume task” or “Mercury, stop task”." :
                         "Say “Mercury, pause task” or “Mercury, stop task”.").font(.caption)
                 }

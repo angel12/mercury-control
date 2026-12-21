@@ -11,12 +11,14 @@ private actor NavigationProvider: ModelProvider {
     let capabilities: Set<ModelCapability> = [.structuredOutput, .text]
     private var ids: [String]
     let mode: CalendarToolbar.ViewMode
+    let revisedAfter: Int?
     var remaining: Int { ids.count }
     let beforeReply: @Sendable (String) async -> Void
 
-    init(_ ids: [String], mode: CalendarToolbar.ViewMode = .month, locality: ModelLocality = .managedLocal,
+    init(_ ids: [String], mode: CalendarToolbar.ViewMode = .month, revisedAfter: Int? = nil, locality: ModelLocality = .managedLocal,
          beforeReply: @escaping @Sendable (String) async -> Void = { _ in }) {
         self.mode = mode
+        self.revisedAfter = revisedAfter
         self.beforeReply = beforeReply
         self.ids = ids
         self.locality = locality
@@ -24,7 +26,8 @@ private actor NavigationProvider: ModelProvider {
 
     func complete(_ request: ModelRequest) async throws -> String {
         #expect(request.imagePNG == nil && request.jsonSchema != nil)
-        #expect(request.prompt.contains(mode.rawValue) && request.prompt.contains("Today"))
+        let expected = revisedAfter.map { ids.count <= $0 ? mode : .month } ?? mode
+        #expect(request.prompt.contains(expected.rawValue) && request.prompt.contains("Today"))
         let id = try #require(ids.first)
         ids.removeFirst()
         await beforeReply(id)
@@ -36,7 +39,6 @@ private actor NavigationProvider: ModelProvider {
 /// managed model in the opt-in runtime test.
 actor NavigationFixture {
     enum Scenario: CaseIterable { case normal, alreadyMonth, changedWindow, moved, replaced, delayed, takeover, unchanged, failedPost }
-    let mode: CalendarToolbar.ViewMode
     let scenario: Scenario
     private(set) var reads = 0
     private(set) var rejectedWindow = false
@@ -44,25 +46,25 @@ actor NavigationFixture {
     private(set) var pressed: [CalendarToolbar.Control] = []
     private let owner = AXHandle(element: AXUIElementCreateApplication(4001))
 
-    init(_ scenario: Scenario = .normal, mode: CalendarToolbar.ViewMode = .month) {
+    init(_ scenario: Scenario = .normal) {
         self.scenario = scenario
-        self.mode = mode
     }
 
     var desktop: CalendarNavigation.Desktop {
-        .init(read: { try await self.read(expected: $0) }, press: { _, action, _, _ in try await self.press(action) })
+        .init(read: { try await self.read(expected: $0, mode: $1) }, press: { _, action, _, _ in try await self.press(action) })
     }
 
     // Retire the first choice during its final read. The replacement
     // proposal must refer to fresh target IDs, even for the live model.
-    func pausingBeforeFirstPress(_ run: CalendarNavigation) -> CalendarNavigation.Desktop {
+    func pausingBeforeFirstPress(_ run: CalendarNavigation, changeTo mode: CalendarToolbar.ViewMode? = nil) -> CalendarNavigation.Desktop {
         var desktop = self.desktop
         let read = desktop.read
-        desktop.read = { expected in
-            let snapshot = try await read(expected)
+        desktop.read = { expected, requested in
+            let snapshot = try await read(expected, requested)
             if await self.reads == 2 {
                 await MainActor.run {
                     run.setPaused(true, spokenAt: .now)
+                    if let mode { run.changeView(mode, spokenAt: .now) }
                     run.setPaused(false, spokenAt: .now)
                 }
             }
@@ -71,7 +73,7 @@ actor NavigationFixture {
         return desktop
     }
 
-    private func read(expected: CuaDriver.Window?) throws -> CalendarToolbar {
+    private func read(expected: CuaDriver.Window?, mode: CalendarToolbar.ViewMode) throws -> CalendarToolbar {
         let frame = CGRect(x: 0, y: 0, width: 800, height: 600)
         let id: CGWindowID = scenario == .changedWindow && reads >= 1 ? 2 : 1
         let window = CuaDriver.Window(pid: 4001, id: id, frame: frame)
@@ -80,8 +82,9 @@ actor NavigationFixture {
             throw AgentSession.Stop.stale
         }
         reads += 1
-        let selected = scenario == .alreadyMonth || (scenario != .unchanged && pressed.contains(.view(mode))
-            && !settling)
+        let lastView = pressed.last { $0 != .today }
+        let selected = !settling && scenario != .unchanged &&
+            (lastView == .view(mode) || (lastView == nil && scenario == .alreadyMonth && mode == .month))
         settling = false
         let toolbar = AXHandle(element: AXUIElementCreateApplication(4002))
         let viewButton = AXHandle(element: AXUIElementCreateApplication(scenario == .replaced && reads >= 2 ? 4005 : 4003))
@@ -150,9 +153,9 @@ actor NavigationFixture {
         }
     }
 
-    private func waitFor(_ ready: () -> Bool) async throws {
+    private func waitFor(_ ready: () async -> Bool) async throws {
         let limit = ContinuousClock.now + .seconds(3)
-        while !ready() {
+        while !(await ready()) {
             try #require(ContinuousClock.now < limit)
             try await Task.sleep(for: .milliseconds(5))
         }
@@ -240,7 +243,7 @@ actor NavigationFixture {
     @Test(arguments: [CalendarToolbar.ViewMode.day, .week])
     func requestedViewControlsNavigation(_ mode: CalendarToolbar.ViewMode) async throws {
         let scene = DesktopScene()
-        let fixture = NavigationFixture(.delayed, mode: mode)
+        let fixture = NavigationFixture(.delayed)
         var desktop = await fixture.desktop
         desktop.open = { _, _ in
             scene.events.append("launch Calendar")
@@ -259,12 +262,71 @@ actor NavigationFixture {
         #expect(await fixture.pressed == [.view(mode), .today])
     }
 
+    @Test func vocabularyCannotInventOrReplaceViewCorrections() {
+        let correction = "Mercury, change to week view"
+        let label = "Mercury, Weekly review"
+        #expect(SpeechEngine.rescoredTranscript(raw: label, candidate: correction) == label)
+        #expect(SpeechEngine.rescoredTranscript(raw: correction, candidate: label) == correction)
+    }
+
+    @Test func correctViewDuringVoicePause() async throws {
+        let scene = DesktopScene()
+        let fixture = NavigationFixture()
+        let (stream, gate) = AsyncStream<Void>.makeStream()
+        defer { gate.finish() }
+        let provider = NavigationProvider(["10", "20", "31"], mode: .week, revisedAfter: 2) { id in
+            if id == "10" {
+                for await _ in stream { break }
+            }
+        }
+        scene.calendar = (await fixture.desktop, provider)
+        let app = scene.model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        app.calendarNavigationEnabled = true
+        await speak("Mercury, task show today in month view", to: app)
+        let run = try #require(app.calendarNavigation)
+        defer { run.stop() }
+        try await waitFor { await provider.remaining == 2 }
+        let old = ContinuousClock.now
+        await speak("Mercury, pause task", to: app)
+        await speak("change to day view", to: app)
+        await speak("Mercury, change to week view and send", to: app)
+        #expect(run.mode == .month)
+        await speak("Mercury, change to week view", to: app)
+        await app.dispatchAcceptedTranscript("Mercury, change to day view", addressedVoice: true, spokenAt: old)
+        #expect(run.paused && run.mode == .week)
+        gate.finish()
+        await speak("Mercury, resume task", to: app)
+        try await waitFor { app.calendarNavigation == nil }
+        #expect(app.feedback?.succeeded == true)
+        #expect(await fixture.pressed == [.view(.week), .today])
+    }
+
+    @Test func correctionRetiresTodayProposalAfterViewPress() async throws {
+        let fixture = NavigationFixture()
+        let run = CalendarNavigation(token: InputInterlock())
+        let provider = NavigationProvider(["10", "21", "30", "41"], mode: .day, revisedAfter: 2) { id in
+            if id == "21" { await run.changeView(.day, spokenAt: .now) }
+        }
+        var desktop = await fixture.desktop
+        let press = desktop.press
+        desktop.press = { snapshot, action, token, deadline in
+            if action == .today { await run.changeView(.week, spokenAt: .now) }
+            try await press(snapshot, action, token, deadline)
+        }
+        try await run.navigate(provider: provider, desktop: desktop) { _ in }
+        #expect(run.mode == .day)
+        #expect(await fixture.pressed == [.view(.month), .view(.day), .today])
+    }
+
     @Test func wrongViewCannotAuthorizeToday() async throws {
         let fixture = NavigationFixture(.alreadyMonth)
         let run = CalendarNavigation(mode: .week, token: InputInterlock())
         let provider = NavigationProvider([])
+        var desktop = await fixture.desktop
+        let read = desktop.read
+        desktop.read = { window, _ in try await read(window, .month) }
         await #expect(throws: AgentSession.Stop.stale) {
-            try await run.navigate(provider: provider, desktop: fixture.desktop) { _ in }
+            try await run.navigate(provider: provider, desktop: desktop) { _ in }
         }
         #expect(await fixture.pressed.isEmpty)
     }
@@ -459,8 +521,8 @@ actor NavigationFixture {
         let token = InputInterlock()
         var desktop = await fixture.desktop
         let read = desktop.read
-        desktop.read = { expected in
-            let snapshot = try await read(expected)
+        desktop.read = { expected, mode in
+            let snapshot = try await read(expected, mode)
             if await fixture.reads == 4 { token.interrupt() }
             return snapshot
         }

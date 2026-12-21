@@ -829,7 +829,10 @@ final class AppModel {
                 switch phrase {
                 case "pause", "pause task": navigation.setPaused(true, spokenAt: spokenAt)
                 case "resume", "resume task": navigation.setPaused(false, spokenAt: spokenAt)
-                default: break
+                default:
+                    if let mode = CalendarToolbar.ViewMode.correction(phrase) {
+                        navigation.changeView(mode, spokenAt: spokenAt)
+                    }
                 }
                 return true
             }
