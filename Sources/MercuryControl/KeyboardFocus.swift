@@ -49,23 +49,45 @@ struct KeyboardFocus: Sendable {
     }
 
     /// Escape and Tab need only protection metadata. Never wait on another app on the main actor.
-    static func allowsNavigation(frontmost: pid_t) async -> Bool {
-        await Task.detached(priority: .userInitiated) {
+    static func navigationTarget() async throws -> NSRunningApplication {
+        try await Task.detached(priority: .userInitiated) {
             let system = AXUIElementCreateSystemWide()
-            let app: AXUIElement = Accessibility.attribute(system, kAXFocusedApplicationAttribute)
-                ?? AXUIElementCreateApplication(frontmost)
-            func permitted(_ element: AXUIElement) -> Bool {
+            let lost = ActionExecutor.Failure.focusLost
+            func owner(_ element: AXUIElement) throws -> NSRunningApplication {
                 var pid: pid_t = 0
                 guard AXUIElementGetPid(element, &pid) == .success,
-                      let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
-                      !KeyboardPolicy.protectedApp(bundle) else { return false }
-                return AXUIElementSetMessagingTimeout(element, 0.2) == .success
+                      let process = NSRunningApplication(processIdentifier: pid),
+                      let bundle = process.bundleIdentifier, !KeyboardPolicy.protectedApp(bundle),
+                      AXUIElementSetMessagingTimeout(element, 0.2) == .success else { throw lost }
+                return process
             }
-            guard permitted(app) else { return false }
-            guard let field: AXUIElement = Accessibility.attribute(system, kAXFocusedUIElementAttribute)
-                    ?? Accessibility.attribute(app, kAXFocusedUIElementAttribute) else { return true }
-            return permitted(field) && !isSecure(Accessibility.attribute(field, kAXRoleAttribute),
-                                                 Accessibility.attribute(field, kAXSubroleAttribute))
+            // Only explicit absence allows navigation without a field. An AX timeout is not absence.
+            func optionalAttribute(_ element: AXUIElement, _ name: String) throws -> CFTypeRef? {
+                var value: CFTypeRef?
+                switch AXUIElementCopyAttributeValue(element, name as CFString, &value) {
+                case .noValue, .attributeUnsupported: return nil
+                case .success: guard let value else { throw lost }; return value
+                default: throw lost
+                }
+            }
+            guard let app: AXUIElement = Accessibility.attribute(system, kAXFocusedApplicationAttribute) else { throw lost }
+            let process = try owner(app)
+            func focusedField() throws -> AXUIElement? {
+                guard let raw = try optionalAttribute(system, kAXFocusedUIElementAttribute)
+                        ?? optionalAttribute(app, kAXFocusedUIElementAttribute) else { return nil }
+                guard CFGetTypeID(raw) == AXUIElementGetTypeID() else { throw lost }
+                return (raw as! AXUIElement)
+            }
+            let field = try focusedField()
+            let target = try field.map(owner) ?? process
+            if let field {
+                let subrole = try optionalAttribute(field, kAXSubroleAttribute)
+                guard let role: String = Accessibility.attribute(field, kAXRoleAttribute),
+                      subrole == nil || subrole is String, !isSecure(role, subrole as? String) else { throw lost }
+            }
+            guard let current: AXUIElement = Accessibility.attribute(system, kAXFocusedApplicationAttribute),
+                  CFEqual(app, current), try focusedField() == field else { throw lost }
+            return target
         }.value
     }
 
