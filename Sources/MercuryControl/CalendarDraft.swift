@@ -290,6 +290,21 @@ final class CalendarDraftReview {
         error = nil
     }
 
+    // Only the latest utterance can own a target. Never acquire a replacement after recognition.
+    private var target: (id: UUID, field: InviteeField)?
+
+    func captureInvitee(_ id: UUID, driver: InviteeField.Driver) async {
+        target = nil
+        guard speech.latest == id, draft.inviteeName != nil, !draft.paused, !openingCalendar,
+              panel == nil, calendarStep == .idle, let field = await driver.read(),
+              speech.latest == id, finish != nil else { return }
+        target = (id, field)
+    }
+
+    func retireInvitee(_ id: UUID) {
+        if target?.id == id { target = nil }
+    }
+
     func fillInvitee(spokenAt: ContinuousClock.Instant, utterance: UUID?, driver: InviteeField.Driver) async {
         let revision = draft.revision
         func current() -> Bool {
@@ -299,8 +314,8 @@ final class CalendarDraftReview {
         }
         guard current(), let name = draft.inviteeName else { return }
         inviteeStatus = "Focus an empty Invitees field in Calendar or Attendees field in Outlook."
-        guard let initial = await driver.read(), current(), let live = await driver.read(),
-              current(), initial.matches(live) else { return }
+        guard let initial = target, initial.id == utterance, speech.latest == utterance,
+              let live = await driver.read(), current(), initial.field.matches(live) else { return }
         do {
             try driver.insert(live, name, draft.deadline)
             inviteeStatus = "Check the suggestions and choose the guest in the event editor."

@@ -721,7 +721,9 @@ final class AppModel {
         // Retire even dropped results, but keep accepted speech pending through routing.
         defer {
             switch event {
-            case .transcript(_, _, _, let id, _, _), .failed(_, let id), .discarded(let id): pendingSpeech.resolve(id)
+            case .transcript(_, _, _, let id, _, _), .failed(_, let id), .discarded(let id):
+                calendarDraft?.retireInvitee(id)
+                pendingSpeech.resolve(id)
             default: break
             }
         }
@@ -746,9 +748,12 @@ final class AppModel {
                 text = body
             } else { text = raw }
             speculation.prepare(text, id: id, mode: desktop.scoring()?.1 ?? .off)
-        case .speechEnded:
+        case .speechEnded(let id):
             gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
             send(.speechEnded)
+            if let review = calendarDraft, let driver = desktop.invitee {
+                await review.captureInvitee(id, driver: driver)
+            }
         case .failed(let message, let id):
             log.error(message)
             if let active = pendingSpeech.latest, active != id { return }

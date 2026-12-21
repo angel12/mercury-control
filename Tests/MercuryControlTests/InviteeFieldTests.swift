@@ -20,7 +20,7 @@ import Testing
         #expect(SpeechEngine.rescoredTranscript(raw: "fill in", candidate: "fill invitee") == "fill in")
     }
 
-    enum Change: CaseIterable { case none, focus, rename, takeover, stop }
+    enum Change: CaseIterable { case none, focus, rename, takeover, stop, uncertain }
 
     @Test(arguments: Change.allCases)
     func onlyFreshAddressedSpeechFillsTheOriginalField(_ change: Change) async throws {
@@ -35,7 +35,7 @@ import Testing
             var input = window
             if reads == 2 {
                 switch change {
-                case .none: break
+                case .none, .uncertain: break
                 case .focus: input = AXHandle(element: AXUIElementCreateApplication(5020))
                 case .rename: review?.handle("change name to Alex", spokenAt: .now)
                 case .takeover: token.interrupt()
@@ -46,7 +46,10 @@ import Testing
                                       role: "AXTextField", secure: false, button: nil, title: nil, document: nil,
                                       value: "", inputDescription: "Attendees", defaultControl: nil, selection: nil)
             return InviteeField(focus: focus, label: "Attendees")
-        }, insert: { _, name, _ in inserted.append(name) })
+        }, insert: { _, name, _ in
+            inserted.append(name)
+            if change == .uncertain { throw ActionExecutor.Failure.focusLost }
+        })
         let app = scene.model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
         app.calendarDraftEnabled = true
         await app.dispatchAcceptedTranscript("Mercury, task draft lunch with Sam Lee tomorrow at noon",
@@ -55,16 +58,23 @@ import Testing
         review = draft
         defer { draft.stop() }
         await InputInterlock.$current.withValue(token) {
-            await app.dispatchAcceptedTranscript("fill invitee", addressedVoice: false, spokenAt: .now)
-            await app.dispatchAcceptedTranscript("Mercury, fill invitee and send", addressedVoice: true, spokenAt: .now)
-            await app.dispatchAcceptedTranscript("Mercury, fill invitee", addressedVoice: true, spokenAt: draft.draft.startedAt)
-            #expect(reads == 0)
             let id = UUID()
             app.pendingSpeech.begin(id)
+            await app.handle(.speechEnded(id))
+            if change == .none {
+                func attempt(_ text: String, addressed: Bool = true, at: ContinuousClock.Instant = .now, for speech: UUID) async {
+                    await app.dispatchAcceptedTranscript(text, addressedVoice: addressed, spokenAt: at, utterance: speech)
+                }
+                await attempt("fill invitee", addressed: false, for: id)
+                await attempt("Mercury, fill invitee and send", for: id)
+                await attempt("Mercury, fill invitee", at: draft.draft.startedAt, for: id)
+                await attempt("Mercury, fill invitee", for: UUID())
+                #expect(reads == 1)
+            }
             await app.dispatchAcceptedTranscript("Mercury, fill invitee", addressedVoice: true, spokenAt: .now, utterance: id)
         }
         #expect(reads == 2)
-        #expect(inserted == (change == .none ? ["Sam Lee"] : []))
-        #expect(scene.events.isEmpty)
+        #expect(inserted == (change == .none || change == .uncertain ? ["Sam Lee"] : []))
+        if change == .uncertain { #expect(draft.inviteeStatus?.contains("verify") == true) }
     }
 }

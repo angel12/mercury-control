@@ -10,7 +10,7 @@ actor SpeechEngine {
         case speechStarted(UUID)
         case discarded(UUID)
         case partial(String, utterance: UUID)
-        case speechEnded
+        case speechEnded(UUID)
         /// `seconds` is the time spent transcribing; `speechEndedAt` is when the detector
         /// decided the utterance was over (stamped here, not when the event is handled).
         case transcript(String, seconds: TimeInterval, speechEndedAt: Date, utterance: UUID, spokenAt: ContinuousClock.Instant, speaker: WakeSession.Speaker)
@@ -374,7 +374,7 @@ actor SpeechEngine {
 
     private func recognize(_ samples: [Float], spokenAt: ContinuousClock.Instant, id utteranceID: UUID) async {
         let endedAt = Date()
-        continuation.yield(.speechEnded)
+        continuation.yield(.speechEnded(utteranceID))
         guard !samples.isEmpty, asr != nil || recognizer != nil else {
             // Even a hold released before the first audio buffer needs a terminal event.
             continuation.yield(.transcript("", seconds: 0, speechEndedAt: endedAt, utterance: utteranceID,

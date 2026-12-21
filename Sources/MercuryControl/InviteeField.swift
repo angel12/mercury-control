@@ -43,13 +43,17 @@ import MercuryCore
         guard let app = NSWorkspace.shared.frontmostApplication,
               ["com.apple.iCal", "com.microsoft.Outlook"].contains(app.bundleIdentifier),
               let focus = await KeyboardFocus.read(mcpPID: app.processIdentifier), !focus.secure else { return nil }
+        guard let label = acceptedLabel(focus), enabled(focus) else { return nil }
+        return Self(focus: focus, label: label)
+    }
+
+    private static func acceptedLabel(_ focus: KeyboardFocus) -> String? {
         let input = focus.input.element
         let title: String? = Accessibility.attribute(input, kAXTitleAttribute)
         let placeholder: String? = Accessibility.attribute(input, kAXPlaceholderValueAttribute)
-        guard let label = [focus.inputDescription, title, placeholder].compactMap({ $0 }).first(where: {
+        return [focus.inputDescription, title, placeholder].compactMap({ $0 }).first(where: {
             accepts(app: focus.app, role: focus.role, label: $0, value: focus.value)
-        }), enabled(focus) else { return nil }
-        return Self(focus: focus, label: label)
+        })
     }
 
     func matches(_ other: Self) -> Bool {
@@ -60,14 +64,17 @@ import MercuryCore
         let input = focus.input.element
         var writable = DarwinBoolean(false)
         guard AXUIElementIsAttributeSettable(input, kAXSelectedTextAttribute as CFString, &writable) == .success,
-              writable.boolValue, Self.enabled(focus), focus.stillFocused(),
+              writable.boolValue, Self.enabled(focus),
+              let live = KeyboardFocus.capture(mcpPID: focus.pid), focus.matches(live),
+              Self.acceptedLabel(live) == label, live.stillFocused(),
               Accessibility.attribute(input, kAXValueAttribute) as String? == "",
               DesktopSession.consoleAvailable(), ContinuousClock.now < deadline else {
             throw ActionExecutor.Failure.focusLost
         }
         try ActionExecutor.checkInput()
         // Address this field directly. A focus change cannot redirect keystrokes to another app.
-        guard AXUIElementSetAttributeValue(input, kAXSelectedTextAttribute as CFString, name as CFString) == .success
+        guard AXUIElementSetAttributeValue(input, kAXSelectedTextAttribute as CFString, name as CFString) == .success ||
+                (focus.stillFocused() && Accessibility.attribute(input, kAXValueAttribute) as String? == name)
         else { throw ActionExecutor.Failure.focusLost }
     }
 }
