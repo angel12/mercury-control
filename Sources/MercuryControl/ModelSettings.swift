@@ -211,7 +211,7 @@ struct ModelSettings: View {
                         Text("To revise, say “Mercury, change name to Alex”, “Mercury, remove name”, “Mercury, change time to one PM” or “Mercury, make it 30 minutes”.").font(.caption)
                     }
                     if !paused, review.canSearchInvitees {
-                        Text("In an open event, focus the empty Invitees field in Calendar or Attendees field in Outlook and say “Mercury, fill invitee”. Choose the matching contact and send in the editor. Mercury never selects a contact or sends an invitation.").font(.caption)
+                        Text("\(review.inviteeHint) Say “Mercury, fill invitee”. Choose the matching contact and send in the editor. Mercury never selects a contact or sends an invitation.").font(.caption)
                     }
                     if let editor = review.destination {
                         Text("Check \(editor.rawValue) for the event or import prompt. Make changes there. Ending this task won’t undo an import.")

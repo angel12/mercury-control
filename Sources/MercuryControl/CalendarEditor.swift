@@ -25,12 +25,13 @@ enum CalendarEditor: String, CaseIterable, Sendable {
         return requirement
     }
 
-    func installed() -> Bool {
+    func installed(identityOnly: Bool = false) -> Bool {
         var code: SecStaticCode?
         guard application.resolvingSymlinksInPath().path == application.path,
               let requirement, SecStaticCodeCreateWithPath(application as CFURL, [], &code) == errSecSuccess,
               let code else { return false }
-        return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSBasicValidateOnly), requirement) == errSecSuccess
+        let flags: SecCSFlags = identityOnly ? SecCSFlags(rawValue: kSecCSBasicValidateOnly) : []
+        return SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess
     }
 
     struct Recipient: Sendable {
@@ -75,7 +76,8 @@ enum CalendarEditor: String, CaseIterable, Sendable {
         let file = directory.appendingPathComponent("Lunch.ics")
         do {
             try data.write(to: file, options: .withoutOverwriting)
-            guard installed() else { throw CocoaError(.executableNotLoadable) }
+            // Full validation finished off the main actor. Recheck identity at submission.
+            guard installed(identityOnly: true) else { throw CocoaError(.executableNotLoadable) }
             guard DesktopSession.consoleAvailable(), ContinuousClock.now < deadline else {
                 throw ActionExecutor.Failure.interrupted
             }

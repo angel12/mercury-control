@@ -64,9 +64,9 @@ import Synchronization
             let editor: CalendarEditor = change == .wrongApp ? .calendar : .outlook
             await draft.prepareEditor(editor, revision: draft.draft.revision, installed: { _ in true })?.value
             guard case .editor(let id, _) = draft.calendarStep else { throw CancellationError() }
-            draft.confirmEditor(id) { _, _, _, done in
+            await draft.confirmEditor(id, installed: { _ in true }) { _, _, _, done in
                 done(.init(pid: change == .wrongPID ? 5020 : 5010, stillRunning: { running.withLock { $0 } }))
-            }
+            }?.value
         }
         await InputInterlock.$current.withValue(token) {
             let id = UUID()

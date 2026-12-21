@@ -59,24 +59,24 @@ import Testing
         review.handle("make it 30 minutes", spokenAt: review.draft.startedAt + .seconds(1))
         let current = try await prepare()
         var submissions = 0
-        func confirm(_ id: UUID) {
-            review.confirmEditor(id) { app, data, deadline, done in
+        func confirm(_ id: UUID) async {
+            await review.confirmEditor(id, installed: { _ in true }) { app, data, deadline, done in
                 submissions += 1
                 #expect(app == editor && deadline == review.draft.deadline)
                 let file = String(decoding: data, as: UTF8.self)
                 #expect(file.contains("SUMMARY:Lunch with Sam\r\n"))
                 #expect(!file.contains("ATTENDEE") && !file.contains("METHOD:"))
                 done(nil) // Launch Services failure may arrive after the editor imported it.
-            }
+            }?.value
         }
-        confirm(old)
+        await confirm(old)
         let pending = UUID()
         speech.begin(pending)
-        confirm(current)
+        await confirm(current)
         #expect(submissions == 0)
         speech.resolve(pending)
-        confirm(current)
-        confirm(current)
+        await confirm(current)
+        await confirm(current)
         #expect(submissions == 1 && review.destination == editor && review.error != nil)
         #expect(!review.canExport && !review.canSearchInvitees)
         review.commit(revision: review.draft.revision) { _ in Issue.record("Duplicate export") }
@@ -84,6 +84,19 @@ import Testing
         #expect(review.draft.inviteeName == "Sam")
         review.stop()
         #expect(outcome == .unverified)
+    }
+
+    @Test func cancellationDuringFinalValidationBlocksOpen() async throws {
+        let review = CalendarDraftReview(try draft(), speech: PendingSpeech()) { _ in }
+        defer { review.stop() }
+        await review.prepareEditor(.outlook, revision: review.draft.revision, installed: { _ in true })?.value
+        guard case .editor(let id, _) = review.calendarStep else { throw CancellationError() }
+        let check = review.confirmEditor(id, installed: { _ in true }) { _, _, _, _ in
+            Issue.record("Cancelled handoff opened the file")
+        }
+        review.cancelCalendar()
+        await check?.value
+        #expect(check != nil && review.canExport)
     }
 
     @Test func latePermissionCannotRestoreConfirmation() async throws {

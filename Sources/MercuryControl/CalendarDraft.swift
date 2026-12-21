@@ -265,7 +265,15 @@ final class CalendarDraftReview {
     func prepareEditor(_ editor: CalendarEditor, revision: UUID,
                        installed: @escaping @Sendable (CalendarEditor) -> Bool = { $0.installed() }) -> Task<Void, Never>? {
         guard canExport, draft.revision == revision else { return nil }
+        return verifyEditor(editor, installed: installed) { review in
+            review.calendarStep = .editor(UUID(), editor)
+        }
+    }
+
+    private func verifyEditor(_ editor: CalendarEditor, installed: @escaping @Sendable (CalendarEditor) -> Bool,
+                              then proceed: @escaping @MainActor (CalendarDraftReview) -> Void) -> Task<Void, Never> {
         let id = UUID()
+        let revision = draft.revision
         calendarStep = .verifying(id)
         error = nil
         return Task { [weak self] in
@@ -276,16 +284,24 @@ final class CalendarDraftReview {
                 error = available ? "Review the draft again." : "Couldn’t verify \(editor.rawValue) in Applications."
                 return
             }
-            calendarStep = .editor(id, editor)
+            proceed(self)
         }
     }
 
-    func confirmEditor(_ id: UUID, open: (CalendarEditor, Data, ContinuousClock.Instant,
-                       @escaping @MainActor @Sendable (CalendarEditor.Recipient?) -> Void) throws -> Void = {
-        try $0.open($1, deadline: $2, completion: $3)
-    }) {
-        guard case .editor(id, let editor) = calendarStep, ready, destination == nil,
-              let data = draft.iCalendar() else { return }
+    typealias OpenEditor = @MainActor (CalendarEditor, Data, ContinuousClock.Instant,
+                                        @escaping @MainActor @Sendable (CalendarEditor.Recipient?) -> Void) throws -> Void
+
+    @discardableResult
+    func confirmEditor(_ id: UUID, installed: @escaping @Sendable (CalendarEditor) -> Bool = { $0.installed() },
+                       open: @escaping OpenEditor = { try $0.open($1, deadline: $2, completion: $3) }) -> Task<Void, Never>? {
+        guard case .editor(id, let editor) = calendarStep, ready, destination == nil else { return nil }
+        return verifyEditor(editor, installed: installed) { review in
+            review.submit(editor, open: open)
+        }
+    }
+
+    private func submit(_ editor: CalendarEditor, open: OpenEditor) {
+        guard let data = draft.iCalendar() else { cancelCalendar(); return }
         // Once submitted, only invitee search in the chosen app and task controls remain.
         destination = editor
         calendarStep = .idle
@@ -384,6 +400,14 @@ final class CalendarDraftReview {
         if target?.id == id { target = nil }
     }
 
+    var inviteeHint: String {
+        switch destination {
+        case .calendar: "Focus the empty Invitees field in Calendar."
+        case .outlook: "Focus the empty Attendees field in Outlook."
+        case nil: "Focus an empty Invitees field in Calendar or Attendees field in Outlook."
+        }
+    }
+
     func fillInvitee(spokenAt: ContinuousClock.Instant, utterance: UUID?, driver: InviteeField.Driver) async {
         let revision = draft.revision
         func current() -> Bool {
@@ -398,11 +422,7 @@ final class CalendarDraftReview {
             }
         }
         guard canSearchInvitees else { return }
-        inviteeStatus = switch destination {
-        case .calendar: "Focus the empty Invitees field in Calendar."
-        case .outlook: "Focus the empty Attendees field in Outlook."
-        case nil: "Focus an empty Invitees field in Calendar or Attendees field in Outlook."
-        }
+        inviteeStatus = inviteeHint
         guard let initial = target, initial.id == utterance, speech.latest == utterance,
               let live = await driver.read(access), current(), initial.field.matches(live), permits(live) else { return }
         do {
