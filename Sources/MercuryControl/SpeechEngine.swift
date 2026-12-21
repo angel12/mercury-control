@@ -22,7 +22,7 @@ actor SpeechEngine {
     private let continuation: AsyncStream<Event>.Continuation
     private let log = Log("speech")
 
-    nonisolated let captureInvitee = Mutex(false)
+    nonisolated let inviteeAccess = Mutex<InviteeField.Access>(.disabled)
 
     private var vad: VadManager?
     private var asr: AsrManager?
@@ -378,7 +378,7 @@ actor SpeechEngine {
     private func recognize(_ samples: [Float], spokenAt: ContinuousClock.Instant, id utteranceID: UUID) async {
         let endedAt = Date()
         // Bind focus before queueing. The consumer may still be routing an earlier command.
-        let field = captureInvitee.withLock { $0 } ? InviteeField.capture() : nil
+        let field = InviteeField.capture(inviteeAccess.withLock { $0 })
         continuation.yield(.speechEnded(utteranceID, field))
         guard !samples.isEmpty, asr != nil || recognizer != nil else {
             // Even a hold released before the first audio buffer needs a terminal event.

@@ -811,8 +811,11 @@ final class AppModel {
     }
     private(set) var calendarDraft: CalendarDraftReview? {
         didSet {
-            let enabled = calendarDraft != nil && injectedDesktop == nil
-            speech.captureInvitee.withLock { $0 = enabled }
+            guard injectedDesktop == nil else { return }
+            speech.inviteeAccess.withLock { $0 = .disabled }
+            calendarDraft?.publishAccess = { [speech] access in
+                speech.inviteeAccess.withLock { $0 = access }
+            }
         }
     }
     var calendarDraftEnabled: Bool {
@@ -959,12 +962,14 @@ final class AppModel {
                 let message = switch outcome {
                 case .needsAccessibility: "Allow Mercury Control in System Settings → Privacy & Security → Accessibility."
                 case .activationFailed: "Couldn’t bring Apple Calendar forward. Open it and try again."
+                case .unverified: "Couldn’t verify opening the draft. Check your calendar app."
+                case .handedOff: "Mercury stopped. Check the event in your calendar app."
                 case .discarded: "Calendar draft discarded."
                 case .exported: "Calendar file exported. No invitations sent."
                 case .added: "Event added to Calendar. No invitations sent."
                 case .uncertain: "Couldn’t confirm the save. Check Calendar before trying again."
                 }
-                show(Feedback(heard: "", result: message, succeeded: outcome == .exported || outcome == .added))
+                show(Feedback(heard: "", result: message, succeeded: outcome == .exported || outcome == .added || outcome == .handedOff))
             }
             calendarDraft = review
             if launchDraft {

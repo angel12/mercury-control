@@ -173,11 +173,11 @@ final class CalendarDraftReview {
     private(set) var inviteeStatus: String?
     private var panel: NSSavePanel?
     private var timer: Task<Void, Never>?
-    enum Outcome { case discarded, exported, added, uncertain, activationFailed, needsAccessibility }
+    enum Outcome { case handedOff, unverified, discarded, exported, added, uncertain, activationFailed, needsAccessibility }
     private var launch: Task<Void, Never>?
     private var monitors: [Any] = []
     var openingCalendar: Bool { launch != nil }
-    enum CalendarStep: Equatable { case idle, requesting(UUID), confirming(UUID), saving }
+    enum CalendarStep: Equatable { case idle, verifying(UUID), requesting(UUID), confirming(UUID), editor(UUID, CalendarEditor), saving }
     private(set) var calendarStep: CalendarStep = .idle
     private var writer: CalendarEventWriter?
     private var finish: ((Outcome) -> Void)?
@@ -245,17 +245,100 @@ final class CalendarDraftReview {
         launch = nil
     }
 
-    var canExport: Bool { calendarStep == .idle && ready }
+    private(set) var destination: CalendarEditor? { didSet { publishAccess?(access) } }
+    private var recipient: CalendarEditor.Recipient? { didSet { publishAccess?(access) } }
+    var publishAccess: ((InviteeField.Access) -> Void)? { didSet { publishAccess?(access) } }
+    var access: InviteeField.Access {
+        guard finish != nil, !draft.paused, draft.inviteeName != nil else { return .disabled }
+        guard let destination else { return .eitherEditor }
+        guard let recipient else { return .disabled }
+        return .verified(destination, recipient)
+    }
+    var canSearchInvitees: Bool {
+        if case .disabled = access { return false }
+        return recipient?.stillRunning() ?? true
+    }
+
+    var canExport: Bool { destination == nil && calendarStep == .idle && ready }
+
+    @discardableResult
+    func prepareEditor(_ editor: CalendarEditor, revision: UUID,
+                       installed: @escaping @Sendable (CalendarEditor) -> Bool = { $0.installed() }) -> Task<Void, Never>? {
+        guard canExport, draft.revision == revision else { return nil }
+        return verifyEditor(editor, installed: installed) { review in
+            review.calendarStep = .editor(UUID(), editor)
+        }
+    }
+
+    private func verifyEditor(_ editor: CalendarEditor, installed: @escaping @Sendable (CalendarEditor) -> Bool,
+                              then proceed: @escaping @MainActor (CalendarDraftReview) -> Void) -> Task<Void, Never> {
+        let id = UUID()
+        let revision = draft.revision
+        calendarStep = .verifying(id)
+        error = nil
+        return Task { [weak self] in
+            let available = await Task.detached { installed(editor) }.value
+            guard let self, calendarStep == .verifying(id) else { return }
+            guard available, ready, draft.revision == revision else {
+                cancelCalendar()
+                error = available ? "Review the draft again." : "Couldn’t verify \(editor.rawValue) in Applications."
+                return
+            }
+            proceed(self)
+        }
+    }
+
+    typealias OpenEditor = @MainActor (CalendarEditor, Data, ContinuousClock.Instant,
+                                        @escaping @MainActor @Sendable (CalendarEditor.Recipient?) -> Void) throws -> Void
+
+    @discardableResult
+    func confirmEditor(_ id: UUID, installed: @escaping @Sendable (CalendarEditor) -> Bool = { $0.installed() },
+                       open: @escaping OpenEditor = { try $0.open($1, deadline: $2, completion: $3) }) -> Task<Void, Never>? {
+        guard case .editor(id, let editor) = calendarStep, ready, destination == nil else { return nil }
+        return verifyEditor(editor, installed: installed) { review in
+            review.submit(editor, open: open)
+        }
+    }
+
+    private func submit(_ editor: CalendarEditor, open: OpenEditor) {
+        guard let data = draft.iCalendar() else { cancelCalendar(); return }
+        // Once submitted, only invitee search in the chosen app and task controls remain.
+        destination = editor
+        calendarStep = .idle
+        target = nil
+        inviteeStatus = nil
+        do {
+            try open(editor, data, draft.deadline) { [weak self] accepted in
+                guard let self, finish != nil else { return }
+                recipient = accepted
+                guard accepted == nil else { return }
+                error = "Couldn’t verify opening the draft. Check \(editor.rawValue) for the event. Invitee search is off."
+            }
+        } catch ActionExecutor.Failure.interrupted {
+            destination = nil
+            stop()
+        } catch CocoaError.executableNotLoadable {
+            destination = nil
+            self.error = "Couldn’t verify \(editor.rawValue) in Applications."
+        } catch {
+            destination = nil
+            self.error = "Couldn’t prepare the event file."
+        }
+    }
 
     private var ready: Bool {
         finish != nil && !openingCalendar && !draft.paused && draft.start != nil && panel == nil && speech.isEmpty && ContinuousClock.now < draft.deadline
     }
 
-    func stop() { complete(.discarded) }
+    func stop() {
+        if destination == nil { complete(.discarded) }
+        else { complete(recipient == nil ? .unverified : .handedOff) }
+    }
 
     private func complete(_ outcome: Outcome) {
         guard let finish else { return }
         self.finish = nil
+        publishAccess?(.disabled)
         timer?.cancel()
         launch?.cancel()
         endLaunch()
@@ -269,7 +352,14 @@ final class CalendarDraftReview {
         switch phrase {
         case "pause", "pause task": setPaused(true, at: spokenAt)
         case "resume", "resume task": setPaused(false, at: spokenAt)
-        default: update { $0.correct(phrase, spokenAt: spokenAt) }
+        default:
+            if let destination {
+                if !draft.paused, spokenAt > draft.changedAt, CalendarDraft.Correction(phrase) != nil {
+                    inviteeStatus = "Make changes in \(destination.rawValue)."
+                }
+            } else {
+                update { $0.correct(phrase, spokenAt: spokenAt) }
+            }
         }
     }
 
@@ -282,6 +372,7 @@ final class CalendarDraftReview {
         let old = draft.revision
         edit(&draft)
         guard old != draft.revision else { return }
+        publishAccess?(access)
         inviteeStatus = nil
         cancelCalendar()
         let obsolete = panel
@@ -293,15 +384,28 @@ final class CalendarDraftReview {
     // Only the latest utterance can own a target. Never acquire a replacement after recognition.
     private var target: (id: UUID, field: InviteeField)?
 
+    private func permits(_ field: InviteeField) -> Bool {
+        access.allows(field.focus.app, pid: field.focus.pid)
+    }
+
     func captureInvitee(_ id: UUID, field: InviteeField?) {
         target = nil
-        guard speech.latest == id, draft.inviteeName != nil, !draft.paused, !openingCalendar,
-              panel == nil, calendarStep == .idle, let field, finish != nil else { return }
+        guard speech.latest == id, canSearchInvitees, !draft.paused, !openingCalendar,
+              panel == nil, calendarStep == .idle, let field, finish != nil,
+              permits(field) else { return }
         target = (id, field)
     }
 
     func retireInvitee(_ id: UUID) {
         if target?.id == id { target = nil }
+    }
+
+    var inviteeHint: String {
+        switch destination {
+        case .calendar: "Focus the empty Invitees field in Calendar."
+        case .outlook: "Focus the empty Attendees field in Outlook."
+        case nil: "Focus an empty Invitees field in Calendar or Attendees field in Outlook."
+        }
     }
 
     func fillInvitee(spokenAt: ContinuousClock.Instant, utterance: UUID?, driver: InviteeField.Driver) async {
@@ -312,9 +416,15 @@ final class CalendarDraftReview {
                 !speech.hasOtherSpeech(than: utterance) && !Task.isCancelled && InputInterlock.current?.stopped == false
         }
         guard current(), let name = draft.inviteeName else { return }
-        inviteeStatus = "Focus an empty Invitees field in Calendar or Attendees field in Outlook."
+        defer {
+            if let destination, let recipient, !recipient.stillRunning(), finish != nil {
+                inviteeStatus = "Invitee search ended when \(destination.rawValue) closed."
+            }
+        }
+        guard canSearchInvitees else { return }
+        inviteeStatus = inviteeHint
         guard let initial = target, initial.id == utterance, speech.latest == utterance,
-              let live = await driver.read(), current(), initial.field.matches(live) else { return }
+              let live = await driver.read(access), current(), initial.field.matches(live), permits(live) else { return }
         do {
             try driver.insert(live, name, draft.deadline)
             inviteeStatus = "Check the suggestions and choose the guest in the event editor."
@@ -366,8 +476,10 @@ final class CalendarDraftReview {
     }
 
     var canConfirmCalendar: Bool {
-        guard case .confirming = calendarStep else { return false }
-        return ready
+        switch calendarStep {
+        case .confirming, .editor: return ready
+        default: return false
+        }
     }
 
     func export(revision: UUID) {
@@ -396,7 +508,7 @@ final class CalendarDraftReview {
     }
 
     func commit(revision: UUID, now: ContinuousClock.Instant = .now, write: (Data) throws -> Void) rethrows {
-        guard finish != nil, !openingCalendar, calendarStep == .idle, draft.revision == revision else { return }
+        guard finish != nil, destination == nil, !openingCalendar, calendarStep == .idle, draft.revision == revision else { return }
         guard now < draft.deadline else { stop(); return }
         guard speech.isEmpty else {
             error = "Speech was still being processed. Review the draft and export again."

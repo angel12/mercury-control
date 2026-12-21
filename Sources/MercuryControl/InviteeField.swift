@@ -3,8 +3,21 @@ import MercuryCore
 
 /// Start the editor's native contact search. Never choose a suggestion or submit.
 struct InviteeField: Sendable {
+    enum Access: Sendable {
+        case disabled, eitherEditor, verified(CalendarEditor, CalendarEditor.Recipient)
+
+        func allows(_ bundle: String, pid: pid_t) -> Bool {
+            switch self {
+            case .disabled: return false
+            case .eitherEditor: return CalendarEditor.allCases.contains { $0.bundleID == bundle }
+            case .verified(let editor, let recipient):
+                return editor.bundleID == bundle && recipient.pid == pid && recipient.stillRunning()
+            }
+        }
+    }
+
     @MainActor struct Driver {
-        var read: () async -> InviteeField?
+        var read: (Access) async -> InviteeField?
         var insert: (InviteeField, String, ContinuousClock.Instant) throws -> Void
 
         static let live = Driver(read: InviteeField.read) { field, name, deadline in
@@ -39,13 +52,14 @@ struct InviteeField: Sendable {
         }
     }
 
-    static func read() async -> Self? {
-        await Task.detached(priority: .userInitiated) { capture() }.value
+    static func read(_ access: Access) async -> Self? {
+        await Task.detached(priority: .userInitiated) { capture(access) }.value
     }
 
-    static func capture() -> Self? {
+    static func capture(_ access: Access) -> Self? {
+        if case .disabled = access { return nil }
         guard let app = NSWorkspace.shared.frontmostApplication,
-              ["com.apple.iCal", "com.microsoft.Outlook"].contains(app.bundleIdentifier),
+              let bundle = app.bundleIdentifier, access.allows(bundle, pid: app.processIdentifier),
               let focus = KeyboardFocus.capture(mcpPID: app.processIdentifier), !focus.secure else { return nil }
         guard let label = acceptedLabel(focus), enabled(focus) else { return nil }
         return Self(focus: focus, label: label)

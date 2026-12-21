@@ -1,6 +1,7 @@
 import ApplicationServices
 import Foundation
 import Testing
+import Synchronization
 @testable import MercuryControl
 
 @MainActor @Suite struct InviteeFieldTests {
@@ -20,7 +21,7 @@ import Testing
         #expect(SpeechEngine.rescoredTranscript(raw: "fill in", candidate: "fill invitee") == "fill in")
     }
 
-    enum Change: CaseIterable { case none, focus, rename, takeover, stop, uncertain }
+    enum Change: CaseIterable { case none, focus, rename, takeover, stop, uncertain, handoff, wrongApp, wrongPID, exited }
 
     @Test(arguments: Change.allCases)
     func onlyFreshAddressedSpeechFillsTheOriginalField(_ change: Change) async throws {
@@ -30,12 +31,15 @@ import Testing
         var review: CalendarDraftReview?
         let token = InputInterlock()
         let window = AXHandle(element: AXUIElementCreateApplication(5010))
+        let running = Mutex(true)
         var input = window
-        scene.invitee = .init(read: {
+        scene.invitee = .init(read: { access in
+            guard access.allows("com.microsoft.Outlook", pid: 5010) else { return nil }
             reads += 1
             if reads == 2 {
                 switch change {
-                case .none, .uncertain, .focus: break
+                case .none, .uncertain, .focus, .handoff, .wrongApp, .wrongPID: break
+                case .exited: running.withLock { $0 = false }
                 case .rename: review?.handle("change name to Alex", spokenAt: .now)
                 case .takeover: token.interrupt()
                 case .stop: review?.stop()
@@ -56,10 +60,18 @@ import Testing
         let draft = try #require(app.calendarDraft)
         review = draft
         defer { draft.stop() }
+        if [.handoff, .wrongApp, .wrongPID, .exited].contains(change) {
+            let editor: CalendarEditor = change == .wrongApp ? .calendar : .outlook
+            await draft.prepareEditor(editor, revision: draft.draft.revision, installed: { _ in true })?.value
+            guard case .editor(let id, _) = draft.calendarStep else { throw CancellationError() }
+            await draft.confirmEditor(id, installed: { _ in true }) { _, _, _, done in
+                done(.init(pid: change == .wrongPID ? 5020 : 5010, stillRunning: { running.withLock { $0 } }))
+            }?.value
+        }
         await InputInterlock.$current.withValue(token) {
             let id = UUID()
             app.pendingSpeech.begin(id)
-            let queued = SpeechEngine.Event.speechEnded(id, await scene.invitee?.read())
+            let queued = SpeechEngine.Event.speechEnded(id, await scene.invitee?.read(draft.access))
             if change == .focus { input = AXHandle(element: AXUIElementCreateApplication(5020)) }
             await app.handle(queued)
             if change == .none {
@@ -74,8 +86,11 @@ import Testing
             }
             await app.dispatchAcceptedTranscript("Mercury, fill invitee", addressedVoice: true, spokenAt: .now, utterance: id)
         }
-        #expect(reads == 2)
-        #expect(inserted == (change == .none || change == .uncertain ? ["Sam Lee"] : []))
+        #expect(reads == (change == .wrongApp || change == .wrongPID ? 0 : 2))
+        #expect(inserted == ([.none, .handoff, .uncertain].contains(change) ? ["Sam Lee"] : []))
+        if change == .exited {
+            #expect(!draft.canSearchInvitees && draft.inviteeStatus?.contains("closed") == true)
+        }
         if change == .uncertain { #expect(draft.inviteeStatus?.contains("verify") == true) }
     }
 }

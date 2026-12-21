@@ -43,18 +43,18 @@ struct KeyboardFocus: Sendable {
 
     static func capture(mcpPID: pid_t? = nil) -> Self? {
         let system = AXUIElementCreateSystemWide()
+        var pid: pid_t = 0
         guard let app: AXUIElement = Accessibility.attribute(system, kAXFocusedApplicationAttribute),
+              AXUIElementGetPid(app, &pid) == .success,
+              mcpPID == nil || pid == mcpPID,
               mcpPID == nil || AXUIElementSetMessagingTimeout(app, 0.2) == .success,
               let window: AXUIElement = Accessibility.attribute(app, kAXFocusedWindowAttribute),
               let input: AXUIElement = Accessibility.attribute(app, kAXFocusedUIElementAttribute) else { return nil }
-        var pid: pid_t = 0
-        guard AXUIElementGetPid(app, &pid) == .success,
-              let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return nil }
-        if let mcpPID {
-            // Reject a switched app or an embedded control owned by another
-            // process before asking for any document, selection or field data.
+        guard let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return nil }
+        if mcpPID != nil {
+            // Embedded controls can still belong to another process.
             var owner: pid_t = 0
-            guard pid == mcpPID, VisualWindow.permitsApp(bundle, pid: pid),
+            guard VisualWindow.permitsApp(bundle, pid: pid),
                   AXUIElementGetPid(window, &owner) == .success, owner == pid,
                   AXUIElementGetPid(input, &owner) == .success, owner == pid,
                   AXUIElementSetMessagingTimeout(window, 0.2) == .success,

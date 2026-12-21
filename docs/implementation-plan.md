@@ -57,6 +57,12 @@ The following checks used temporary test harnesses on the same Mac. The default 
 
 A temporary harness ran the draft’s real Accessibility insertion in disposable event editors. Outlook exposed its empty Attendees field as “Add required people” without an AXEnabled attribute. Inserting “Sam” produced two matches. Apple Calendar exposed “Add Invitees”. One edit reported an uncertain result although the text appeared. After clearing the field, inserting “Jo” produced inline completion and a list of matches. No suggestion was accepted or invitation sent. Both test events were discarded. These checks started after speech recognition.
 
+### Calendar and Outlook file handoff
+
+The review window can open a guest-free .ics file with an explicitly selected app. The Swift tests exercise stale confirmation, pending speech, uncertain submission, duplicate prevention and guest-field routing. A separate local check verified the two installed signatures, the destination paths and temporary file cleanup with Launch Services simulated.
+
+Live .ics import verification is deferred and is optional for Phase 4. To check it later with a disposable calendar, confirm **Open in…** separately for each app. Record whether the app imports immediately or asks first. Verify the title, date, start and duration, then focus the empty guest field and say “Mercury, fill invitee”. Verify suggestions without choosing a recipient or sending. Remove only the disposable events.
+
 ### Repeat the live checks
 
 1. Use a disposable calendar and note the current view. Verify that the combined scheduling command reaches review and that a correction invalidates a pending confirmation. Discard the draft.
