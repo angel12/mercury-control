@@ -168,15 +168,12 @@ struct ActionExecutor {
             case .delete: (kVK_Delete, "Delete")
             }
             if k == .escape || k == .tab {
-                // Navigation needs no draft or default button, even when AX has no focused field.
+                // An overlay can own keyboard focus while the underlying app stays frontmost.
                 guard let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier,
-                      !KeyboardPolicy.protectedApp(bundle) else { throw Failure.focusLost }
-                let pid = app.processIdentifier
-                if let input: AXUIElement = Accessibility.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute),
-                   KeyboardFocus.isSecure(Accessibility.attribute(input, kAXRoleAttribute),
-                                          Accessibility.attribute(input, kAXSubroleAttribute)) { throw Failure.focusLost }
-                guard NSWorkspace.shared.frontmostApplication == app else { throw Failure.focusLost }
-                try key(code, [], pid: pid)
+                      !KeyboardPolicy.protectedApp(bundle),
+                      await KeyboardFocus.allowsNavigation(frontmost: app.processIdentifier),
+                      !app.isTerminated, NSWorkspace.shared.frontmostApplication == app else { throw Failure.focusLost }
+                try key(code, [])
             } else if k == .enter, let verifiedTarget {
                 guard Self.postDraftReturn(pid: verifiedTarget.pid) else { throw Failure.focusLost }
             } else {

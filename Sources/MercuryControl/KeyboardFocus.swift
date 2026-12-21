@@ -48,6 +48,27 @@ struct KeyboardFocus: Sendable {
         }
     }
 
+    /// Escape and Tab need only protection metadata. Never wait on another app on the main actor.
+    static func allowsNavigation(frontmost: pid_t) async -> Bool {
+        await Task.detached(priority: .userInitiated) {
+            let system = AXUIElementCreateSystemWide()
+            let app: AXUIElement = Accessibility.attribute(system, kAXFocusedApplicationAttribute)
+                ?? AXUIElementCreateApplication(frontmost)
+            func permitted(_ element: AXUIElement) -> Bool {
+                var pid: pid_t = 0
+                guard AXUIElementGetPid(element, &pid) == .success,
+                      let bundle = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier,
+                      !KeyboardPolicy.protectedApp(bundle) else { return false }
+                return AXUIElementSetMessagingTimeout(element, 0.2) == .success
+            }
+            guard permitted(app) else { return false }
+            guard let field: AXUIElement = Accessibility.attribute(system, kAXFocusedUIElementAttribute)
+                    ?? Accessibility.attribute(app, kAXFocusedUIElementAttribute) else { return true }
+            return permitted(field) && !isSecure(Accessibility.attribute(field, kAXRoleAttribute),
+                                                 Accessibility.attribute(field, kAXSubroleAttribute))
+        }.value
+    }
+
     static func capture(mcpPID: pid_t? = nil) -> Self? {
         let system = AXUIElementCreateSystemWide()
         var pid: pid_t = 0
