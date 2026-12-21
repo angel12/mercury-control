@@ -16,7 +16,10 @@ import Testing
         #expect(file.contains("SUMMARY:Lunch with Sam\r\n"))
         #expect(file.hasSuffix("END:VEVENT\r\nEND:VCALENDAR\r\n"))
         #expect(!file.contains("ATTENDEE") && !file.contains("ORGANIZER") && !file.contains("METHOD:"))
-        #expect(file.components(separatedBy: "\r\n").allSatisfy { $0.utf8.count <= 75 })
+        let name = String(repeating: "é", count: 27)
+        let longest = try #require(CalendarDraft(words: CommandParser.normalizedWords("task draft lunch with " + name + " tomorrow at noon")))
+        let lines = String(decoding: longest.iCalendar(), as: UTF8.self).components(separatedBy: "\r\n")
+        #expect(lines.map { $0.utf8.count }.max() == 73)
     }
 
     @Test func draftRequiresBoundedRequest() {
@@ -70,6 +73,25 @@ import Testing
         review.commit(revision: revision) { exports.append($0) }
         #expect(exports.count == 1 && app.calendarDraft == nil)
         #expect(app.history.allSatisfy { !$0.heard.contains("Sam") && !$0.result.contains("Sam") })
+    }
+
+    @Test func exportWaitsForAllSpeechAndRequiresAnotherClick() throws {
+        let draft = try #require(CalendarDraft(words: CommandParser.normalizedWords(request)))
+        let review = CalendarDraftReview(draft) { _ in }
+        defer { review.stop() }
+        let first = UUID(), second = UUID()
+        review.speechStarted(first)
+        review.speechStarted(second)
+        review.speechResolved(first)
+        var writes = 0
+        review.commit(revision: draft.revision) { _ in writes += 1 }
+        #expect(writes == 0 && review.resolvingSpeech)
+        review.correct("make it an hour", spokenAt: draft.startedAt + .seconds(1))
+        review.correct("change time to noon", spokenAt: draft.startedAt + .seconds(2))
+        review.speechResolved(second)
+        #expect(writes == 0 && review.draft.revision == draft.revision)
+        review.commit(revision: draft.revision) { _ in writes += 1 }
+        #expect(writes == 1)
     }
 
     @Test(arguments: ["stop", "lock", "mute", "disable", "timeout"])

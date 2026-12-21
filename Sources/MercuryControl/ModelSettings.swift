@@ -160,6 +160,7 @@ struct ModelSettings: View {
                     Text("Export creates a file. Open it in Calendar to import the event. No attendees are added.").font(.caption)
                     HStack {
                         Button("Export .ics…") { review.export(revision: revision) }
+                            .disabled(review.resolvingSpeech)
                         Button("Discard") { review.stop() }
                     }
                     if let error = review.error { Text(error).foregroundStyle(.red) }

@@ -371,7 +371,12 @@ actor SpeechEngine {
     private func recognize(_ samples: [Float], spokenAt: ContinuousClock.Instant, id utteranceID: UUID) async {
         let endedAt = Date()
         continuation.yield(.speechEnded)
-        guard !samples.isEmpty, asr != nil || recognizer != nil else { return }
+        guard !samples.isEmpty, asr != nil || recognizer != nil else {
+            // Even a hold released before the first audio buffer needs a terminal event.
+            continuation.yield(.transcript("", seconds: 0, speechEndedAt: endedAt, utterance: utteranceID,
+                                           spokenAt: spokenAt, speaker: .unchecked))
+            return
+        }
 
         let previous = previousRecognition
         let task = Task {

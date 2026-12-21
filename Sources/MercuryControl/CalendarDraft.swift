@@ -76,14 +76,16 @@ struct CalendarDraft {
 
     mutating func correct(_ phrase: String, spokenAt: ContinuousClock.Instant) {
         guard spokenAt > changedAt, spokenAt < deadline, let correction = Correction(phrase) else { return }
+        changedAt = spokenAt
         switch correction {
-        case .duration(let value): minutes = value
+        case .duration(let value):
+            guard value != minutes else { return }
+            minutes = value
         case .time(let time):
-            guard let date = Self.resolve(time, on: day, calendar: calendar) else { return }
+            guard let date = Self.resolve(time, on: day, calendar: calendar), date != start else { return }
             start = date
         }
         revision = UUID()
-        changedAt = spokenAt
     }
 
     var summary: String {
@@ -125,6 +127,13 @@ final class CalendarDraftReview {
         }
     }
 
+    // Recognition can overlap a second hold. Only retire the matching utterance.
+    private var pendingSpeech: Set<UUID> = []
+    var resolvingSpeech: Bool { !pendingSpeech.isEmpty }
+
+    func speechStarted(_ id: UUID) { pendingSpeech.insert(id) }
+    func speechResolved(_ id: UUID) { pendingSpeech.remove(id) }
+
     func stop() { complete(exported: false) }
 
     private func complete(exported: Bool) {
@@ -147,7 +156,8 @@ final class CalendarDraftReview {
     }
 
     func export(revision: UUID) {
-        guard finish != nil, panel == nil, revision == draft.revision, ContinuousClock.now < draft.deadline else { return }
+        guard finish != nil, !resolvingSpeech, panel == nil, revision == draft.revision, ContinuousClock.now < draft.deadline else { return }
+        error = nil
         let sheet = NSSavePanel()
         sheet.allowedContentTypes = [UTType(filenameExtension: "ics") ?? .data]
         sheet.nameFieldStringValue = "Lunch.ics"
@@ -168,6 +178,10 @@ final class CalendarDraftReview {
     func commit(revision: UUID, now: ContinuousClock.Instant = .now, write: (Data) throws -> Void) rethrows {
         guard finish != nil, draft.revision == revision else { return }
         guard now < draft.deadline else { stop(); return }
+        guard !resolvingSpeech else {
+            error = "Speech was still being processed. Review the draft and export again."
+            return
+        }
         try write(draft.iCalendar())
         complete(exported: true)
     }

@@ -54,9 +54,9 @@ struct OverlayView: View {
                     .clipped()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: above ? .top : .bottom)
                 }
-            } else if let review = model.calendarDraft {
+            } else if model.calendarDraft != nil {
                 VStack(spacing: 5) {
-                    Text(review.draft.summary).font(.headline)
+                    Text("Calendar draft ready").font(.headline)
                     Text("Mercury menu → Review Calendar draft… to export within 90 seconds.")
                     Text("Say “Mercury, change time to one PM”, “Mercury, make it 30 minutes” or “Mercury, stop task”.").font(.caption)
                 }

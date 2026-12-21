@@ -548,9 +548,13 @@ final class AppModel {
             updateMicrophone() // opens the mic now; Bluetooth headsets take ~0.5 s to switch
             let id = UUID()
             holdID = id
+            calendarDraft?.speechStarted(id)
             Task { [speechReset] in
                 await speechReset?.value
-                guard holdActive, holdID == id, desktopSession.available else { return }
+                guard holdActive, holdID == id, desktopSession.available else {
+                    calendarDraft?.speechResolved(id)
+                    return
+                }
                 await speech.beginHold(id, at: pressedAt)
             }
             send(.speechStarted)
@@ -568,6 +572,7 @@ final class AppModel {
             }
         case .cancelled:
             let id = holdID
+            calendarDraft?.speechResolved(id)
             releaseTask = Task {
                 await speech.cancelHold(id)
                 guard !Task.isCancelled else { return }
@@ -712,6 +717,7 @@ final class AppModel {
         guard !enrolling, desktopSession.available else { return }
         switch event {
         case .speechStarted(let id):
+            calendarDraft?.speechStarted(id)
             send(.speechStarted)
             prefetchSnapshot(id: id)
         case .partial(let raw, let id):
@@ -727,6 +733,7 @@ final class AppModel {
             gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
             send(.speechEnded)
         case .failed(let message, let id):
+            calendarDraft?.speechResolved(id)
             log.error(message)
             if let active = speculation.utterance, active != id { return }
             speculation.discard()
@@ -741,6 +748,7 @@ final class AppModel {
             speechEndedAt = Date()
             await perform(text, utterance: id)
         case .transcript(let text, let seconds, let endedAt, let utterance, let spokenAt, let speaker):
+            defer { calendarDraft?.speechResolved(utterance) }
             guard session.accepts(endedAt: endedAt, capturedAt: spokenAt) else {
                 if speculation.utterance == utterance { speculation.discard() }
                 send(.actionFinished)
