@@ -922,7 +922,7 @@ final class AppModel {
         }
         if drafting {
             guard let draft = CalendarDraft(words: words) else {
-                show(Feedback(heard: "", result: "Say “Mercury, task draft lunch with Sam tomorrow at noon”.", succeeded: false))
+                show(Feedback(heard: "", result: "Say “Mercury, task draft lunch with Sam tomorrow”. You can add “at noon” or “at one PM”.", succeeded: false))
                 return true
             }
             calendarDraft = CalendarDraftReview(draft, speech: pendingSpeech) { [weak self] exported in

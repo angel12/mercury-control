@@ -101,9 +101,12 @@ struct CalendarDraft {
     }
 
     var summary: String {
-        guard let start else { return "\(title) · Tomorrow · \(minutes) min · Choose a time" }
         let formatter = DateFormatter()
         formatter.timeZone = calendar.timeZone
+        guard let start else {
+            formatter.setLocalizedDateFormatFromTemplate("EEE MMM d y")
+            return "\(title) · \(formatter.string(from: day)) · \(minutes) min · Choose a time"
+        }
         formatter.setLocalizedDateFormatFromTemplate("EEE MMM d y jmm z")
         return "\(title) · \(formatter.string(from: start)) · \(minutes) min"
     }

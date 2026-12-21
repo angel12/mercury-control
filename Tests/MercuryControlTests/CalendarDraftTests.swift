@@ -9,7 +9,13 @@ import Testing
     @Test func localTomorrowAcrossDaylightSaving() throws {
         let now = try #require(ISO8601DateFormatter().date(from: "2026-03-08T06:30:00Z"))
         let zone = try #require(TimeZone(identifier: "America/Denver"))
-        let draft = try #require(CalendarDraft(words: CommandParser.normalizedWords(request), now: now, zone: zone))
+        let words = CommandParser.normalizedWords("task draft lunch with Sam tomorrow")
+        var draft = try #require(CalendarDraft(words: words, now: now, zone: zone))
+        let day = DateFormatter()
+        day.timeZone = zone
+        day.setLocalizedDateFormatFromTemplate("EEE MMM d y")
+        #expect(draft.summary.contains(day.string(from: now.addingTimeInterval(12 * 3600))))
+        draft.correct("set time to noon", spokenAt: draft.startedAt + .seconds(1))
         let data = try #require(draft.iCalendar(stamp: now))
         let file = try #require(String(data: data, encoding: .utf8))
         #expect(file.contains("DTSTART:20260308T180000Z\r\nDTEND:20260308T190000Z\r\n"))
