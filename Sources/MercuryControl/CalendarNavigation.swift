@@ -28,12 +28,15 @@ struct CalendarToolbar: Sendable {
         }
     }
 
-    static func read() async throws -> Self {
+    static func read(expected: CuaDriver.Window?) async throws -> Self {
         try Task.checkCancellation()
         guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
               app.bundleIdentifier == "com.apple.iCal", app.bundleURL?.path == "/System/Applications/Calendar.app",
               let window = await ActionExecutor.driverWindow(at: nil), window.pid == app.processIdentifier,
-              let focused: AXUIElement = Accessibility.attribute(AXUIElementCreateApplication(window.pid), kAXFocusedWindowAttribute) else { throw AgentSession.Stop.stale }
+              expected == nil || window == expected,
+              let focused: AXUIElement = Accessibility.attribute(AXUIElementCreateApplication(window.pid), kAXFocusedWindowAttribute),
+              await ActionExecutor.driverWindow(at: nil) == window else { throw AgentSession.Stop.stale }
+        try Task.checkCancellation()
         let snapshot = try scan(window: window, focused: focused)
         guard await ActionExecutor.driverWindow(at: nil) == window else { throw AgentSession.Stop.stale }
         return snapshot
@@ -125,7 +128,7 @@ final class CalendarNavigation {
             return .now
         }
         var open: (@MainActor (InputInterlock, ContinuousClock.Instant) async throws -> CuaDriver.Window)?
-        var read: @Sendable () async throws -> CalendarToolbar
+        var read: @Sendable (CuaDriver.Window?) async throws -> CalendarToolbar
         var press: @Sendable (CalendarToolbar, Control, InputInterlock, ContinuousClock.Instant) async throws -> Void
     }
 
@@ -158,7 +161,7 @@ final class CalendarNavigation {
     }
 
     private var monitor: Any?
-    private var worker: Task<Void, Never>?
+    private(set) var worker: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private var finish: ((String, Bool) -> Void)?
 
@@ -173,6 +176,8 @@ final class CalendarNavigation {
         finish = nil
         completion?(message, success)
     }
+
+    private struct ActivationFailed: Error {}
 
     func start(provider: any ModelProvider, initialToken: InputInterlock, openCalendar: Bool,
                fixture: Desktop?,
@@ -199,6 +204,8 @@ final class CalendarNavigation {
                     self.progress = $0
                 }
                 stop("Calendar accepted the navigation commands.", success: true)
+            } catch is ActivationFailed {
+                stop("Couldn’t bring Apple Calendar forward. Open it and try again.")
             } catch {
                 stop("Stopped. Check Calendar’s Month and Today controls.")
             }
@@ -216,10 +223,16 @@ final class CalendarNavigation {
             progress("Opening Apple Calendar…")
             // Activation may finish after a pause or stop. Do not scan the
             // resulting toolbar until the same task is allowed to continue.
-            launched = try await open(token, session.deadline)
+            do { launched = try await open(token, session.deadline) }
+            catch {
+                try Task.checkCancellation()
+                try token.check()
+                try session.check(at: .now)
+                throw ActivationFailed()
+            }
             try await waitUntilResumed(desktop, session: &session)
         }
-        let initial = try await desktop.read()
+        let initial = try await desktop.read(launched)
         if let launched, initial.window != launched { throw AgentSession.Stop.stale }
         var current = initial
         for action in Control.allCases {
@@ -260,7 +273,7 @@ final class CalendarNavigation {
                 try await Task.sleep(for: .milliseconds(100))
                 try token.check()
                 try session.check(at: .now)
-                current = try await desktop.read()
+                current = try await desktop.read(initial.window)
                 guard initial.sameWindow(as: current) else { throw AgentSession.Stop.stale }
                 if current.buttons[.month]?.selected == true { break }
                 guard ContinuousClock.now < settleBy else { throw AgentSession.Stop.stale }
@@ -288,7 +301,7 @@ final class CalendarNavigation {
             try await waitUntilResumed(desktop, session: &session)
             let revision = transition
             if needsRefresh {
-                let resumed = try await desktop.read()
+                let resumed = try await desktop.read(current.window)
                 guard current.matches(resumed) else { throw AgentSession.Stop.stale }
                 guard revision == transition else { continue }
                 needsRefresh = false
@@ -310,7 +323,7 @@ final class CalendarNavigation {
             let proposal = try result.get()
             guard let index = try session.consume(proposal, from: observation, at: .now),
                   Control.allCases[index] == action else { throw AgentSession.Stop.stalled }
-            let fresh = try await desktop.read()
+            let fresh = try await desktop.read(current.window)
             guard revision == transition else { continue }
             guard current.matches(fresh) else { throw AgentSession.Stop.stale }
             return fresh

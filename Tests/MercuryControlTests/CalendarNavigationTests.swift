@@ -36,6 +36,7 @@ actor NavigationFixture {
     enum Scenario: CaseIterable { case normal, alreadyMonth, changedWindow, moved, replaced, delayed, takeover, unchanged, failedPost }
     let scenario: Scenario
     private(set) var reads = 0
+    private(set) var rejectedWindow = false
     private var settling = false
     private(set) var pressed: [CalendarToolbar.Control] = []
     private let owner = AXHandle(element: AXUIElementCreateApplication(4001))
@@ -43,7 +44,7 @@ actor NavigationFixture {
     init(_ scenario: Scenario = .normal) { self.scenario = scenario }
 
     var desktop: CalendarNavigation.Desktop {
-        .init(read: { await self.read() }, press: { _, action, _, _ in try await self.press(action) })
+        .init(read: { try await self.read(expected: $0) }, press: { _, action, _, _ in try await self.press(action) })
     }
 
     // Retire the first choice during its final read. The replacement
@@ -51,8 +52,8 @@ actor NavigationFixture {
     func pausingBeforeFirstPress(_ run: CalendarNavigation) -> CalendarNavigation.Desktop {
         var desktop = self.desktop
         let read = desktop.read
-        desktop.read = {
-            let snapshot = try await read()
+        desktop.read = { expected in
+            let snapshot = try await read(expected)
             if await self.reads == 2 {
                 await MainActor.run {
                     run.setPaused(true, spokenAt: .now)
@@ -64,10 +65,15 @@ actor NavigationFixture {
         return desktop
     }
 
-    private func read() -> CalendarToolbar {
-        reads += 1
+    private func read(expected: CuaDriver.Window?) throws -> CalendarToolbar {
         let frame = CGRect(x: 0, y: 0, width: 800, height: 600)
-        let id: CGWindowID = scenario == .changedWindow && reads >= 2 ? 2 : 1
+        let id: CGWindowID = scenario == .changedWindow && reads >= 1 ? 2 : 1
+        let window = CuaDriver.Window(pid: 4001, id: id, frame: frame)
+        if let expected, expected != window {
+            rejectedWindow = true
+            throw AgentSession.Stop.stale
+        }
+        reads += 1
         let selected = scenario == .alreadyMonth || (scenario != .unchanged && pressed.contains(.month)
             && !settling)
         settling = false
@@ -75,7 +81,7 @@ actor NavigationFixture {
         let monthButton = AXHandle(element: AXUIElementCreateApplication(scenario == .replaced && reads >= 2 ? 4005 : 4003))
         let todayButton = AXHandle(element: AXUIElementCreateApplication(4004))
         let month = CGRect(x: scenario == .moved && reads >= 2 ? 80 : 50, y: 10, width: 60, height: 24)
-        return CalendarToolbar(window: .init(pid: 4001, id: id, frame: frame), owner: owner, buttons: [
+        return CalendarToolbar(window: window, owner: owner, buttons: [
             .month: .init(handle: monthButton, container: toolbar, role: "AXRadioButton", frame: month, selected: selected),
             .today: .init(handle: todayButton, container: toolbar, role: "AXButton", frame: CGRect(x: 200, y: 10, width: 60, height: 24), selected: false)
         ])
@@ -144,7 +150,7 @@ actor NavigationFixture {
         }
     }
 
-    enum Launch: CaseIterable { case resume, stop, mute, takeover, otherWindow, alreadyFocused }
+    enum Launch: CaseIterable { case resume, stop, mute, takeover, otherWindow, activationFailed, alreadyFocused }
 
     @Test(arguments: Launch.allCases)
     func voiceWorkflow(_ scenario: Launch) async throws {
@@ -165,6 +171,7 @@ actor NavigationFixture {
             scene.events.append("launch Calendar")
             launchToken = token
             for await _ in release { break }
+            if scenario == .activationFailed { throw ActionExecutor.Failure.targetChanged }
             return .init(pid: 4001, id: scenario == .otherWindow ? 9 : 1,
                          frame: CGRect(x: 0, y: 0, width: 800, height: 600))
         }
@@ -200,16 +207,23 @@ actor NavigationFixture {
             case .stop: await speak("Mercury, stop task", to: app)
             case .mute: await speak("Mercury, mute", to: app)
             case .takeover: launchToken?.interrupt()
-            case .otherWindow, .alreadyFocused: break
+            case .otherWindow, .activationFailed, .alreadyFocused: break
             }
             gate.finish()
         }
         try await waitFor { app.calendarNavigation == nil }
+        await run.worker?.value
         if focused || scenario == .resume {
             #expect(scene.events == (focused ? ["Month", "Today"] : ["launch Calendar", "Month", "Today"]))
             #expect(app.feedback?.succeeded == true)
         } else {
             #expect(scene.events == ["launch Calendar"])
+            #expect(app.feedback?.succeeded == false)
+            if scenario == .activationFailed {
+                #expect(app.feedback?.result.contains("bring Apple Calendar forward") == true)
+            }
+            #expect(await fixture.rejectedWindow == (scenario == .otherWindow))
+            #expect(await fixture.reads == 0)
             #expect(await provider.remaining == 2)
             #expect(await fixture.pressed.isEmpty)
         }
@@ -228,7 +242,11 @@ actor NavigationFixture {
         await speak(launchCommand, to: app)
         #expect(app.calendarNavigation == nil)
         app.calendarNavigationEnabled = true
-        await app.dispatchAcceptedTranscript(launchCommand)
+        let priorCount = app.history.count
+        await InputInterlock.$current.withValue(InputInterlock()) {
+            await app.dispatchAcceptedTranscript(launchCommand, addressedVoice: false, spokenAt: .now)
+        }
+        #expect(app.calendarNavigation == nil && app.history.count == priorCount)
         await speak("task open calendar and show today in month view", to: app)
         await speak(launchCommand + " and send an invitation", to: app)
         #expect(app.calendarNavigation == nil && scene.events.isEmpty)
@@ -400,8 +418,8 @@ actor NavigationFixture {
         let token = InputInterlock()
         var desktop = await fixture.desktop
         let read = desktop.read
-        desktop.read = {
-            let snapshot = try await read()
+        desktop.read = { expected in
+            let snapshot = try await read(expected)
             if await fixture.reads == 4 { token.interrupt() }
             return snapshot
         }
