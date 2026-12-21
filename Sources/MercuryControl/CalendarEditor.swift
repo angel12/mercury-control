@@ -35,13 +35,13 @@ enum CalendarEditor: String, CaseIterable, Sendable {
 
     struct Recipient: Sendable {
         let pid: pid_t
-        let stillRunning: @MainActor @Sendable () -> Bool
+        let stillRunning: @Sendable () -> Bool
     }
 
     @MainActor private func recipient(_ app: NSRunningApplication) -> Recipient? {
         let pid = app.processIdentifier
         var code: SecCode?
-        guard pid > 0, app.bundleIdentifier == bundleID, app.bundleURL?.path == application.path,
+        guard pid > 0, app.bundleIdentifier == bundleID, app.bundleURL?.resolvingSymlinksInPath().path == application.path,
               let requirement,
               SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: pid] as CFDictionary, [], &code) == errSecSuccess,
               let code, SecCodeCheckValidity(code, [], requirement) == errSecSuccess,

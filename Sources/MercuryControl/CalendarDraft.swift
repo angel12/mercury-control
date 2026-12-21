@@ -173,7 +173,7 @@ final class CalendarDraftReview {
     private(set) var inviteeStatus: String?
     private var panel: NSSavePanel?
     private var timer: Task<Void, Never>?
-    enum Outcome { case handedOff, discarded, exported, added, uncertain, activationFailed, needsAccessibility }
+    enum Outcome { case handedOff, unverified, discarded, exported, added, uncertain, activationFailed, needsAccessibility }
     private var launch: Task<Void, Never>?
     private var monitors: [Any] = []
     var openingCalendar: Bool { launch != nil }
@@ -245,9 +245,19 @@ final class CalendarDraftReview {
         launch = nil
     }
 
-    private(set) var destination: CalendarEditor?
-    private var recipient: CalendarEditor.Recipient?
-    var canSearchInvitees: Bool { draft.inviteeName != nil && (destination == nil || recipient != nil) }
+    private(set) var destination: CalendarEditor? { didSet { publishAccess?(access) } }
+    private var recipient: CalendarEditor.Recipient? { didSet { publishAccess?(access) } }
+    var publishAccess: ((InviteeField.Access) -> Void)? { didSet { publishAccess?(access) } }
+    var access: InviteeField.Access {
+        guard finish != nil, !draft.paused, draft.inviteeName != nil else { return .disabled }
+        guard let destination else { return .eitherEditor }
+        guard let recipient else { return .disabled }
+        return .verified(destination, recipient)
+    }
+    var canSearchInvitees: Bool {
+        if case .disabled = access { return false }
+        return recipient?.stillRunning() ?? true
+    }
 
     var canExport: Bool { destination == nil && calendarStep == .idle && ready }
 
@@ -304,11 +314,15 @@ final class CalendarDraftReview {
         finish != nil && !openingCalendar && !draft.paused && draft.start != nil && panel == nil && speech.isEmpty && ContinuousClock.now < draft.deadline
     }
 
-    func stop() { complete(destination == nil ? .discarded : .handedOff) }
+    func stop() {
+        if destination == nil { complete(.discarded) }
+        else { complete(recipient == nil ? .unverified : .handedOff) }
+    }
 
     private func complete(_ outcome: Outcome) {
         guard let finish else { return }
         self.finish = nil
+        publishAccess?(.disabled)
         timer?.cancel()
         launch?.cancel()
         endLaunch()
@@ -342,6 +356,7 @@ final class CalendarDraftReview {
         let old = draft.revision
         edit(&draft)
         guard old != draft.revision else { return }
+        publishAccess?(access)
         inviteeStatus = nil
         cancelCalendar()
         let obsolete = panel
@@ -354,9 +369,7 @@ final class CalendarDraftReview {
     private var target: (id: UUID, field: InviteeField)?
 
     private func permits(_ field: InviteeField) -> Bool {
-        guard let destination else { return true }
-        guard let recipient else { return false }
-        return destination.bundleID == field.focus.app && recipient.pid == field.focus.pid && recipient.stillRunning()
+        access.allows(field.focus.app, pid: field.focus.pid)
     }
 
     func captureInvitee(_ id: UUID, field: InviteeField?) {
@@ -378,14 +391,20 @@ final class CalendarDraftReview {
                 draft.revision == revision && spokenAt > draft.changedAt && ContinuousClock.now < draft.deadline &&
                 !speech.hasOtherSpeech(than: utterance) && !Task.isCancelled && InputInterlock.current?.stopped == false
         }
-        guard current(), canSearchInvitees, let name = draft.inviteeName else { return }
+        guard current(), let name = draft.inviteeName else { return }
+        defer {
+            if let destination, let recipient, !recipient.stillRunning(), finish != nil {
+                inviteeStatus = "Invitee search ended when \(destination.rawValue) closed."
+            }
+        }
+        guard canSearchInvitees else { return }
         inviteeStatus = switch destination {
         case .calendar: "Focus the empty Invitees field in Calendar."
         case .outlook: "Focus the empty Attendees field in Outlook."
         case nil: "Focus an empty Invitees field in Calendar or Attendees field in Outlook."
         }
         guard let initial = target, initial.id == utterance, speech.latest == utterance,
-              let live = await driver.read(), current(), initial.field.matches(live), permits(live) else { return }
+              let live = await driver.read(access), current(), initial.field.matches(live), permits(live) else { return }
         do {
             try driver.insert(live, name, draft.deadline)
             inviteeStatus = "Check the suggestions and choose the guest in the event editor."

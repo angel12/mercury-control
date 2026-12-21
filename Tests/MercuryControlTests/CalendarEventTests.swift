@@ -47,7 +47,8 @@ import Testing
     @Test(arguments: CalendarEditor.allCases)
     func handoffRequiresCurrentApprovalAndCannotReplay(_ editor: CalendarEditor) async throws {
         let speech = PendingSpeech()
-        let review = CalendarDraftReview(try draft(), speech: speech) { _ in }
+        var outcome: CalendarDraftReview.Outcome?
+        let review = CalendarDraftReview(try draft(), speech: speech) { outcome = $0 }
         defer { review.stop() }
         func prepare() async throws -> UUID {
             await review.prepareEditor(editor, revision: review.draft.revision, installed: { _ in true })?.value
@@ -81,6 +82,8 @@ import Testing
         review.commit(revision: review.draft.revision) { _ in Issue.record("Duplicate export") }
         review.handle("change name to Alex", spokenAt: review.draft.startedAt + .seconds(2))
         #expect(review.draft.inviteeName == "Sam")
+        review.stop()
+        #expect(outcome == .unverified)
     }
 
     @Test func latePermissionCannotRestoreConfirmation() async throws {
