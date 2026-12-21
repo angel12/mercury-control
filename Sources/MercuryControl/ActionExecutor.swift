@@ -167,7 +167,17 @@ struct ActionExecutor {
             case .space: (kVK_Space, "Space")
             case .delete: (kVK_Delete, "Delete")
             }
-            if k == .enter, let verifiedTarget {
+            if k == .escape || k == .tab {
+                // Navigation needs no draft or default button, even when AX has no focused field.
+                guard let app = NSWorkspace.shared.frontmostApplication, let bundle = app.bundleIdentifier,
+                      !KeyboardPolicy.protectedApp(bundle) else { throw Failure.focusLost }
+                let pid = app.processIdentifier
+                if let input: AXUIElement = Accessibility.attribute(AXUIElementCreateApplication(pid), kAXFocusedUIElementAttribute),
+                   KeyboardFocus.isSecure(Accessibility.attribute(input, kAXRoleAttribute),
+                                          Accessibility.attribute(input, kAXSubroleAttribute)) { throw Failure.focusLost }
+                guard NSWorkspace.shared.frontmostApplication == app else { throw Failure.focusLost }
+                try key(code, [], pid: pid)
+            } else if k == .enter, let verifiedTarget {
                 guard Self.postDraftReturn(pid: verifiedTarget.pid) else { throw Failure.focusLost }
             } else {
                 try key(code, [], pid: verifiedTarget?.pid)

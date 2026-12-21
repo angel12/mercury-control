@@ -2348,9 +2348,9 @@ enum DraftReply {
     static func evaluate(_ text: String, command: Command? = nil, until: Date, sendIfValid: @Sendable () async -> Bool) async -> Self {
         let words = CommandParser.normalizedWords(text).joined(separator: " ")
         guard Date() < until else { return .other }
-        // A pending draft must not fall through to global keyboard input.
+        // Unmatched quit targets also fall back to on-screen controls.
         switch command {
-        case .pressKey(.enter), .pressKey(.space), .clickGaze, .type(_, pressEnter: true): return .clarify
+        case .pressKey(.enter), .pressKey(.space), .clickGaze, .quitApp, .type(_, pressEnter: true): return .clarify
         // Any unmatched phrase can resolve to a localized submit control.
         case .other where !WakeWord.draftSendReplies.contains(words): return .clarify
         default: break

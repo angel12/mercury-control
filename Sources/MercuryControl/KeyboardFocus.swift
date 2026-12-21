@@ -42,6 +42,12 @@ struct KeyboardFocus: Sendable {
         await Task.detached(priority: .userInitiated) { capture(mcpPID: mcpPID) }.value
     }
 
+    static func isSecure(_ role: String?, _ subrole: String?) -> Bool {
+        [role, subrole].compactMap { $0 }.contains {
+            $0.localizedCaseInsensitiveContains("secure") || $0.localizedCaseInsensitiveContains("password")
+        }
+    }
+
     static func capture(mcpPID: pid_t? = nil) -> Self? {
         let system = AXUIElementCreateSystemWide()
         var pid: pid_t = 0
@@ -69,9 +75,7 @@ struct KeyboardFocus: Sendable {
         let status = AXUIElementCopyAttributeValue(input, kAXSubroleAttribute as CFString, &rawSubrole)
         let subrole = rawSubrole as? String
         guard (status == .success && subrole != nil) || status == .attributeUnsupported || status == .noValue else { return nil }
-        let secure = [role, subrole ?? ""].contains {
-            $0.localizedCaseInsensitiveContains("secure") || $0.localizedCaseInsensitiveContains("password")
-        }
+        let secure = isSecure(role, subrole)
         if mcpPID != nil && secure { return nil }
         // A failed AX read must not turn a dialog into an ordinary editor newline.
         var rawButton: CFTypeRef?
