@@ -18,7 +18,7 @@ import Testing
         return session
     }
 
-    @Test(arguments: ["approve", "cancel", "disconnect", "mute"])
+    @Test(arguments: ["approve", "cancel", "disconnect", "mute", "interrupted"])
     func voiceReview(_ action: String) async throws {
         T3Fixture.state.withLock { $0 = .init() }
         let store = TestGrantStore()
@@ -44,10 +44,12 @@ import Testing
         try await settle()
         try #require(connection.voice.reviewing)
         #expect(connection.voice.result.contains("Exact message."))
-        await model.dispatchAcceptedTranscript("T3 confirm")
+        await model.dispatchAcceptedTranscript("T3 confirm", spokenAt: .now)
         await say("yes")
         #expect(T3Fixture.state.withLock { $0.writes.isEmpty })
         switch action {
+        case "interrupted":
+            T3Fixture.state.withLock { $0.interrupt = { model.send(.speechStarted) } }
         case "cancel": await say("stop task")
         case "disconnect": connection.disconnect()
         case "mute": model.send(.toggleMute)
@@ -55,9 +57,13 @@ import Testing
         }
         await say("T3 confirm")
         try await settle()
-        await say("T3 confirm")
-        try await settle()
-        #expect(T3Fixture.state.withLock { $0.writes } == (action == "approve" ? ["t3_thread_send"] : []))
+        if action == "approve" {
+            await say("T3 confirm")
+            try await settle()
+        }
+        if action == "interrupted" { #expect(connection.voice.result == T3Failure.uncertain.rawValue) }
+        let sent = action == "approve" || action == "interrupted"
+        #expect(T3Fixture.state.withLock { $0.writes } == (sent ? ["t3_thread_send"] : []))
         #expect(model.history.isEmpty)
         connection.voice.cancel()
     }
@@ -111,9 +117,11 @@ import Testing
         defer { s.client.close() }
         let proposal = try await s.prepare(.send("Build", "Exact message."), options: options)
         #expect(proposal.preview.contains("Exact message."))
+        T3Fixture.state.withLock { $0.change = "stream" }
         let queued = try await s.confirm(T3Review(proposal: proposal), options: options, spokenAt: .now)
         #expect(queued.message == "Message queued.")
         let stop = try await s.prepare(.stop("Build"), options: options)
+        T3Fixture.state.withLock { $0.change = "more" }
         let outcome = try await s.confirm(T3Review(proposal: stop), options: options, spokenAt: .now)
         #expect(outcome.runID == "run")
         #expect(T3Fixture.state.withLock { $0.writes } == ["t3_thread_send", "t3_thread_interrupt"])
@@ -129,8 +137,11 @@ import Testing
         #expect(progress.update(initial) == nil)
         #expect(progress.update(updated) == "Need attention: 1. Completed: 0.")
         #expect(progress.update(updated) == nil)
-        progress = T3Progress()
-        #expect(progress.update(updated) == nil)
+        for run in ["first", "second"] {
+            T3Fixture.state.withLock { $0.completed = run; $0.duplicates = false }
+            let completed = try await s.directory()
+            #expect(progress.update(completed) == "Need attention: 0. Completed: 1.")
+        }
     }
 
     @Test func pendingQuestion() async throws {
@@ -162,6 +173,8 @@ private final class T3Fixture: URLProtocol, @unchecked Sendable {
     struct State {
         var writes = [String]()
         var change = ""
+        var completed: String?
+        var interrupt: (@MainActor @Sendable () -> Void)?
         var question = false
         var duplicates = false
         var reconciled: String?
@@ -171,6 +184,10 @@ private final class T3Fixture: URLProtocol, @unchecked Sendable {
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
     typealias Object = [String: Any]
+
+    private func dropReply() {
+        client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+    }
 
     override func startLoading() {
         if request.url?.path == "/oauth/mcp/revoke" {
@@ -197,8 +214,16 @@ private final class T3Fixture: URLProtocol, @unchecked Sendable {
                 args["action"] as? String == "respond"
             if write {
                 Self.state.withLock { $0.writes.append(tool) }
+                if let interrupt = state.interrupt {
+                    let fail: @Sendable () -> Void = self.dropReply
+                    DispatchQueue.main.async {
+                        interrupt()
+                        fail()
+                    }
+                    return
+                }
                 if state.change == "lost" {
-                    client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                    dropReply()
                     return
                 }
             }
@@ -215,9 +240,10 @@ private final class T3Fixture: URLProtocol, @unchecked Sendable {
 
     func respond(_ name: String, args: Object, state: State) -> Object {
         var thread: Object = ["threadId": "target", "projectId": "project", "title": "Build",
-            "updatedAt": "now", "status": "running", "itemCount": 1, "activeRunId": state.change == "run" ? "new" : "run",
+            "updatedAt": state.change, "status": "running", "itemCount": state.change.count, "activeRunId": state.change == "run" ? "new" : "run",
             "providerInstanceId": "provider", "model": "model", "runtimeMode": "approval-required",
             "archived": false, "pendingRequestCount": state.question ? 1 : 0]
+        if let run = state.completed { thread["latestRunId"] = run; thread["status"] = "completed" }
         if state.question { thread["pendingQuestionRequestIds"] = ["request"] }
         switch name {
         case "t3_environment_read": return ["environmentId": state.change == "environment" ? "other" : "local"]

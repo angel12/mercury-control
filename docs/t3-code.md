@@ -21,7 +21,7 @@ Say “Mercury” before each example in always-on mode. In hold-to-talk mode, h
 | T3 projects | List active projects in the connected environment. |
 | T3 threads in Mercury Control | Show thread titles and progress in that project. |
 | T3 status Build in Mercury Control | Check one thread's status, provider and model. |
-| T3 read Build | Read aloud the most recent assistant message among ten recent items, up to 2,000 characters. The microphone pauses during playback. |
+| T3 read Build | Read aloud the most recent assistant message among ten recent items, up to 2,000 characters. The microphone pauses during playback. Choose Dismiss to stop reading. |
 | T3 open Build | Open the matching local project folder in Finder if available. |
 | T3 send Build saying Run the unit tests | Start a new turn or queue it behind busy work. |
 | T3 answer Build saying Blue | Answer one pending user question. Handle multiple questions and permission approvals in T3. |
@@ -31,7 +31,7 @@ Say “Mercury” before each example in always-on mode. In hold-to-talk mode, h
 
 For a write, review the destination and exact text in the floating window. Say **“Mercury, T3 confirm”** within 45 seconds. A plain yes cannot approve it. Nearby voices or audio can issue spoken commands. Say **“Mercury, cancel”** or **“Mercury, stop task”** to drop a pending Mercury request. Cancellation cannot undo an operation already accepted by T3. To interrupt a running agent, use the separate confirmed T3 stop command.
 
-Mercury resolves the names again, checks the environment, project and thread state, and consumes the review once. A change during streaming may require a fresh request. The server can still change between the final read and the write. Mercury never automatically repeats a write. After an uncertain launch it checks the original project and client request ID. An empty result can mean the launch is still in flight. Check T3 before repeating any uncertain request. Mercury never falls back to simulated keystrokes or host CLI commands.
+Mercury resolves the names again, checks the environment, project and thread state, and consumes the review once. New output from the same running turn does not invalidate a review. Once dispatch begins, Mercury waits for the outcome even if you start speaking again. The server can still change between the final read and the write. Mercury never automatically repeats a write. After an uncertain launch it checks the original project and client request ID. An empty result can mean the launch is still in flight. Check T3 before repeating any uncertain request. Mercury never falls back to simulated keystrokes or host CLI commands.
 
 ## Privacy and limits
 

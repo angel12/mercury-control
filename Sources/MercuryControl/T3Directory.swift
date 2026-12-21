@@ -12,13 +12,12 @@ struct T3Project: Decodable, Equatable {
 }
 
 struct T3Thread: Decodable, Equatable {
-    let threadId, projectId, title, status, updatedAt: String
+    let threadId, projectId, title, status: String
     let providerInstanceId, model, runtimeMode: String
     let latestRunId, activeRunId, parentThreadId: String?
     let waitingForInput, blockedOnThreadWait, readOnly, archived: Bool?
     let pendingQuestionRequestIds: [String]?
     let pendingRequestCount: Int?
-    let itemCount: Int
 
     var attention: Bool {
         waitingForInput == true || blockedOnThreadWait == true || (pendingRequestCount ?? 0) > 0 ||
@@ -146,16 +145,21 @@ extension T3Session {
 
 /// Resynchronizing after a gap must not announce the entire backlog.
 struct T3Progress {
-    private var previous: [String: String]?
+    private struct Milestone: Equatable {
+        let run: String?
+        let progress: String
+    }
+    private var previous: [String: Milestone]?
     private var environment: String?
 
     mutating func update(_ directory: T3Directory) -> String? {
-        var current = [String: String]()
+        var current = [String: Milestone]()
         var blocked = 0, completed = 0
         for thread in directory.threads {
-            current[thread.threadId] = thread.progress
+            let milestone = Milestone(run: thread.latestRunId, progress: thread.progress)
+            current[thread.threadId] = milestone
             guard let previous, environment == directory.environment,
-                  previous[thread.threadId] != thread.progress else { continue }
+                  previous[thread.threadId] != milestone else { continue }
             if thread.attention { blocked += 1 }
             else if thread.status == "completed" { completed += 1 }
         }

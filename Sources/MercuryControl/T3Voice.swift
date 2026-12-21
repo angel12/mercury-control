@@ -5,6 +5,7 @@ import SwiftUI
 /// consumes its review before doing any I/O, including the final state check.
 @MainActor @Observable
 final class T3Voice {
+    private var dispatching = false
     private var request: Task<Void, Never>?
     private var dismissal: Task<Void, Never>?
     private var review: T3Review?
@@ -19,6 +20,9 @@ final class T3Voice {
     var presentPanel = true
 
     func cancel() {
+        // Once submitted, let the reply or launch reconciliation finish. Losing
+        // this receipt can cause a user to repeat a write that already succeeded.
+        guard !dispatching else { return }
         request?.cancel()
         request = nil
         review = nil
@@ -55,7 +59,7 @@ final class T3Voice {
                 }
                 Divider()
                 if review != nil {
-                    Text("Say “Mercury, T3 confirm” within 45 seconds or “Mercury, cancel”.").bold()
+                    Text("Say “Mercury, T3 confirm” within 45 seconds or “Mercury, cancel” before giving another command.").bold()
                 }
                 Button(review == nil ? "Dismiss" : "Cancel") { [weak self] in self?.cancel() }
             }.padding(20))
@@ -74,33 +78,36 @@ final class T3Voice {
     }
 
     private func speak(_ message: String) {
+        dismissal?.cancel()
         onPlayback?(true)
         speech.speak(AVSpeechUtterance(string: message))
         playback = Task { [weak self] in
             repeat { try? await Task.sleep(for: .milliseconds(250)) }
             while !Task.isCancelled && self?.speech.isSpeaking == true
             guard !Task.isCancelled else { return }
-            self?.playback = nil
-            self?.onPlayback?(false)
+            self?.cancel()
         }
     }
 
     func handle(_ command: T3Command, connection: T3Connection, spokenAt: ContinuousClock.Instant) {
+        guard !dispatching else { return }
         let pending = review
         cancel()
         if command == .cancel { return }
         if command == .confirm && pending == nil { show(T3Failure.changed.rawValue); return }
         if command == .invalid { show(T3Failure.invalid.rawValue); return }
         request = Task { [weak connection] in
-            defer { if !Task.isCancelled { request = nil } }
+            defer { if !Task.isCancelled { dispatching = false; request = nil } }
             guard let connection else { return }
             do {
                 let session = try await connection.connectSession()
                 defer { session.client.close() }
                 guard permitted() else { return }
                 if command == .confirm, let pending {
-                    let outcome = try await session.confirm(pending, options: connection.options, spokenAt: spokenAt, permitted: permitted)
-                    show(outcome.message)
+                    let outcome = try await session.confirm(pending, options: connection.options,
+                                                            spokenAt: spokenAt, permitted: permitted,
+                                                            willDispatch: { self.dispatching = true })
+                    show(permitted() ? outcome.message : "T3 processed the confirmed request.")
                 } else if command.writes {
                     let proposal = try await session.prepare(command, options: connection.options)
                     show(proposal.preview, review: T3Review(proposal: proposal))

@@ -107,7 +107,8 @@ extension T3Session {
     }
 
     func confirm(_ review: T3Review, options: T3LaunchOptions, spokenAt: ContinuousClock.Instant,
-                 permitted: @MainActor () -> Bool = { true }) async throws -> T3Outcome {
+                 permitted: @MainActor () -> Bool = { true },
+                 willDispatch: @MainActor () -> Void = {}) async throws -> T3Outcome {
         let proposal = review.proposal
         guard spokenAt >= review.created, spokenAt <= .now, .now < review.deadline,
               try await prepare(proposal.command, options: options) == proposal, permitted() else { throw T3Failure.changed }
@@ -150,6 +151,7 @@ extension T3Session {
             let sequence: Int?
         }
         do {
+            willDispatch()
             let reply: Reply = try await call(tool, args, deadline: review.deadline)
             switch proposal.action {
             case .launch:
