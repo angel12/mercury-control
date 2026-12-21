@@ -351,7 +351,7 @@ Run the tests:
 swift test
 ```
 
-Run the desktop and provider fixtures separately with the following command. They use scripted Accessibility observations and scores, an injected event sink and a temporary loopback HTTP server. No live model, microphone, Accessibility grant or external endpoint is required.
+Run the desktop and provider fixtures separately with the following command. They use scripted Accessibility observations and scores, an injected event sink and a temporary loopback HTTP server. For network consent tests, that server also acts as a proxy for `models.invalid`, so discovery and chat requests stay on the Mac. No live model, microphone, Accessibility grant or external endpoint is required.
 
 ```bash
 swift test --filter 'DesktopScenarioTests|ModelProviderTests|sameTitleAndEditorWithChangedRecipient|providerDuplicateHiddenFromAX'
