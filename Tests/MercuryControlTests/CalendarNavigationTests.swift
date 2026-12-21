@@ -230,6 +230,29 @@ actor NavigationFixture {
         #expect(await provider.remaining == (skipped ? 0 : 2))
     }
 
+    @Test func parentCancellationDuringDeliveryDoesNotLeakSkip() async throws {
+        let fixture = NavigationFixture()
+        let run = CalendarNavigation(token: InputInterlock())
+        let (started, signal) = AsyncStream<Void>.makeStream()
+        var desktop = await fixture.desktop
+        desktop.press = { _, _, _, _ in
+            signal.yield()
+            do { try await Task.sleep(for: .seconds(5)) }
+            catch is CancellationError { throw ActionExecutor.CalendarPressSkipped() }
+            Issue.record("Parent cancellation did not reach the press")
+        }
+        let worker = Task {
+            defer { signal.finish() }
+            try await run.navigate(provider: NavigationProvider(["10"]), desktop: desktop) { _ in }
+        }
+        for await _ in started { break }
+        worker.cancel()
+        do {
+            try await worker.value
+            Issue.record("Navigation ignored cancellation")
+        } catch is CancellationError {}
+    }
+
     @Test func repeatedPausesCannotResetStepBudget() async throws {
         let fixture = NavigationFixture()
         let run = CalendarNavigation(token: InputInterlock())

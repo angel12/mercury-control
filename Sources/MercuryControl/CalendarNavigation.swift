@@ -225,8 +225,8 @@ final class CalendarNavigation {
                 try session.check(at: .now)
                 let revision = transition
                 let press = Task { [token, deadline = session.deadline] in
-                    if Task.isCancelled { throw ActionExecutor.CalendarPressSkipped() }
                     try token.check()
+                    if Task.isCancelled { throw ActionExecutor.CalendarPressSkipped() }
                     try await desktop.press(fresh, action, token, deadline)
                 }
                 delivery = press
@@ -235,7 +235,11 @@ final class CalendarNavigation {
                 // Only a confirmed skip during a pause permits a fresh choice.
                 // CancellationError or an AX error could follow a delivered press.
                 do { try outcome.get(); break }
-                catch is ActionExecutor.CalendarPressSkipped where revision != transition { continue }
+                catch is ActionExecutor.CalendarPressSkipped {
+                    try token.check()
+                    try Task.checkCancellation()
+                    guard revision != transition else { throw CancellationError() }
+                }
             }
             let settleBy = min(session.deadline, ContinuousClock.now + .seconds(1))
             repeat {
