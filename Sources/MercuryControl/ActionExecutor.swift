@@ -415,6 +415,29 @@ struct ActionExecutor {
         return "Clicked “\(element.label)”"
     }
 
+    // This task never falls back to a coordinate click or retries an uncertain AXPress.
+    nonisolated static func pressCalendar(_ snapshot: CalendarToolbar, _ action: CalendarToolbar.Control,
+                                            token: InputInterlock, deadline: ContinuousClock.Instant) async throws {
+        guard let button = snapshot.buttons[action],
+              RiskPolicy.risk(label: action.rawValue, role: button.role) == nil,
+              await driverWindow(at: nil) == snapshot.window else { throw Failure.targetChanged }
+        let handle = button.handle
+        let target = ScreenElement(id: 0, role: button.role, label: action.rawValue, frame: button.frame)
+        guard ElementCollector.matchesLabel(handle.element, target: target),
+              ElementCollector.frame(of: handle.element) == button.frame,
+              Accessibility.attribute(handle.element, kAXEnabledAttribute) as Bool? == true else {
+            throw Failure.targetChanged
+        }
+        let owner: AXUIElement? = Accessibility.attribute(handle.element, kAXWindowAttribute)
+        let result = try checkedPress(handle, focused: focusedWindow(), owner: owner) {
+            guard !Task.isCancelled, (try? token.check()) != nil, ContinuousClock.now < deadline else {
+                return .cannotComplete
+            }
+            return AXUIElementPerformAction(handle.element, kAXPressAction as CFString)
+        }
+        guard result == .success else { throw Failure.pressFailed(result) }
+    }
+
     /// Validate on the same queue as AXPress, after any highlight or confirmation delay.
     nonisolated static func checkedPress(_ handle: AXHandle, focused: AXUIElement?, owner: AXUIElement?,
                                          press: () -> AXError) throws -> AXError {

@@ -54,6 +54,14 @@ struct OverlayView: View {
                     .clipped()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: above ? .top : .bottom)
                 }
+            } else if let navigation = model.calendarNavigation {
+                VStack {
+                    Text(navigation.progress).font(.headline)
+                    Text("Say “Mercury, stop task” to interrupt.").font(.caption)
+                }
+                .padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .padding(.bottom, 40)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             } else if let task = model.voiceSimulation {
                 VStack(spacing: 5) {
                     Text("Calendar simulation · Step \(task.session.steps) of \(AgentSession.stepLimit)").font(.headline)

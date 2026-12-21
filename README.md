@@ -116,6 +116,14 @@ Mercury offers the smaller models from [Kelpie’s Mac tiers](https://github.com
 
 Mercury saves completed ranges under `~/Library/Application Support/MercuryControl/models/`. After cancellation, interruption or quitting, return to Models and approve the download again to resume. Mercury excludes this model folder from backups. All text shards must pass SHA-256 verification before installation. Resuming rechecks complete staged shards, which can take a while. If a checksum fails, Mercury discards that shard and downloads it in full on the next attempt. A failed projector download leaves the text weights intact. **Remove files** deletes the selected model’s download and partial files without affecting S1 or your server. Developers can check the first and last 32 bytes of each published file with `MERCURY_TEST_HF=1 swift test --filter ModelInstallerTests` against Hugging Face.
 
+### Calendar navigation (experimental)
+
+**Settings → Models → Allow voice navigation in Apple Calendar** is a separate, default-off option. Start a managed local model, grant Accessibility access, and bring Apple Calendar to the front. Say **“Mercury, task show today in month view”** or use hold-to-talk without the wake word.
+
+This changes the real Calendar view. Mercury looks for a unique **Month** and **Today** in the English Accessibility toolbar. It skips Month if already selected, verifies selection before pressing Today, and stops if it cannot verify the window or either control. The model receives only fixed navigation goals and the two control labels. Mercury never asks it for a date, event text or coordinates. A successful press means Calendar accepted the Accessibility action. Mercury cannot verify the displayed date.
+
+Say **“Mercury, stop task”**, mute, or take over with the mouse or keyboard to interrupt. Pause ends this short task. Completed view changes remain in place. No events are created, edited or sent. The opt-in Calendar test below runs the navigation planner against a fake toolbar and leaves your actual Calendar untouched.
+
 ### Calendar task simulation
 
 In **Settings → Models → Task simulation**, choose **Simulate lunch with Sam**. The selected model receives only fictional Calendar button labels and goals. A configured network server still requires network consent. Each step uses a fresh set of target IDs. Choose between two fictional contacts, then change the recipient, decline or approve the simulated invitation. Changing the recipient invalidates the old approval.

@@ -266,6 +266,13 @@ struct ModelSettings: View {
                     }
                 }
             }
+            Section("Calendar navigation · Experimental") {
+                Toggle("Allow voice navigation in Apple Calendar", isOn: $model.calendarNavigationEnabled)
+                Text("With a local model running, focus Calendar and say “Mercury, task show today in month view”. This presses Month and Today in the real English toolbar. Say “Mercury, stop task” to interrupt. No events are edited.").font(.caption)
+                if let navigation = model.calendarNavigation {
+                    Button("Stop navigation") { navigation.stop() }
+                }
+            }
             Section("Task simulation") {
                 Toggle("Allow voice simulation with a running local model", isOn: $model.voiceSimulationEnabled)
                 Text("Say “Mercury, task simulate lunch with Sam”. Start each reply with “Mercury” in always-on mode. Say “stop task” to exit.").font(.caption)
@@ -274,9 +281,9 @@ struct ModelSettings: View {
                 }
                 Text("Send fictional Calendar controls to the selected model. No screen access, real clicks or invitations.").font(.caption)
                 Button("Simulate lunch with Sam…") {
-                    if model.voiceSimulation == nil { model.simulationSheetPresented = true }
+                    if model.voiceSimulation == nil && model.calendarNavigation == nil { model.simulationSheetPresented = true }
                 }
-                    .disabled(model.voiceSimulation != nil || operation != nil || (runtime.managedSelected && runtime.state != .ready))
+                    .disabled(model.voiceSimulation != nil || model.calendarNavigation != nil || operation != nil || (runtime.managedSelected && runtime.state != .ready))
             }
             Section("Synthetic comparison") {
                 Text("Send fictional targets to the selected server and compare with the matcher and local S1 if ready. No real screen data or clicks.").font(.caption)
