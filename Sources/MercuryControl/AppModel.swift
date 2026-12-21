@@ -1058,7 +1058,7 @@ final class AppModel {
         case .other:
             await performOnScreen(text, visualRequest: addressedVoice ? spokenAt : nil, utterance: utterance)
         case .clickGaze:
-            await performGazeClick(text, utterance: utterance)
+            await performGazeClick(text)
         case .focusGazeWindow:
             guard let point = gazeAtSpeechEnd?.point else {
                 show(Feedback(heard: text, result: gazeUnavailableReason, succeeded: false))
@@ -1974,17 +1974,16 @@ final class AppModel {
     }
 
     /// "Click this": the clickable element nearest where the user was looking.
-    private func performGazeClick(_ text: String, utterance: UUID?) async {
+    private func performGazeClick(_ text: String) async {
         guard let gazePoint = gazeAtSpeechEnd else {
             show(Feedback(heard: text, result: gazeUnavailableReason, succeeded: false))
             send(.actionFinished)
             return
         }
         let originalSession = desktopSession.generation
-        let prefetch = speculation.utterance == utterance ? speculation.snapshot : nil
-        var snapshot = await prefetch?.value
+        // Gaze is sampled at speech end. Controls may have moved since speech started.
+        let snapshot = await desktop.snapshot()
         guard desktopSession.matches(originalSession) else { return }
-        if snapshot == nil { snapshot = await ElementCollector.snapshot() }
         guard let snapshot, let target = Arbiter.elementAtGaze(snapshot.elements, gaze: gazePoint) else {
             log.info("Gaze click: nothing clickable near \(gazePoint.point) (radius \(Int(gazePoint.radius)))")
             show(Feedback(heard: text, result: "Nothing clickable where you're looking", succeeded: false))
