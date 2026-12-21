@@ -64,13 +64,7 @@ enum ModelComparison {
                     let answer: TargetProposal
                     if index == 1, let scorer {
                         let result = try await scorer.choose(request, timeout: 3)
-                        switch Arbiter.choice(from: result.probabilities) {
-                        case .abstain: answer = .abstain
-                        case .unsure: answer = matcher
-                        case .element(let id, _):
-                            guard options.contains(where: { $0.element.id == id }) else { throw TargetProposal.Failure.invalid }
-                            answer = .target(id)
-                        }
+                        answer = try TargetProposal.s1(result.probabilities, request: request, fallback: options[0].element.id)
                     } else {
                         answer = try await TargetProposal.ask(provider, request: request, current: { true })
                     }

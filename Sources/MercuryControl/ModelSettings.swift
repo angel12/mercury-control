@@ -325,6 +325,9 @@ struct ModelSettings: View {
                         }
                     }
                     Text("Starting selects the local model for tests, comparisons and optional visual targeting. Stops after five idle minutes, on an idle memory warning or under critical memory pressure. No automatic switch to your configured server during this session.").font(.caption)
+                    Toggle("Use managed model for ambiguous clicks", isOn: $model.useManagedTargets)
+                        .disabled(!model.useManagedTargets && runtime.state != .ready)
+                    Text("Experimental for this app session. Replaces S1 only for ambiguous clicks. The local model receives the command, app name and nearby Accessibility labels. If it stops or cannot choose, Mercury asks you to clarify.").font(.caption)
                     if runtime.endpoint?.vision == true {
                         Button("Test local visual coordinates") { run(.localCalibration) }
                             .disabled(operation != nil)

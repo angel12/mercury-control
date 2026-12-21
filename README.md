@@ -92,7 +92,7 @@ scripts/install-s1.sh
 
 This sets up a Python 3.12 environment, downloads Qwen3.5-4B and the `cua-s1-4b-0.2` adapter (about 10 GB), merges the adapter and converts the result to 8-bit MLX. Everything goes under `~/Library/Application Support/MercuryControl/s1`; delete that folder to uninstall. The app starts and stops the helper process and exchanges requests through private pipes.
 
-S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choice and logs what S1 would have picked. To let S1 make the decision, switch it to **Decide** in the menu or in Settings. **Off** stops the helper and keeps it from loading at startup.
+S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choice and logs whether S1 agreed. To let S1 make the decision, switch it to **Decide** in the menu or in Settings. **Off** stops the helper and keeps it from loading at startup.
 
 ### Optional model server
 
@@ -184,7 +184,13 @@ To exercise this scenario with an installed model, add `MERCURY_TEST_CALENDAR=1`
 
 ### Managed local model on Apple silicon
 
-In **Settings → Models → Managed local model**, choose **Start local model** after installing the weights. Wait for **Ready on this Mac**, then choose **Test local model** or **Compare local model**. This selection lasts for the app session. It leaves your saved server and API key unchanged. Mercury keeps ordinary commands and S1 available independently. The managed model is used for explicit tests, synthetic comparisons and optional visual targeting. It does not replace S1 for ordinary clicks.
+In **Settings → Models → Managed local model**, choose **Start local model** after installing the weights. Wait for **Ready on this Mac**, then choose **Test local model** or **Compare local model**. This selection lasts for the app session. It leaves your saved server and API key unchanged. Mercury keeps ordinary commands and S1 available independently. Starting the model alone leaves click routing unchanged.
+
+#### Ambiguous clicks (experimental)
+
+To try Qwen4, start a managed Qwen4 model, then enable **Use managed model for ambiguous clicks**. This setting lasts until you turn it off or quit Mercury. Familiar commands and clear Accessibility matches skip inference. When several distinct labels match, the running managed model takes precedence over S1. It receives the command, app name, candidate IDs and nearby Accessibility labels, which may contain private information. This route never sends screenshots or uses a configured server. Visual targeting and Calendar tasks keep their separate opt-ins.
+
+The model can choose a listed ID or abstain. If it stops, times out after eight seconds or gives an invalid answer, Mercury leaves the screen alone. Say a more specific label or turn the setting off to restore your S1 preference. Mercury checks the original window, candidates and focus again before using a model decision. The usual click approvals still apply.
 
 Mercury verifies the signed app and its bundled helpers before launch. The server listens on a temporary IPv4 loopback port. Mercury checks that its child owns the listener, that an unauthenticated health check passes and that model discovery requires the launch key. A fresh launch key travels over a private pipe. The server runs offline with one 8,192-token context, the web UI disabled and no built-in agent tools. Mercury attempts one restart if the guard reports that the server exited unexpectedly. A guard failure stops the session. **Stop local model**, five idle minutes, a memory warning while idle, critical memory pressure or quitting Mercury unloads the model. Stopping immediately revokes access. File changes and new launches stay disabled while Mercury unloads the server. After stopping, choose **Use configured server** to return to your other endpoint. Relaunching Mercury also restores the saved configuration.
 
@@ -202,13 +208,27 @@ MERCURY_TEST_MANAGED_QWEN=1 MERCURY_TEST_VARIANT=Qwen3.5-9B-Q4_K_M swift test --
 MERCURY_TEST_MANAGED_QWEN=1 MERCURY_TEST_VARIANT=Qwen4-35B-A3B-UD-IQ4_XS swift test --filter bundledServer
 ```
 
-Set `MERCURY_TEST_TEXT_ONLY=1` to skip image requests when testing without a projector.
+Set `MERCURY_TEST_TEXT_ONLY=1` to skip image requests when testing without a projector. With S1 installed, compare all three routes on the same fictional screens and run a managed click through the simulated desktop with this command.
+
+```sh
+MERCURY_TEST_MANAGED_QWEN=1 MERCURY_TEST_TEXT_ONLY=1 MERCURY_COMPARE_S1=1 swift test --filter bundledServer
+```
 
 Managed Qwen3.5-9B uses a 1,000 × 1,000 image with padding to preserve the window’s aspect ratio and at least 1,024 image tokens. This keeps pixel and normalized coordinates on the same scale. Mercury rejects points in the padding and rechecks the original window image before acting. Qwen4 and configured servers continue to use image pixels directly.
 
 The test times startup through authenticated readiness, warms up once and measures three structured requests. It runs the eight fictional matching cases, checks visual coordinates against two generated markers and looks for an unlabeled gear on a generated toolbar. It uses no desktop screenshots or input events. It records the server’s peak physical footprint and verifies the server exits. For a separate text-only smoke test, set `MERCURY_TEST_LLAMA_MODEL` to a local GGUF path instead of enabling the managed test.
 
 #### Measured on a 64 GiB M4 Max
+
+Two text-only runs used the same eight synthetic cases with the installed S1 helper and managed Qwen4 UD-Q4_K_XL (revision `3260a77d`). Each route used the matcher for two clear cases. The other six included two requests where abstention was correct. Times include matching and exclude model startup. No route timed out or missed a required selection.
+
+| Route | Correct selections | Wrong selections | Correct abstentions | Median, runs 1 / 2 | p95, runs 1 / 2 |
+| --- | --- | --- | --- | --- | --- |
+| Matcher | 4 / 4 | 4 / 4 | 0 / 0 | 0.3 / 0.3 ms | 4.2 / 11.0 ms |
+| S1 | 6 / 6 | 2 / 2 | 0 / 0 | 139.9 / 140.3 ms | 142.3 / 161.8 ms |
+| Qwen4 | 6 / 6 | 1 / 0 | 1 / 2 | 304.3 / 311.8 ms | 447.3 / 391.0 ms |
+
+Qwen4 avoided more wrong clicks on this small set, but its abstentions varied and its median latency was about twice S1’s. The managed tie-breaker remains opt-in.
 
 The two smaller variants were tested on this same Mac with the signed runtime. Lower-memory machines were simulated only for capacity recommendations. In one eight-case run each, Qwen3.5-9B made six correct selections, one correct abstention and one wrong selection, while Qwen4 UD-IQ4_XS made six correct selections and two correct abstentions. Median warm JSON responses took 143 ms and 182 ms respectively. UD-IQ4_XS passed both coordinate probes and found the generated gear. Qwen3.5-9B initially missed calibration on unpadded images. With square padding, image-first structured requests and the token minimum, it passed both original probes and located the gear.
 

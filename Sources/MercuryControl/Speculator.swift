@@ -25,16 +25,8 @@ final class Speculator {
         }
 
         func matches(_ final: String, live: ScreenSnapshot, mode: S1Service.Mode) -> Bool {
-            guard text.utf8.elementsEqual(final.utf8), self.mode == mode,
-                  let before = snapshot.sourceWindow, let after = live.sourceWindow,
-                  CFEqual(before.element, after.element), snapshot.appName == live.appName,
-                  snapshot.windowFrame == live.windowFrame, snapshot.elements == live.elements,
-                  snapshot.navigationIDs == live.navigationIDs else { return false }
-            return candidates.allSatisfy { candidate in
-                let id = candidate.element.id
-                guard let old = snapshot.handles[id], let new = live.handles[id] else { return false }
-                return CFEqual(old.element, new.element)
-            }
+            text.utf8.elementsEqual(final.utf8) && self.mode == mode &&
+                snapshot.matches(live, candidates: candidates)
         }
     }
 
@@ -86,5 +78,20 @@ final class Speculator {
         guard let prediction, prediction.matches(text, live: live, mode: mode) else { return nil }
         adoptions += 1
         return prediction
+    }
+}
+
+extension ScreenSnapshot {
+    /// An ID only has meaning in the window and candidate list that produced it.
+    func matches(_ live: ScreenSnapshot, candidates: [Resolution]) -> Bool {
+        guard let before = sourceWindow, let after = live.sourceWindow,
+              CFEqual(before.element, after.element), appName == live.appName,
+              windowFrame == live.windowFrame, elements == live.elements,
+              navigationIDs == live.navigationIDs else { return false }
+        return candidates.allSatisfy { candidate in
+            let id = candidate.element.id
+            guard let old = handles[id], let new = live.handles[id] else { return false }
+            return CFEqual(old.element, new.element)
+        }
     }
 }

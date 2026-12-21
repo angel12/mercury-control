@@ -25,6 +25,7 @@ struct ClickDesktop {
     var calendar: (desktop: CalendarNavigation.Desktop, provider: any ModelProvider)?
     var invitee: InviteeField.Driver?
     var keyboard: KeyboardDriver?
+    var managedTargetProvider: () throws -> any ModelProvider = { try LlamaServerRuntime.shared.provider() }
     var preview: Duration = .milliseconds(150)
 
     /// AX can reuse a button in place. A previous approval only applies to

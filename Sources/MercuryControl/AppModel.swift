@@ -1736,6 +1736,29 @@ final class AppModel {
     /// More words than any element label a person would say: background speech, not a command.
     private static let maxTargetWords = 14
 
+    // Session-only opt-in. Turning it back on cannot revive a pending answer.
+    var useManagedTargets = false {
+        didSet {
+            guard oldValue != useManagedTargets else { return }
+            targetRouteID = UUID()
+            session.invalidateEarlierSpeech(at: Date())
+        }
+    }
+    @ObservationIgnored private var targetRouteID = UUID()
+
+    private struct TargetBinding {
+        let focus: KeyboardFocus
+        let route: UUID
+        let session: UUID?
+    }
+
+    private func permits(_ binding: TargetBinding?) -> Bool {
+        guard let binding else { return true }
+        guard binding.route == targetRouteID else { return false }
+        return useManagedTargets ? binding.session == LlamaServerRuntime.shared.endpoint?.managedSession
+                                 : desktop.scoring()?.1 == .decide
+    }
+
     private func performOnScreen(_ text: String, visualRequest: ContinuousClock.Instant? = nil, utterance: UUID?) async {
         if CommandParser.normalizedWords(text).count > Self.maxTargetWords {
             log.info("Ignored: too long to be a command (\(CommandParser.normalizedWords(text).count) words)")
@@ -1748,6 +1771,8 @@ final class AppModel {
             return
         }
         let originalSession = desktopSession.generation
+        let route = targetRouteID
+        let voice = voiceContextID
         let prefetch = !earlyMatching && speculation.utterance == utterance ? speculation.snapshot : nil
         var snapshot = await prefetch?.value
         guard desktopSession.matches(originalSession) else { return }
@@ -1770,12 +1795,10 @@ final class AppModel {
         if let prepared { candidates = prepared.candidates }
         else { candidates = await Task.detached { ElementResolver.resolve(text, in: elements, window: windowFrame) }.value }
         log.info("Read \(elements.count) elements from \(snapshot.appName) in \(Int(snapshot.duration * 1000)) ms; matched in \(Int(Date().timeIntervalSince(resolveStarted) * 1000)) ms")
-        for candidate in candidates.prefix(3) {
-            let anchor = candidate.anchor.map { " near “\($0.label)”" } ?? ""
-            log.info(String(format: "  %.2f %@ “%@”%@", candidate.score, candidate.element.role, candidate.element.label, anchor))
+        guard desktopSession.matches(originalSession), voice == voiceContextID, route == targetRouteID else {
+            send(.actionFinished)
+            return
         }
-
-        guard desktopSession.matches(originalSession) else { return }
         if candidates.isEmpty, let name = Self.navigationTarget(text) {
             await desktop.navigate(name, text)
             return
@@ -1795,9 +1818,12 @@ final class AppModel {
                 return
             }
         }
-        guard let target = await chooseTarget(text, candidates: candidates, snapshot: snapshot, prepared: prepared?.request) else { return }
-        guard desktopSession.matches(originalSession) else { return }
-        await act(on: target, handle: snapshot.handles[target.id], heard: text)
+        guard let (target, binding) = await chooseTarget(text, candidates: candidates, snapshot: snapshot, prepared: prepared?.request) else { return }
+        guard desktopSession.matches(originalSession), voice == voiceContextID, route == targetRouteID else {
+            send(.actionFinished)
+            return
+        }
+        await act(on: target, handle: snapshot.handles[target.id], heard: text, binding: binding)
     }
 
     /// Re-enabling the same endpoint must not revive an earlier visual command.
@@ -1924,11 +1950,11 @@ final class AppModel {
     }
 
     private func act(on target: ScreenElement, handle: AXHandle?, heard text: String,
-                     resuming original: ControlContext? = nil) async {
+                     resuming original: ControlContext? = nil, binding: TargetBinding? = nil) async {
         let generation = desktopSession.generation
         let voice = voiceContextID
         guard let handle, let context = await desktop.context(target, handle),
-              original?.matches(context) != false,
+              original?.matches(context) != false, binding?.focus.matches(context.focus) != false, permits(binding),
               desktopSession.matches(generation), voice == voiceContextID, !Task.isCancelled else {
             show(Feedback(heard: text, result: "Couldn’t verify the focused control", succeeded: false))
             send(.actionFinished)
@@ -1945,15 +1971,15 @@ final class AppModel {
         case .confirm(let effect):
             let deadline = desktop.now().advanced(by: .seconds(8))
             askToConfirm(target, risk: effect, heard: text, expires: deadline) { [weak self] in
-                await self?.press(target, handle: handle, heard: text, context: context, approvedUntil: deadline)
+                await self?.press(target, handle: handle, heard: text, context: context, binding: binding, approvedUntil: deadline)
             }
         case .allow:
-            await press(target, handle: handle, heard: text, context: context)
+            await press(target, handle: handle, heard: text, context: context, binding: binding)
         }
     }
 
     private func press(_ target: ScreenElement, handle: AXHandle, heard text: String,
-                       context: ControlContext, approvedUntil: ContinuousClock.Instant? = nil) async {
+                       context: ControlContext, binding: TargetBinding?, approvedUntil: ContinuousClock.Instant? = nil) async {
         let voice = voiceContextID
         let confirmed = approvedUntil != nil
         let originalSession = desktopSession.generation
@@ -1969,7 +1995,7 @@ final class AppModel {
             }
             try ActionExecutor.checkInput()
             guard let live = await desktop.context(target, handle), context.matches(live),
-                  desktopSession.matches(originalSession),
+                  desktopSession.matches(originalSession), permits(binding),
                   approvedUntil.map({ desktop.now() < $0 }) ?? true else { throw ActionExecutor.Failure.targetChanged }
             try ActionExecutor.checkInput()
             let result = try await desktop.press(target, handle, confirmed, context)
@@ -1989,7 +2015,7 @@ final class AppModel {
                 }
                 // A resume is never an approval. Run the risk check again.
                 guard desktopSession.matches(originalSession) else { return }
-                await act(on: target, handle: handle, heard: text, resuming: context)
+                await act(on: target, handle: handle, heard: text, resuming: context, binding: binding)
             }
         } catch is CancellationError {
             send(.actionFinished)
@@ -2166,9 +2192,9 @@ final class AppModel {
         await act(on: target, handle: snapshot.handles[target.id], heard: text)
     }
 
-    /// The matcher's pick when it's clear; otherwise Cua S1 breaks the tie (if installed and
-    /// ready), falling back to the matcher if S1 is slow or fails. Nil means "don't act".
-    private func chooseTarget(_ text: String, candidates: [Resolution], snapshot: ScreenSnapshot, prepared: Arbiter.Request? = nil) async -> ScreenElement? {
+    /// Only decisions that waited for inference need a pre-inference focus binding.
+    private func chooseTarget(_ text: String, candidates: [Resolution], snapshot: ScreenSnapshot,
+                              prepared: Arbiter.Request? = nil) async -> (ScreenElement, TargetBinding?)? {
         if let top = candidates.first, Arbiter.isLooseGuess(text, topScore: top.score) {
             log.info(String(format: "Short phrase without a verb matched too loosely (%.2f)", top.score))
             show(Feedback(heard: text, result: "Not sure what you meant — say “click …” to click it", succeeded: false))
@@ -2187,70 +2213,82 @@ final class AppModel {
             send(.actionFinished)
             return nil
         case .confident(let best):
-            return best.element
+            return (best.element, nil)
         case .ambiguous(let contenders):
-            let matcherPick = contenders[0].element
-            guard let (scorer, mode) = desktop.scoring(), mode != .off else {
-                log.info("Ambiguous; scorer inactive, using matcher's pick “\(matcherPick.label)”")
-                return matcherPick
-            }
+            let first = contenders[0].element
+            let managed = useManagedTargets
+            let scoring = managed ? nil : desktop.scoring()
+            if !managed && (scoring == nil || scoring?.1 == .off) { return (first, nil) }
             let request = prepared ?? Arbiter.request(goal: text, app: snapshot.appName, contenders: contenders, screen: snapshot.elements)
-            if mode == .shadow {
-                shadowCheck(request, scorer: scorer, contenders: contenders, matcherPick: matcherPick)
-                return matcherPick
+            if case let (scorer, .shadow)? = scoring {
+                shadowCheck(request, scorer: scorer, matcherPick: first)
+                return (first, nil)
             }
-            let started = Date()
+            let route = targetRouteID
+            let voice = voiceContextID
+            let token = InputInterlock.current
+            let sessionID = managed ? LlamaServerRuntime.shared.endpoint?.managedSession : nil
             do {
-                let (probabilities, modelMs) = try await scorer.choose(request, timeout: 3)
-                let total = Int(Date().timeIntervalSince(started) * 1000)
-                switch Arbiter.choice(from: probabilities) {
-                case .element(let id, let p):
-                    guard let pick = contenders.first(where: { $0.element.id == id })?.element else { return matcherPick }
-                    let agreement = pick.id == matcherPick.id ? "agrees with matcher" : "matcher had “\(matcherPick.label)”"
-                    log.info(String(format: "S1 picked “%@” (p %.2f, %d ms model / %d ms total); %@", pick.label, p, modelMs, total, agreement))
-                    return pick
-                case .unsure:
-                    log.info("S1 unsure (\(Self.summarize(probabilities)); \(total) ms); using matcher's pick “\(matcherPick.label)”")
-                    return matcherPick
-                case .abstain:
-                    let summary = probabilities.sorted { $0.value > $1.value }.prefix(3)
-                        .map { String(format: "%@ %.2f", $0.key, $0.value) }.joined(separator: ", ")
-                    log.info("S1 abstained (\(summary); \(total) ms); matcher had “\(matcherPick.label)”")
-                    show(Feedback(heard: text, result: "Not sure which one you mean", succeeded: false))
-                    send(.actionFinished)
-                    return nil
+                guard let handle = snapshot.handles[first.id], let before = await desktop.context(first, handle),
+                      !before.focus.secure, !KeyboardPolicy.protectedApp(before.focus.app) else {
+                    throw TargetProposal.Failure.stale
                 }
-            } catch is CancellationError {
+                let binding = TargetBinding(focus: before.focus, route: route, session: sessionID)
+                func current() -> Bool {
+                    permits(binding) && voice == voiceContextID && !Task.isCancelled && token?.stopped != true
+                }
+                guard current() else { throw TargetProposal.Failure.stale }
+                let choice: TargetProposal
+                if managed {
+                    let provider = try desktop.managedTargetProvider()
+                    guard provider.locality == .managedLocal, provider.capabilities.contains(.text) else { throw ModelError.unsupported }
+                    let deadline = desktop.now() + .seconds(8)
+                    let reply = await PluginRunner.withTimeout(.seconds(8)) {
+                        (try? await TargetProposal.ask(provider, request: request) { token?.stopped != true }) ?? .abstain
+                    }
+                    guard let reply, desktop.now() < deadline else { throw ModelError.timeout }
+                    choice = reply
+                } else if case let (scorer, .decide)? = scoring {
+                    choice = try await s1Choice(request, scorer: scorer, fallback: first.id)
+                } else { throw ModelError.unavailable }
+                guard case .target(let id) = choice,
+                      let pick = contenders.first(where: { $0.element.id == id }), current(),
+                      let live = await desktop.snapshot(), snapshot.matches(live, candidates: contenders),
+                      current() else { throw TargetProposal.Failure.stale }
+                return (pick.element, binding)
+            } catch {
+                let message = managed && (error as? ModelError) == .unavailable
+                    ? "Start the local model or turn off the managed tie-breaker in Settings → Models."
+                    : "Couldn’t verify a choice. Say a more specific label."
+                show(Feedback(heard: text, result: message, succeeded: false))
                 send(.actionFinished)
                 return nil
-            } catch {
-                log.error("S1 failed (\(error.localizedDescription)); using matcher's pick")
-                return matcherPick
             }
         }
     }
 
+    private func s1Choice(_ request: Arbiter.Request, scorer: any TargetScorer, fallback: Int) async throws -> TargetProposal {
+        let probabilities: [String: Double]
+        do { probabilities = try await scorer.choose(request, timeout: 3).probabilities }
+        catch is CancellationError { throw CancellationError() }
+        catch let error as URLError where error.code == .cancelled || error.code == .cannotParseResponse { throw error }
+        catch { return .target(fallback) }
+        return try TargetProposal.s1(probabilities, request: request, fallback: fallback)
+    }
+
     /// Shadow mode: act now, ask S1 afterwards, and log whether it would have chosen differently.
-    private func shadowCheck(_ request: Arbiter.Request, scorer: any TargetScorer, contenders: [Resolution], matcherPick: ScreenElement) {
+    private func shadowCheck(_ request: Arbiter.Request, scorer: any TargetScorer, matcherPick: ScreenElement) {
         Task { [log] in
             guard let (probabilities, ms) = try? await scorer.choose(request, timeout: 10) else { return }
             let verdict: String
             switch Arbiter.choice(from: probabilities) {
             case .element(let id, let p):
-                let label = contenders.first { $0.element.id == id }?.element.label ?? "?"
-                verdict = id == matcherPick.id
-                    ? String(format: "agrees (p %.2f)", p)
-                    : String(format: "DISAGREES: would pick “%@” (p %.2f)", label, p)
+                verdict = String(format: "%@ (p %.2f)", id == matcherPick.id ? "agrees" : "disagrees", p)
             case .abstain: verdict = "DISAGREES: would not act"
-            case .unsure: verdict = "unsure (\(Self.summarize(probabilities)))"
+            case .unsure: verdict = "unsure"
             }
             log.info("S1 shadow: \(verdict) (\(ms) ms)")
         }
-    }
-
-    private static func summarize(_ probabilities: [String: Double]) -> String {
-        probabilities.sorted { $0.value > $1.value }.prefix(3)
-            .map { String(format: "%@ %.2f", $0.key, $0.value) }.joined(separator: ", ")
     }
 
     private func flashHighlight(_ frame: CGRect, duration: Duration = .milliseconds(700)) {
@@ -2330,7 +2368,7 @@ final class AppModel {
         }
         // Same decision path as a real command (including S1), minus the click.
         for _ in 0..<180 where s1.state == .starting { try? await Task.sleep(for: .seconds(1)) }
-        if let target = await chooseTarget(text, candidates: candidates, snapshot: snapshot) {
+        if let (target, _) = await chooseTarget(text, candidates: candidates, snapshot: snapshot) {
             log.info("Dry run would click \(target.role) “\(target.label)”")
             flashHighlight(target.frame)
         }
