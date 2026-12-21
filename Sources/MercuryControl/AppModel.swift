@@ -796,9 +796,10 @@ final class AppModel {
     }
 
     // While a task owns speech, even an unrecognized reply stays out of desktop routing.
-    private func routeVoiceTask(_ text: String, addressedVoice: Bool,
+    func routeVoiceTask(_ text: String, addressedVoice: Bool,
                                  spokenAt: ContinuousClock.Instant?) -> Bool {
-        guard calendarNavigation != nil || voiceSimulation != nil || text.localizedCaseInsensitiveContains("task") ||
+        guard calendarNavigationEnabled || calendarNavigation != nil || voiceSimulation != nil ||
+              text.localizedCaseInsensitiveContains("task") ||
               text.localizedCaseInsensitiveContains("simulation") else { return false }
         // With wake filtering off the incoming text still includes the wake phrase.
         let body: String
@@ -856,7 +857,8 @@ final class AppModel {
             return true
         }
         // A delayed task control must never resolve to a desktop click.
-        if (words.contains("simulation") && SpeechEngine.containsApproval(words)) ||
+        if (calendarNavigationEnabled && CalendarToolbar.ViewMode.correction(phrase) != nil) ||
+            (words.contains("simulation") && SpeechEngine.containsApproval(words)) ||
             ((voiceSimulationEnabled || calendarNavigationEnabled) && ["stop task", "pause task", "resume task", "cancel task"].contains(phrase)) {
             return true
         }

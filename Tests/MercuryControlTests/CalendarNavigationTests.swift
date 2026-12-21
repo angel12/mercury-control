@@ -63,9 +63,10 @@ actor NavigationFixture {
             let snapshot = try await read(expected, requested)
             if await self.reads == 2 {
                 await MainActor.run {
-                    run.setPaused(true, spokenAt: .now)
-                    if let mode { run.changeView(mode, spokenAt: .now) }
-                    run.setPaused(false, spokenAt: .now)
+                    let pause = run.startedAt + .milliseconds(1)
+                    run.setPaused(true, spokenAt: pause)
+                    if let mode { run.changeView(mode, spokenAt: pause + .milliseconds(1)) }
+                    run.setPaused(false, spokenAt: pause + .milliseconds(2))
                 }
             }
             return snapshot
@@ -318,16 +319,33 @@ actor NavigationFixture {
         #expect(await fixture.pressed == [.view(.month), .view(.day), .today])
     }
 
+    @Test func idleCorrectionsCannotSwitchApps() throws {
+        let app = DesktopScene().model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        func consumed(_ text: String) -> Bool {
+            app.routeVoiceTask(text, addressedVoice: true, spokenAt: .now)
+        }
+        #expect(!consumed("change to week view"))
+        app.calendarNavigationEnabled = true
+        #expect(consumed("Mercury, change to week view"))
+        #expect(consumed("change to day view"))
+        #expect(!consumed("change to Mail"))
+        #expect(!consumed("change to weekly review"))
+    }
+
     @Test func wrongViewCannotAuthorizeToday() async throws {
         let fixture = NavigationFixture(.alreadyMonth)
-        let run = CalendarNavigation(mode: .week, token: InputInterlock())
-        let provider = NavigationProvider([])
+        let run = CalendarNavigation(token: InputInterlock())
+        let provider = NavigationProvider(["11"])
         var desktop = await fixture.desktop
         let read = desktop.read
-        desktop.read = { window, _ in try await read(window, .month) }
+        desktop.read = { window, mode in
+            let first = await fixture.reads == 0
+            return try await read(window, first ? mode : .week)
+        }
         await #expect(throws: AgentSession.Stop.stale) {
             try await run.navigate(provider: provider, desktop: desktop) { _ in }
         }
+        #expect(await provider.remaining == 0)
         #expect(await fixture.pressed.isEmpty)
     }
 
