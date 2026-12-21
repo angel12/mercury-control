@@ -44,10 +44,15 @@ final class S1Service: TargetScorer {
         mode = Mode(rawValue: defaults.string(forKey: "s1Mode") ?? "") ?? .shadow
     }
 
+    @ObservationIgnored private(set) var targetAccess = InputInterlock()
     var mode: Mode {
         didSet {
             defaults.set(mode.rawValue, forKey: "s1Mode")
-            if mode != oldValue { start() }
+            if mode != oldValue {
+                targetAccess.interrupt()
+                targetAccess = InputInterlock()
+                start()
+            }
         }
     }
     private(set) var process: Process?

@@ -245,8 +245,11 @@ private struct MenuContent: View {
         Button("Settings…") { showSettings(.general) }
             .keyboardShortcut(",")
         Button("Permissions…", action: showOnboarding)
+        if model.useManagedTargets {
+            Button("Managed click settings…") { showSettings(.models) }
+        }
         if model.s1.isInstalled {
-            Picker("Cua S1 tie-breaker", selection: Binding(get: { model.s1.mode }, set: { model.s1.mode = $0 })) {
+            Picker(model.useManagedTargets ? "Cua S1 (overridden)" : "Cua S1 tie-breaker", selection: Binding(get: { model.s1.mode }, set: { model.s1.mode = $0 })) {
                 Text("Off").tag(S1Service.Mode.off)
                 Text("Shadow (log only)").tag(S1Service.Mode.shadow)
                 Text("Decide (+~0.3 s)").tag(S1Service.Mode.decide)

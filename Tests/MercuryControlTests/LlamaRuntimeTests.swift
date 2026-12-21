@@ -292,9 +292,23 @@ import Testing
         }
         if managed {
             print("Managed \(choice.rawValue) revision \(choice.catalog.revision), physical memory \(ProcessInfo.processInfo.physicalMemory) bytes")
-            let report = try await ModelComparison.run(provider: provider, scorer: nil)
-            print(report.summary)
-            let score = report.configured
+            let score: ComparisonScore
+            if env["MERCURY_COMPARE_S1"] == "1" {
+                score = try await ComparisonTests.compareWithS1(provider).configured
+                // Use the real provider through the voice router, with all desktop effects simulated.
+                let scene = DesktopScene()
+                scene.window(1, ["Settings red", "Settings blue"])
+                scene.targetAccess = try #require(runtime.targetAccess)
+                scene.targetProvider = provider
+                let app = scene.model()
+                app.useManagedTargets = true
+                await scene.say("click blue settings", to: app)
+                #expect(scene.requests.isEmpty && scene.delivered == [2])
+            } else {
+                let report = try await ModelComparison.run(provider: provider, scorer: nil)
+                print(report.summary)
+                score = report.configured
+            }
             #expect(!ModelComparison.scenes.isEmpty)
             #expect(score.hits + score.wrong + score.correctSkips + score.missed == ModelComparison.scenes.count)
             #expect(runtime.endpoint?.allowsCapture == false)

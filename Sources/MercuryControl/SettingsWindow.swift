@@ -164,6 +164,9 @@ private struct GeneralSettings: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            if model.useManagedTargets {
+                Text("Ambiguous clicks use the managed local model. Change this in Settings → Models.")
+            }
             if model.s1.isInstalled {
                 Section("Cua S1") {
                     Picker("Tie-breaker", selection: Binding(get: { model.s1.mode }, set: { model.s1.mode = $0 })) {

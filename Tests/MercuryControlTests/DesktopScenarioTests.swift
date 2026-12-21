@@ -23,6 +23,9 @@ final class DesktopScene: TargetScorer {
     var onObservation: (() -> Void)?
     var time = ContinuousClock.now
     var fireTimeout = false
+    var targetAccess = InputInterlock()
+    var beforePress: (() -> Void)?
+    var targetProvider: (any ModelProvider)?
     var scoringError: (any Error)?
     var scores: [String: Double] = [:]
     var events: [String] = []
@@ -66,6 +69,8 @@ final class DesktopScene: TargetScorer {
             let focused = AXUIElementCreateApplication(pid_t(5000 + focus))
             let owner = handle.window
             _ = try ActionExecutor.checkedPress(handle, focused: focused, owner: owner) {
+                beforePress?()
+                try ActionExecutor.checkInput()
                 delivered.append(target.id)
                 return .success
             }
@@ -83,7 +88,11 @@ final class DesktopScene: TargetScorer {
            waitUntil: { [self] deadline in
                guard fireTimeout else { throw CancellationError() }
                time = deadline
-           }, calendar: calendar, invitee: invitee, keyboard: keyboard, preview: .zero), listeningDefaults: listeningDefaults, earlyMatching: earlyMatching)
+           }, calendar: calendar, invitee: invitee, keyboard: keyboard,
+           managedTargetAccess: { self.targetAccess }, managedTargetProvider: { [self] in
+               guard let targetProvider else { throw ModelError.unavailable }
+               return targetProvider
+           }, preview: .zero), listeningDefaults: listeningDefaults, earlyMatching: earlyMatching)
     }
     func say(_ text: String, to app: AppModel) async {
         let replying = app.confirmationPrompt != nil
@@ -535,5 +544,98 @@ extension DesktopScenarioTests {
         await scene.say("click Continue", to: app)
         #expect(app.confirmationPrompt?.contains("effect unknown") == true)
         #expect(scene.delivered.isEmpty)
+    }
+}
+
+private struct TargetFixture: ModelProvider {
+    let id = "fixture"
+    var locality: ModelLocality = .managedLocal
+    let capabilities: Set<ModelCapability> = [.text, .structuredOutput]
+    let answer: @MainActor @Sendable () throws -> String
+
+    func complete(_ request: ModelRequest) async throws -> String {
+        #expect(request.imagePNG == nil && request.jsonSchema != nil)
+        return try await answer()
+    }
+}
+
+extension DesktopScenarioTests {
+    enum RouteCase: CaseIterable { case pick, abstain, invalid, restart, staleField, staleScreen, disabled, expired, network, unavailable, secure }
+
+    @Test(arguments: RouteCase.allCases)
+    func managedTieBreaker(_ scenario: RouteCase) async {
+        let scene = DesktopScene()
+        scene.window(1, ["Project Alpha", "Project Bravo"])
+        scene.secure = scenario == .secure
+        var calls = 0
+        weak var owner: AppModel?
+        if scenario != .unavailable {
+            scene.targetProvider = TargetFixture(locality: scenario == .network ? .network(host: "example.invalid") : .managedLocal) { [weak scene] in
+                calls += 1
+                switch scenario {
+                case .abstain: return #"{"target":"none"}"#
+                case .invalid: return #"{"target":"99"}"#
+                case .restart:
+                    scene?.targetAccess.interrupt()
+                    scene?.targetAccess = InputInterlock()
+                case .staleField: scene?.field += 1
+                case .staleScreen: scene?.window(1, ["Project Gamma", "Project Bravo"])
+                case .disabled: owner?.useManagedTargets = false; owner?.useManagedTargets = true
+                case .expired: scene?.time += .seconds(9)
+                default: break
+                }
+                return #"{"target":"2"}"#
+            }
+        }
+        let app = scene.model()
+        owner = app
+        app.useManagedTargets = true
+        await scene.say("click Project", to: app)
+        #expect(calls == ([.network, .unavailable, .secure].contains(scenario) ? 0 : 1))
+        #expect(scene.requests.isEmpty)
+        #expect(scene.delivered == (scenario == .pick ? [2] : []))
+        #expect(app.confirmationPrompt == nil)
+    }
+
+    @Test(arguments: ["toggle", "draft", "neighbor", "resume", "stopAtPress"])
+    func managedChoiceUsesClickApprovalAndSkipsClearMatches(change: String) async {
+        let scene = DesktopScene()
+        scene.window(1, ["Profile", "Delete draft", "Delete file"])
+        var calls = 0
+        scene.targetProvider = TargetFixture {
+            calls += 1
+            return #"{"target":"3"}"#
+        }
+        let app = scene.model()
+        app.useManagedTargets = true
+        await scene.say("click Profile", to: app)
+        #expect(calls == 0 && scene.delivered == [1])
+        await scene.say("click Delete", to: app)
+        #expect(calls == 1 && app.confirmationPrompt != nil)
+        #expect(scene.delivered == [1])
+        switch change {
+        case "toggle": app.useManagedTargets = false
+        case "resume":
+            scene.beforePress = { InputInterlock.current?.interrupt() }
+            await scene.say("yes", to: app)
+            #expect(app.confirmationPrompt?.contains("Paused") == true)
+            scene.beforePress = nil
+            fallthrough
+        case "neighbor": scene.window(1, ["Account", "Delete draft", "Delete file"])
+        case "stopAtPress": scene.beforePress = { [access = scene.targetAccess] in access.interrupt() }
+        default: scene.draft = "changed"
+        }
+        await scene.say(change == "resume" ? "resume" : "yes", to: app)
+        #expect(app.confirmationPrompt == nil)
+        #expect(scene.delivered == [1])
+    }
+
+    @Test func invalidS1ChoiceCannotFallBackToClick() async {
+        let scene = DesktopScene()
+        scene.window(1, ["Project Alpha", "Project Bravo"])
+        scene.scores = ["99": 0.99]
+        scene.targetProvider = TargetFixture { Issue.record("Unexpected escalation"); return "" }
+        await scene.say("click Project", to: scene.model())
+        #expect(scene.requests.count == 1 && scene.delivered.isEmpty)
     }
 }

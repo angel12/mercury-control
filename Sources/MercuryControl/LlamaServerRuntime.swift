@@ -11,8 +11,14 @@ final class LlamaServerRuntime {
 
     private(set) var state = State.stopped
     @ObservationIgnored var visualAccessChanged: (@MainActor () -> Void)?
+    @ObservationIgnored private(set) var targetAccess: InputInterlock?
     private(set) var endpoint: ModelEndpoint? {
-        didSet { if endpoint != oldValue { visualAccessChanged?() } }
+        didSet {
+            guard endpoint != oldValue else { return }
+            targetAccess?.interrupt()
+            targetAccess = endpoint.map { _ in InputInterlock() }
+            visualAccessChanged?()
+        }
     }
     private(set) var message = ""
     private(set) var managedSelected = false {
@@ -87,6 +93,7 @@ final class LlamaServerRuntime {
     // Revoke access immediately. Keep file operations and the next launch disabled
     // until both the supervisor and the child have finished shutting down.
     private func finish(_ final: State) {
+        endpoint = nil
         let previous = supervisor
         previous?.cancel()
         supervisor = nil
@@ -96,7 +103,6 @@ final class LlamaServerRuntime {
         _ = child?.trackServer()
         child?.stop()
         process = nil
-        endpoint = nil
         requests = 0
         guard previous != nil || child != nil else { state = final; return }
         state = .stopping

@@ -43,6 +43,10 @@ private struct FixedProvider: ModelProvider {
         let settings = ModelEndpoint.load(from: try #require(UserDefaults(suiteName: "com.mercurycontrol.MercuryControl")))
         try #require(settings.address == ProcessInfo.processInfo.environment["MERCURY_COMPARE_URL"])
         try #require(settings.model == ProcessInfo.processInfo.environment["MERCURY_COMPARE_ID"])
+        _ = try await Self.compareWithS1(settings.provider())
+    }
+
+    @MainActor static func compareWithS1(_ provider: any ModelProvider) async throws -> ModelComparison.Report {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let log = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let s1 = S1Service(defaults: defaults, logURL: log)
@@ -50,12 +54,13 @@ private struct FixedProvider: ModelProvider {
         s1.start()
         for _ in 0..<120 where s1.state == .starting { try await Task.sleep(for: .seconds(1)) }
         try #require(s1.state == .ready)
-        let report = try await ModelComparison.run(provider: settings.provider(), scorer: s1)
+        let report = try await ModelComparison.run(provider: provider, scorer: s1)
         print(report.summary)
         for score in [report.s1, report.configured] {
             #expect(score.errors == 0)
             #expect(score.timeouts == 0)
             #expect(score.hits + score.wrong + score.correctSkips + score.missed == ModelComparison.scenes.count)
         }
+        return report
     }
 }

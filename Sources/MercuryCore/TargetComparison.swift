@@ -5,6 +5,18 @@ public enum TargetProposal: Equatable, Sendable {
     case target(Int), abstain
     public enum Failure: Error { case invalid, stale }
 
+    /// Only S1 supplies calibrated scores. Never turn an unknown ID into a matcher fallback.
+    public static func s1(_ probabilities: [String: Double], request: Arbiter.Request, fallback: Int) throws -> Self {
+        guard !probabilities.isEmpty, probabilities.allSatisfy({ id, p in
+            (0...1).contains(p) && request.options.contains { $0.id == id }
+        }) else { throw Failure.invalid }
+        switch Arbiter.choice(from: probabilities) {
+        case .element(let id, _): return .target(id)
+        case .unsure: return .target(fallback)
+        case .abstain: return .abstain
+        }
+    }
+
     public static func decode(_ text: String, request: Arbiter.Request) throws -> Self {
         guard let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: String],
               object.count == 1, let id = object["target"], request.options.contains(where: { $0.id == id })
