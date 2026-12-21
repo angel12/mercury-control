@@ -317,12 +317,14 @@ import Testing
             print("Calendar simulation:", simulation.progress)
             simulation.answer(false, id: simulation.generation)
             #expect(simulation.stage == .finished("Invitation declined."))
-            let toolbar = NavigationFixture()
-            let navigation = CalendarNavigation(token: InputInterlock())
-            let desktop = await toolbar.pausingBeforeFirstPress(navigation)
-            try await navigation.navigate(provider: provider, desktop: desktop) { _ in }
-            #expect(await toolbar.pressed == [.month, .today])
-            print("Calendar toolbar fixture: paused, resumed, Month then Today")
+            for mode in CalendarToolbar.ViewMode.allCases {
+                let toolbar = NavigationFixture(mode: mode)
+                let navigation = CalendarNavigation(mode: mode, token: InputInterlock())
+                let desktop = await toolbar.pausingBeforeFirstPress(navigation)
+                try await navigation.navigate(provider: provider, desktop: desktop) { _ in }
+                #expect(await toolbar.pressed == [.view(mode), .today])
+                print("Calendar toolbar fixture: paused, resumed, \(mode.rawValue) then Today")
+            }
         }
         if testVision {
             try #require(provider.capabilities.contains(.vision))

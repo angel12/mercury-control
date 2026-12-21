@@ -457,13 +457,13 @@ struct ActionExecutor {
     nonisolated static func pressCalendar(_ snapshot: CalendarToolbar, _ action: CalendarToolbar.Control,
                                             token: InputInterlock, deadline: ContinuousClock.Instant) async throws {
         guard let button = snapshot.buttons[action],
-              RiskPolicy.risk(label: action.rawValue, role: button.role) == nil,
+              RiskPolicy.risk(label: action.label, role: button.role) == nil,
               await driverWindow(at: nil) == snapshot.window else { throw Failure.targetChanged }
         let handle = button.handle
         let live: CalendarToolbar
-        do { live = try CalendarToolbar.scan(window: snapshot.window, focused: snapshot.owner.element) }
+        do { live = try CalendarToolbar.scan(window: snapshot.window, focused: snapshot.owner.element, mode: snapshot.mode) }
         catch is CancellationError { throw CalendarPressSkipped() }
-        guard snapshot.matches(live), live.buttons[.month]?.selected == (action == .today),
+        guard snapshot.matches(live), live.buttons[.view(snapshot.mode)]?.selected == (action == .today),
               Accessibility.attribute(handle.element, kAXEnabledAttribute) as Bool? == true else {
             throw Failure.targetChanged
         }

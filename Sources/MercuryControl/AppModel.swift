@@ -860,7 +860,8 @@ final class AppModel {
         let requestedTime = CalendarSimulation.LunchTime.requested(in: phrase)
         let openCalendar = words.starts(with: ["task", "open", "calendar"])
         let navigate = openCalendar || words.starts(with: ["task", "show", "today"])
-        let navigationPhrase = openCalendar ? "task open calendar and show today in month view" : "task show today in month view"
+        let prefix = openCalendar ? "task open calendar and show today in " : "task show today in "
+        let mode = CalendarToolbar.ViewMode.allCases.first { phrase == prefix + $0.rawValue.lowercased() + " view" }
         guard navigate || words.starts(with: ["task", "simulate"]) else {
             return false
         }
@@ -871,14 +872,14 @@ final class AppModel {
         else if !navigate && !voiceSimulationEnabled { refusal = "Enable voice simulation in Settings → Models." }
         else if simulationSheetPresented { refusal = "Close the Calendar simulation in Settings first." }
         else if pendingSend != nil || pendingConfirmation != nil { refusal = "Finish the pending request first." }
-        else if navigate && phrase != navigationPhrase { refusal = "Say “Mercury, \(navigationPhrase)”." }
+        else if navigate && mode == nil { refusal = "Say “Mercury, \(prefix)month view” or use day or week view." }
         else if !navigate && requestedTime == nil { refusal = "Say “Mercury, task simulate lunch with Sam”." }
         else { refusal = nil }
         if let refusal {
             show(Feedback(heard: "", result: refusal, succeeded: false))
             return true
         }
-        if navigate {
+        if navigate, let mode {
             let fixture = injectedDesktop?.calendar
             guard let token = InputInterlock.current, (try? token.check()) != nil,
                   fixture != nil || (injectedDesktop == nil && desktopSession.available &&
@@ -890,7 +891,7 @@ final class AppModel {
                 show(Feedback(heard: "", result: "Start a local model in Settings → Models first.", succeeded: false))
                 return true
             }
-            let task = CalendarNavigation(token: InputInterlock(checkConsole: fixture == nil))
+            let task = CalendarNavigation(mode: mode, token: InputInterlock(checkConsole: fixture == nil))
             calendarNavigation = task
             task.start(provider: provider, initialToken: token, openCalendar: openCalendar,
                        fixture: fixture?.desktop) { [weak self, weak task] message, success in

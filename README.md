@@ -123,9 +123,11 @@ Mercury saves completed ranges under `~/Library/Application Support/MercuryContr
 - **“Mercury, task open Calendar and show today in month view”** opens or activates the system Apple Calendar app. Mercury checks that the window it observes matches the one it just brought forward.
 - **“Mercury, task show today in month view”** requires Calendar to be in front already and never launches an app.
 
+You can replace **month view** with **day view** or **week view** in either command.
+
 Once requested, activation can finish even if you pause or stop. While paused, Mercury waits before scanning the newly opened window’s toolbar. Stopping leaves Calendar open.
 
-This changes the real Calendar view. Mercury looks for a unique **Month** and **Today** in the English toolbar and navigation group. It skips Month if already selected, verifies selection before pressing Today, and stops if it cannot verify the window or either control. The model receives only fixed navigation goals and the two control labels. Mercury never asks it for a date, event text or coordinates. A successful press means Calendar accepted the Accessibility action. Mercury cannot verify the displayed date.
+This changes the real Calendar view. Mercury looks for a unique view control (**Day**, **Week** or **Month**) and **Today** in the English toolbar and navigation group. It skips the requested view if already selected, verifies selection before pressing Today, and stops if it cannot verify the window or either control. The model receives only fixed navigation goals and the two control labels. Mercury never asks it for a date, event text or coordinates. A successful press means Calendar accepted the Accessibility action. Mercury cannot verify the displayed date.
 
 Say **“Mercury, pause task”** and then **“Mercury, resume task”** to continue. Mercury discards the pending choice, checks the same window and controls again, and asks the model for a fresh choice. Pausing counts toward the original 90 seconds and preserves the 12-step limit. If pause prevents a press from reaching Calendar, Mercury asks for a fresh choice on resume. A press already sent can finish. If its outcome is uncertain, Mercury stops without retrying.
 
