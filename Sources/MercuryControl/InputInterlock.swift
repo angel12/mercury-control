@@ -8,16 +8,21 @@ final class InputInterlock: Sendable {
     private enum State { case active, interrupted, unavailable }
     private let state = Mutex(State.active)
     private let checkConsole: Bool
-    init(checkConsole: Bool = false) { self.checkConsole = checkConsole }
+    private let dependencies: [InputInterlock]
+    init(checkConsole: Bool = false, dependencies: [InputInterlock] = []) {
+        self.checkConsole = checkConsole
+        self.dependencies = dependencies
+    }
 
     // Detached AX workers must carry the utterance token explicitly.
     func check() throws {
+        for dependency in dependencies { try dependency.check() }
         if state.withLock({ $0 == .unavailable }) { throw ActionExecutor.Failure.needsAccessibility }
         if (checkConsole && !DesktopSession.consoleAvailable()) || stopped {
             throw ActionExecutor.Failure.interrupted
         }
     }
-    var stopped: Bool { state.withLock { $0 != .active } }
+    var stopped: Bool { state.withLock { $0 != .active } || dependencies.contains(where: \.stopped) }
     func interrupt() { state.withLock { if $0 == .active { $0 = .interrupted } } }
 
     static func deliberate(own: Bool, hotkey: Bool, movement: CGFloat?) -> Bool {

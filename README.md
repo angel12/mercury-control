@@ -92,7 +92,7 @@ scripts/install-s1.sh
 
 This sets up a Python 3.12 environment, downloads Qwen3.5-4B and the `cua-s1-4b-0.2` adapter (about 10 GB), merges the adapter and converts the result to 8-bit MLX. Everything goes under `~/Library/Application Support/MercuryControl/s1`; delete that folder to uninstall. The app starts and stops the helper process and exchanges requests through private pipes.
 
-S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choice and logs whether S1 agreed. To let S1 make the decision, switch it to **Decide** in the menu or in Settings. **Off** stops the helper and keeps it from loading at startup.
+S1 runs in **shadow** mode by default: the app acts on the fuzzy matcher's choice and logs whether S1 agreed. To let S1 make the decision, switch it to **Decide** in the menu or in Settings. Decide checks focus and rereads the screen before clicking. Even an unrelated label change can cancel a choice. **Off** stops the helper and keeps it from loading at startup.
 
 ### Optional model server
 

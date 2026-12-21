@@ -11,8 +11,14 @@ final class LlamaServerRuntime {
 
     private(set) var state = State.stopped
     @ObservationIgnored var visualAccessChanged: (@MainActor () -> Void)?
+    @ObservationIgnored private(set) var targetAccess: InputInterlock?
     private(set) var endpoint: ModelEndpoint? {
-        didSet { if endpoint != oldValue { visualAccessChanged?() } }
+        didSet {
+            guard endpoint != oldValue else { return }
+            targetAccess?.interrupt()
+            targetAccess = endpoint.map { _ in InputInterlock() }
+            visualAccessChanged?()
+        }
     }
     private(set) var message = ""
     private(set) var managedSelected = false {

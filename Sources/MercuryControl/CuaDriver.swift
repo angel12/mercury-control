@@ -281,7 +281,7 @@ enum CuaClient {
         if let validate, !(await validate()) { throw CuaDriver.Failure.stale }
         if tool != .end {
             do {
-                try await ActionExecutor.checkInput()
+                try InputInterlock.current?.check()
                 try Task.checkCancellation()
             } catch is CancellationError {
                 // After SIGCONT the same cancellation is an uncertain delivery.

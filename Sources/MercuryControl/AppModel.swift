@@ -1740,23 +1740,24 @@ final class AppModel {
     var useManagedTargets = false {
         didSet {
             guard oldValue != useManagedTargets else { return }
-            targetRouteID = UUID()
+            targetRoute.interrupt()
+            targetRoute = InputInterlock()
             session.invalidateEarlierSpeech(at: Date())
         }
     }
-    @ObservationIgnored private var targetRouteID = UUID()
+    @ObservationIgnored private var targetRoute = InputInterlock()
 
     private struct TargetBinding {
         let focus: KeyboardFocus
-        let route: UUID
-        let session: UUID?
+        let route, provider: InputInterlock
+        let snapshot: ScreenSnapshot
+        let contenders: [Resolution]
     }
 
     private func permits(_ binding: TargetBinding?) -> Bool {
         guard let binding else { return true }
-        guard binding.route == targetRouteID else { return false }
-        return useManagedTargets ? binding.session == LlamaServerRuntime.shared.endpoint?.managedSession
-                                 : desktop.scoring()?.1 == .decide
+        return !binding.route.stopped && !binding.provider.stopped &&
+            (useManagedTargets || desktop.scoring()?.1 == .decide)
     }
 
     private func performOnScreen(_ text: String, visualRequest: ContinuousClock.Instant? = nil, utterance: UUID?) async {
@@ -1771,7 +1772,7 @@ final class AppModel {
             return
         }
         let originalSession = desktopSession.generation
-        let route = targetRouteID
+        let route = targetRoute
         let voice = voiceContextID
         let prefetch = !earlyMatching && speculation.utterance == utterance ? speculation.snapshot : nil
         var snapshot = await prefetch?.value
@@ -1795,7 +1796,7 @@ final class AppModel {
         if let prepared { candidates = prepared.candidates }
         else { candidates = await Task.detached { ElementResolver.resolve(text, in: elements, window: windowFrame) }.value }
         log.info("Read \(elements.count) elements from \(snapshot.appName) in \(Int(snapshot.duration * 1000)) ms; matched in \(Int(Date().timeIntervalSince(resolveStarted) * 1000)) ms")
-        guard desktopSession.matches(originalSession), voice == voiceContextID, route == targetRouteID else {
+        guard desktopSession.matches(originalSession), voice == voiceContextID, route === targetRoute else {
             send(.actionFinished)
             return
         }
@@ -1819,7 +1820,7 @@ final class AppModel {
             }
         }
         guard let (target, binding) = await chooseTarget(text, candidates: candidates, snapshot: snapshot, prepared: prepared?.request) else { return }
-        guard desktopSession.matches(originalSession), voice == voiceContextID, route == targetRouteID else {
+        guard desktopSession.matches(originalSession), voice == voiceContextID, route === targetRoute else {
             send(.actionFinished)
             return
         }
@@ -1989,7 +1990,10 @@ final class AppModel {
         let actionStarted = Date()
         do {
             try Task.checkCancellation()
-            if confirmed {
+            if let binding {
+                guard let live = await desktop.snapshot(), binding.snapshot.matches(live, candidates: binding.contenders)
+                else { throw ActionExecutor.Failure.targetChanged }
+            } else if confirmed {
                 guard await desktop.stillMatches(target, handle: handle) else { throw ActionExecutor.Failure.targetChanged }
                 try Task.checkCancellation()
             }
@@ -1998,13 +2002,19 @@ final class AppModel {
                   desktopSession.matches(originalSession), permits(binding),
                   approvedUntil.map({ desktop.now() < $0 }) ?? true else { throw ActionExecutor.Failure.targetChanged }
             try ActionExecutor.checkInput()
-            let result = try await desktop.press(target, handle, confirmed, context)
+            // Detached AX, pointer and Cua delivery all check the utterance token at dispatch.
+            let delivery = binding.map {
+                InputInterlock(dependencies: [InputInterlock.current, $0.route, $0.provider].compactMap { $0 })
+            } ?? InputInterlock.current
+            let result = try await InputInterlock.$current.withValue(delivery) {
+                try await desktop.press(target, handle, confirmed, context)
+            }
             log.info("Action took \(Int(Date().timeIntervalSince(actionStarted) * 1000)) ms")
             recordLatency()
             show(Feedback(heard: text, result: result, succeeded: true))
             send(.actionFinished)
         } catch ActionExecutor.Failure.interrupted {
-            guard voice == voiceContextID, !status.isMuted, desktopSession.matches(originalSession),
+            guard permits(binding), voice == voiceContextID, !status.isMuted, desktopSession.matches(originalSession),
                   !Task.isCancelled else { send(.actionFinished); return }
             askToConfirm(target, risk: "click", heard: text, paused: true) { [weak self] in
                 guard let self else { return }
@@ -2224,16 +2234,17 @@ final class AppModel {
                 shadowCheck(request, scorer: scorer, matcherPick: first)
                 return (first, nil)
             }
-            let route = targetRouteID
+            let route = targetRoute
             let voice = voiceContextID
             let token = InputInterlock.current
-            let sessionID = managed ? LlamaServerRuntime.shared.endpoint?.managedSession : nil
             do {
+                guard let access = managed ? desktop.managedTargetAccess() : s1.targetAccess else { throw ModelError.unavailable }
                 guard let handle = snapshot.handles[first.id], let before = await desktop.context(first, handle),
                       !before.focus.secure, !KeyboardPolicy.protectedApp(before.focus.app) else {
                     throw TargetProposal.Failure.stale
                 }
-                let binding = TargetBinding(focus: before.focus, route: route, session: sessionID)
+                let binding = TargetBinding(focus: before.focus, route: route, provider: access,
+                                            snapshot: snapshot, contenders: contenders)
                 func current() -> Bool {
                     permits(binding) && voice == voiceContextID && !Task.isCancelled && token?.stopped != true
                 }

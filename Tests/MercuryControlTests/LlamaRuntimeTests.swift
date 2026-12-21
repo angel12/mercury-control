@@ -298,6 +298,7 @@ import Testing
                 // Use the real provider through the voice router, with all desktop effects simulated.
                 let scene = DesktopScene()
                 scene.window(1, ["Settings red", "Settings blue"])
+                scene.targetAccess = try #require(runtime.targetAccess)
                 scene.targetProvider = provider
                 let app = scene.model()
                 app.useManagedTargets = true

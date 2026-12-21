@@ -23,6 +23,8 @@ final class DesktopScene: TargetScorer {
     var onObservation: (() -> Void)?
     var time = ContinuousClock.now
     var fireTimeout = false
+    var targetAccess = InputInterlock()
+    var beforePress: (() -> Void)?
     var targetProvider: (any ModelProvider)?
     var scoringError: (any Error)?
     var scores: [String: Double] = [:]
@@ -67,6 +69,8 @@ final class DesktopScene: TargetScorer {
             let focused = AXUIElementCreateApplication(pid_t(5000 + focus))
             let owner = handle.window
             _ = try ActionExecutor.checkedPress(handle, focused: focused, owner: owner) {
+                beforePress?()
+                try ActionExecutor.checkInput()
                 delivered.append(target.id)
                 return .success
             }
@@ -85,7 +89,7 @@ final class DesktopScene: TargetScorer {
                guard fireTimeout else { throw CancellationError() }
                time = deadline
            }, calendar: calendar, invitee: invitee, keyboard: keyboard,
-           managedTargetProvider: { [self] in
+           managedTargetAccess: { self.targetAccess }, managedTargetProvider: { [self] in
                guard let targetProvider else { throw ModelError.unavailable }
                return targetProvider
            }, preview: .zero), listeningDefaults: listeningDefaults, earlyMatching: earlyMatching)
@@ -556,7 +560,7 @@ private struct TargetFixture: ModelProvider {
 }
 
 extension DesktopScenarioTests {
-    enum RouteCase: CaseIterable { case pick, abstain, invalid, timeout, cancelled, staleField, staleScreen, disabled, expired, network, unavailable, secure }
+    enum RouteCase: CaseIterable { case pick, abstain, invalid, restart, staleField, staleScreen, disabled, expired, network, unavailable, secure }
 
     @Test(arguments: RouteCase.allCases)
     func managedTieBreaker(_ scenario: RouteCase) async {
@@ -571,8 +575,9 @@ extension DesktopScenarioTests {
                 switch scenario {
                 case .abstain: return #"{"target":"none"}"#
                 case .invalid: return #"{"target":"99"}"#
-                case .timeout: throw ModelError.timeout
-                case .cancelled: throw CancellationError()
+                case .restart:
+                    scene?.targetAccess.interrupt()
+                    scene?.targetAccess = InputInterlock()
                 case .staleField: scene?.field += 1
                 case .staleScreen: scene?.window(1, ["Project Gamma", "Project Bravo"])
                 case .disabled: owner?.useManagedTargets = false; owner?.useManagedTargets = true
@@ -592,8 +597,8 @@ extension DesktopScenarioTests {
         #expect(app.confirmationPrompt == nil)
     }
 
-    @Test(arguments: [false, true])
-    func managedChoiceUsesClickApprovalAndSkipsClearMatches(revoke: Bool) async {
+    @Test(arguments: ["toggle", "draft", "neighbor", "stopAtPress"])
+    func managedChoiceUsesClickApprovalAndSkipsClearMatches(change: String) async {
         let scene = DesktopScene()
         scene.window(1, ["Profile", "Delete draft", "Delete file"])
         var calls = 0
@@ -608,8 +613,12 @@ extension DesktopScenarioTests {
         await scene.say("click Delete", to: app)
         #expect(calls == 1 && app.confirmationPrompt != nil)
         #expect(scene.delivered == [1])
-        if revoke { app.useManagedTargets = false }
-        else { scene.draft = "changed" }
+        switch change {
+        case "toggle": app.useManagedTargets = false
+        case "neighbor": scene.window(1, ["Account", "Delete draft", "Delete file"])
+        case "stopAtPress": scene.beforePress = { [access = scene.targetAccess] in access.interrupt() }
+        default: scene.draft = "changed"
+        }
         await scene.say("yes", to: app)
         #expect(scene.delivered == [1])
     }
