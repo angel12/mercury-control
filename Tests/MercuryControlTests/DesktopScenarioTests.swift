@@ -33,17 +33,21 @@ final class DesktopScene: TargetScorer {
         return (scores, 0)
     }
 
-    func model(listeningDefaults: UserDefaults = .standard) -> AppModel {
+    func snapshot() -> ScreenSnapshot? {
+        guard let elements = windows[focus] else { return nil }
+        let owner = AXUIElementCreateApplication(pid_t(5000 + focus))
+        let handles = Dictionary(uniqueKeysWithValues: elements.map {
+            ($0.id, AXHandle(element: AXUIElementCreateApplication(pid_t(6000 + $0.id)), window: owner))
+        })
+        return ScreenSnapshot(elements: elements, handles: handles, navigationIDs: [], appName: "Fixture",
+                              windowFrame: CGRect(x: 0, y: 0, width: 600, height: 600),
+                              takenAt: Date(), duration: 0, sourceWindow: AXHandle(element: owner))
+    }
+
+    func model(listeningDefaults: UserDefaults = .standard, earlyMatching: Bool = false) -> AppModel {
         AppModel(desktop: ClickDesktop(trusted: { true }, snapshot: { [self] in
             events.append("observe \(focus)")
-            guard let elements = windows[focus] else { return nil }
-            let owner = AXUIElementCreateApplication(pid_t(5000 + focus))
-            let handles = Dictionary(uniqueKeysWithValues: elements.map {
-                ($0.id, AXHandle(element: AXUIElementCreateApplication(pid_t(6000 + $0.id)), window: owner))
-            })
-            return ScreenSnapshot(elements: elements, handles: handles, navigationIDs: [], appName: "Fixture",
-                                  windowFrame: CGRect(x: 0, y: 0, width: 600, height: 600),
-                                  takenAt: Date(), duration: 0)
+            return snapshot()
         }, navigate: { _, _ in Issue.record("Unexpected navigation") }, press: { [self] target, handle, confirmed in
             events.append("attempt \(target.id) confirmed=\(confirmed)")
             guard let handle else { throw ActionExecutor.Failure.targetChanged }
@@ -59,7 +63,7 @@ final class DesktopScene: TargetScorer {
            waitUntil: { [self] deadline in
                guard fireTimeout else { throw CancellationError() }
                time = deadline
-           }, preview: .zero), listeningDefaults: listeningDefaults)
+           }, preview: .zero), listeningDefaults: listeningDefaults, earlyMatching: earlyMatching)
     }
     func say(_ text: String, to app: AppModel) async {
         let replying = app.confirmationPrompt != nil

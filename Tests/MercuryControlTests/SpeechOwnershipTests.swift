@@ -53,7 +53,7 @@ import Testing
         }
         if commands.last == "done" { break }
     }
-    #expect(ids.count == 2)
+    #expect(ids == [first, next])
     #expect(starts == [began, began + .seconds(1)])
     #expect(commands == ["12", "typed", "3", "done"])
 }

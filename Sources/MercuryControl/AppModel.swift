@@ -377,11 +377,14 @@ final class AppModel {
     /// Where the user was looking when they stopped talking — what "this" refers to.
     private var gazeAtSpeechEnd: GazePoint?
 
-    private let speech = SpeechEngine()
+    private let speech: SpeechEngine
     private let microphone = MicrophoneCapture()
     private let executor = ActionExecutor()
     private let injectedDesktop: ClickDesktop?
-    init(desktop: ClickDesktop? = nil, listeningDefaults: UserDefaults = .standard, speaker: SpeakerMatching = SpeakerMatching()) {
+    init(desktop: ClickDesktop? = nil, listeningDefaults: UserDefaults = .standard, speaker: SpeakerMatching = SpeakerMatching(),
+         earlyMatching: Bool = CommandLine.arguments.contains("--speculate")) {
+        self.earlyMatching = earlyMatching
+        speech = SpeechEngine(speculation: earlyMatching)
         self.speaker = speaker
         self.listeningDefaults = listeningDefaults
         self.calendarNavigationEnabled = listeningDefaults.bool(forKey: "calendarNavigationEnabled")
@@ -407,7 +410,9 @@ final class AppModel {
     private var feedbackTask: Task<Void, Never>?
     private var speechEndedAt: Date?
     /// Started when speech begins, so reading the window overlaps with the user still talking.
-    private var snapshotTask: Task<ScreenSnapshot?, Never>?
+    @ObservationIgnored let speculation = Speculator()
+    private let earlyMatching: Bool
+    @ObservationIgnored private var pressureSource: DispatchSourceMemoryPressure?
     private var highlightTask: Task<Void, Never>?
     /// Keeps App Nap from throttling timers while listening; otherwise a background menu-bar
     /// app's short sleeps (smooth scrolling, debounces) stretch into seconds.
@@ -430,8 +435,6 @@ final class AppModel {
             mcp.disconnect()
             releaseTask?.cancel()
             holdActive = false
-            snapshotTask?.cancel()
-            snapshotTask = nil
             highlightTask?.cancel()
             highlight = nil
             if status == .hearing { send(.speechEnded) }
@@ -465,6 +468,7 @@ final class AppModel {
     @ObservationIgnored private var voiceContextID = UUID()
 
     private func resetVoiceContext() {
+        speculation.discard()
         voiceContextID = UUID()
         voiceSimulation?.stop()
         calendarNavigation?.stop()
@@ -547,7 +551,7 @@ final class AppModel {
                 await speech.beginHold(id, at: pressedAt)
             }
             send(.speechStarted)
-            prefetchSnapshot()
+            prefetchSnapshot(id: id)
         case .ended:
             let id = holdID
             releaseTask = Task {
@@ -567,13 +571,26 @@ final class AppModel {
                 holdActive = false
                 updateMicrophone()
             }
-            snapshotTask = nil
+            speculation.discard()
             send(.speechEnded)
             send(.actionFinished)
         }
     }
 
     func start() {
+        if earlyMatching {
+            let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+            pressureSource = pressure
+            pressure.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let event = self.pressureSource?.data else { return }
+                    let limited = !event.intersection([.warning, .critical]).isEmpty
+                    self.speculation.pressure(limited)
+                    Task { await self.speech.setSpeculation(!limited) }
+                }
+            }
+            pressure.resume()
+        }
         LlamaServerRuntime.shared.visualAccessChanged = { [weak self] in self?.invalidateVisualAccess() }
         deviceObserver = NotificationCenter.default.addObserver(forName: AVCaptureDevice.wasConnectedNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.retryMicrophone() }
@@ -688,26 +705,37 @@ final class AppModel {
     private func handle(_ event: SpeechEngine.Event) async {
         guard !enrolling, desktopSession.available else { return }
         switch event {
-        case .speechStarted:
+        case .speechStarted(let id):
             send(.speechStarted)
-            prefetchSnapshot()
+            prefetchSnapshot(id: id)
+        case .partial(let raw, let id):
+            guard earlyMatching, speculation.utterance == id, !status.isMuted, !dictating, pendingConfirmation == nil,
+                  pendingSend == nil, voiceSimulation == nil, calendarNavigation == nil else { return }
+            let text: String
+            if requireWakeWord && listeningMode == .alwaysOn {
+                guard case .command(let body) = WakeWord.match(raw) else { return }
+                text = body
+            } else { text = raw }
+            speculation.prepare(text, id: id, mode: desktop.scoring()?.1 ?? .off)
         case .speechEnded:
             gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
             send(.speechEnded)
         case .failed(let message):
+            speculation.discard()
             log.error(message)
             send(.failed(message))
         case .simulated(let text):
             guard pendingConfirmation?.requiresVoice != true else { return }
             send(.speechStarted)
-            prefetchSnapshot()
+            let id = UUID()
+            prefetchSnapshot(id: id)
             gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
             send(.speechEnded)
             speechEndedAt = Date()
-            await perform(text)
+            await perform(text, utterance: id)
         case .transcript(let text, let seconds, let endedAt, let utterance, let spokenAt, let speaker):
             guard session.accepts(endedAt: endedAt, capturedAt: spokenAt) else {
-                snapshotTask = nil
+                if speculation.utterance == utterance { speculation.discard() }
                 send(.actionFinished)
                 return
             }
@@ -718,6 +746,7 @@ final class AppModel {
     }
 
     private func perform(_ heard: String, utterance: UUID = UUID(), spokenAt: ContinuousClock.Instant? = nil, speaker: WakeSession.Speaker = .unchecked) async {
+        defer { if speculation.utterance == utterance { speculation.discard() } }
         guard !heard.isEmpty else {
             send(.actionFinished) // noise, a cough, etc.
             return
@@ -736,7 +765,7 @@ final class AppModel {
             let addressed: Bool
             if case .command = WakeWord.match(heard) { addressed = true }
             else { addressed = !requireWakeWord || listeningMode == .holdToTalk }
-            await dispatchAcceptedTranscript(text, addressedVoice: spokenAt != nil && addressed, spokenAt: spokenAt)
+            await dispatchAcceptedTranscript(text, addressedVoice: spokenAt != nil && addressed, spokenAt: spokenAt, utterance: utterance)
         }
     }
 
@@ -882,7 +911,7 @@ final class AppModel {
     /// Scenarios enter after speech eligibility, before parsing. Never let an
     /// unsupported fixture command fall through to the real keyboard or apps.
     func dispatchAcceptedTranscript(_ text: String, addressedVoice: Bool = false,
-                                    spokenAt: ContinuousClock.Instant? = nil) async {
+                                    spokenAt: ContinuousClock.Instant? = nil, utterance: UUID? = nil) async {
         voiceGeneration &+= 1
         activeInput = InputInterlock.current
         defer { activeInput = nil }
@@ -1020,12 +1049,11 @@ final class AppModel {
         case .other where ConfirmationGate.decide(text, deadline: nil, isUnrecognized: true) == .ignoreReply:
             // A stray "yes" / "no" (nothing to confirm) is conversation, not a click target.
             log.info("Nothing to confirm")
-            snapshotTask = nil
             send(.actionFinished)
         case .other:
-            await performOnScreen(text, visualRequest: addressedVoice ? spokenAt : nil)
+            await performOnScreen(text, visualRequest: addressedVoice ? spokenAt : nil, utterance: utterance)
         case .clickGaze:
-            await performGazeClick(text)
+            await performGazeClick(text, utterance: utterance)
         case .focusGazeWindow:
             guard let point = gazeAtSpeechEnd?.point else {
                 show(Feedback(heard: text, result: gazeUnavailableReason, succeeded: false))
@@ -1067,7 +1095,7 @@ final class AppModel {
         let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
         let matches = running.filter { CommandParser.matchesQuitTarget(name, appName: $0.localizedName ?? "") }
         guard matches.count == 1, let app = matches.first else {
-            await performOnScreen(text)
+            await performOnScreen(text, utterance: nil)
             return
         }
         let appName = app.localizedName ?? name
@@ -1518,7 +1546,9 @@ final class AppModel {
 
     // MARK: - On-screen elements
 
-    private func prefetchSnapshot() {
+    private func prefetchSnapshot(id: UUID) {
+        speculation.discard()
+        guard !speculation.underPressure else { return }
         guard voiceSimulation == nil, calendarNavigation == nil else { return }
         let appNames = NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy == .regular }
@@ -1529,10 +1559,11 @@ final class AppModel {
             return
         }
         let task = Task.detached { await ElementCollector.snapshot() }
-        snapshotTask = task
+        speculation.begin(id, snapshot: task)
         // Once the window is read, bias the transcript toward what's on screen.
         Task.detached {
             let labels = await task.value?.elements.map(\.label) ?? []
+            guard !task.isCancelled else { return }
             await speech.prepareVocabulary(Self.vocabulary(appNames: appNames, labels: labels))
         }
     }
@@ -1558,10 +1589,9 @@ final class AppModel {
     /// More words than any element label a person would say: background speech, not a command.
     private static let maxTargetWords = 14
 
-    private func performOnScreen(_ text: String, visualRequest: ContinuousClock.Instant? = nil) async {
+    private func performOnScreen(_ text: String, visualRequest: ContinuousClock.Instant? = nil, utterance: UUID?) async {
         if CommandParser.normalizedWords(text).count > Self.maxTargetWords {
             log.info("Ignored: too long to be a command (\(CommandParser.normalizedWords(text).count) words)")
-            snapshotTask = nil
             send(.actionFinished)
             return
         }
@@ -1571,8 +1601,7 @@ final class AppModel {
             return
         }
         let originalSession = desktopSession.generation
-        let prefetch = snapshotTask
-        snapshotTask = nil
+        let prefetch = !earlyMatching && speculation.utterance == utterance ? speculation.snapshot : nil
         var snapshot = await prefetch?.value
         guard desktopSession.matches(originalSession) else { return }
         if snapshot == nil || Date().timeIntervalSince(snapshot!.takenAt) > 5 {
@@ -1586,7 +1615,13 @@ final class AppModel {
         let elements = snapshot.elements
         let resolveStarted = Date()
         let windowFrame = snapshot.windowFrame
-        let candidates = await Task.detached { ElementResolver.resolve(text, in: elements, window: windowFrame) }.value
+        guard desktopSession.matches(originalSession) else { return }
+        let prepared = (earlyMatching ? utterance : nil).flatMap {
+            speculation.consume(text, id: $0, live: snapshot, mode: desktop.scoring()?.1 ?? .off)
+        }
+        let candidates: [Resolution]
+        if let prepared { candidates = prepared.candidates }
+        else { candidates = await Task.detached { ElementResolver.resolve(text, in: elements, window: windowFrame) }.value }
         log.info("Read \(elements.count) elements from \(snapshot.appName) in \(Int(snapshot.duration * 1000)) ms; matched in \(Int(Date().timeIntervalSince(resolveStarted) * 1000)) ms")
         for candidate in candidates.prefix(3) {
             let anchor = candidate.anchor.map { " near “\($0.label)”" } ?? ""
@@ -1613,7 +1648,7 @@ final class AppModel {
                 return
             }
         }
-        guard let target = await chooseTarget(text, candidates: candidates, snapshot: snapshot) else { return }
+        guard let target = await chooseTarget(text, candidates: candidates, snapshot: snapshot, prepared: prepared?.request) else { return }
         guard desktopSession.matches(originalSession) else { return }
         await act(on: target, handle: snapshot.handles[target.id], heard: text)
     }
@@ -1898,7 +1933,6 @@ final class AppModel {
         case .needsWakeWord: show(Feedback(heard: text, result: "Say “Mercury, start dictation” to keep typing", succeeded: false))
         case .ignore: break
         }
-        snapshotTask = nil
         send(.actionFinished)
         return nil
     }
@@ -1935,15 +1969,14 @@ final class AppModel {
     }
 
     /// "Click this": the clickable element nearest where the user was looking.
-    private func performGazeClick(_ text: String) async {
+    private func performGazeClick(_ text: String, utterance: UUID?) async {
         guard let gazePoint = gazeAtSpeechEnd else {
             show(Feedback(heard: text, result: gazeUnavailableReason, succeeded: false))
             send(.actionFinished)
             return
         }
         let originalSession = desktopSession.generation
-        let prefetch = snapshotTask
-        snapshotTask = nil
+        let prefetch = !earlyMatching && speculation.utterance == utterance ? speculation.snapshot : nil
         var snapshot = await prefetch?.value
         guard desktopSession.matches(originalSession) else { return }
         if snapshot == nil { snapshot = await ElementCollector.snapshot() }
@@ -1960,7 +1993,7 @@ final class AppModel {
 
     /// The matcher's pick when it's clear; otherwise Cua S1 breaks the tie (if installed and
     /// ready), falling back to the matcher if S1 is slow or fails. Nil means "don't act".
-    private func chooseTarget(_ text: String, candidates: [Resolution], snapshot: ScreenSnapshot) async -> ScreenElement? {
+    private func chooseTarget(_ text: String, candidates: [Resolution], snapshot: ScreenSnapshot, prepared: Arbiter.Request? = nil) async -> ScreenElement? {
         if let top = candidates.first, Arbiter.isLooseGuess(text, topScore: top.score) {
             log.info(String(format: "Short phrase without a verb matched too loosely (%.2f)", top.score))
             show(Feedback(heard: text, result: "Not sure what you meant — say “click …” to click it", succeeded: false))
@@ -1986,7 +2019,7 @@ final class AppModel {
                 log.info("Ambiguous; scorer inactive, using matcher's pick “\(matcherPick.label)”")
                 return matcherPick
             }
-            let request = Arbiter.request(goal: text, app: snapshot.appName, contenders: contenders, screen: snapshot.elements)
+            let request = prepared ?? Arbiter.request(goal: text, app: snapshot.appName, contenders: contenders, screen: snapshot.elements)
             if mode == .shadow {
                 shadowCheck(request, scorer: scorer, contenders: contenders, matcherPick: matcherPick)
                 return matcherPick

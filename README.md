@@ -356,6 +356,30 @@ The app binary accepts a few developer flags, for example `build/MercuryControl.
 | `--refit-gaze <file>` | Rebuild the gaze calibration from saved samples |
 | `--settings` | Open Settings on launch |
 
+### Experimental early matching
+
+Launch Mercury with `--speculate` to try early matching. It is off by default. After about 1.28 seconds of buffered audio, Parakeet can make one extra local transcription, capped at two seconds of audio. Mercury can use it to rank controls and assemble an S1 request in memory. Partial speech never goes to a provider, appears in history, opens a confirmation or triggers input.
+
+The final transcript still goes through the usual voice checks. Reuse requires the same utterance, exact command text, scoring mode, window and controls in a fresh Accessibility read. Mute, cancellation and memory pressure discard preparation. A decoder already running can delay the final transcription.
+
+To repeat the benchmark with cached Parakeet Ultra models, run each mode in a separate test process.
+
+```bash
+MERCURY_TEST_SPECULATION=off swift test --filter benchmarkEarlyMatching
+MERCURY_TEST_SPECULATION=on swift test --filter benchmarkEarlyMatching
+```
+
+On a 64 GiB M4 Max, each run used one warmup and 30 repetitions of a synthesized “Click Settings” against 65 simulated controls. Timing starts at the end of the audio buffer and ends after the simulated click. Peak memory is the test process’s lifetime physical footprint, including model setup.
+
+| Run order | Early matching | Median | p95 | Peak |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Off | 61.0 ms | 75.6 ms | 86.0 MB |
+| 2 | On | 56.4 ms | 65.4 ms | 57.6 MB |
+| 3 | On | 55.0 ms | 64.6 ms | 57.2 MB |
+| 4 | Off | 56.9 ms | 72.8 ms | 58.1 MB |
+
+Both enabled runs reused all 30 preparations. This is a favorable case with a complete command in the first audio buffer. Real microphone timing, changing words, vocabulary boosting and live Accessibility reads can change the result. The first process had a higher startup footprint, so these runs do not establish a memory saving.
+
 ## Privacy
 
 Speech recognition, screen reading, gaze tracking and the optional S1 model all run locally. S1 communicates with Mercury through private child-process pipes. Rerun `scripts/install-s1.sh` to upgrade an older HTTP helper. The Recent Actions list keeps the last 200 entries in memory. Optional file diagnostics include timings, character counts, screen labels, window titles, and plugin messages. Launching without file logging removes the previous diagnostic file. When S1 runs, its helper writes a separate diagnostic log at `~/Library/Logs/MercuryControl-s1.log` even without `--log-to-file`.
