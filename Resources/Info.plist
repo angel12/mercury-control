@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+	<string>Mercury Control adds a new event only after you review and confirm it. It does not read your events or invite anyone.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Mercury Control can discover models and test the model server you select on your local network.</string>
 	<key>NSMicrophoneUsageDescription</key>

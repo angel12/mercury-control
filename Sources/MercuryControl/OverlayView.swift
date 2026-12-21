@@ -64,7 +64,7 @@ struct OverlayView: View {
                         Text("Say “Mercury, set time to noon” or “Mercury, set time to one PM”.")
                     } else {
                         Text("Calendar draft ready").font(.headline)
-                        Text("Mercury menu → Review Calendar draft… to export within 90 seconds.")
+                        Text("Mercury menu → Review Calendar draft… to add or export within 90 seconds.")
                     }
                     Text(review.draft.paused ? "Say “Mercury, stop task” to discard." :
                          "Say “Mercury, pause task” to pause or “Mercury, stop task” to discard.").font(.caption)

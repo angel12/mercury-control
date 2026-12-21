@@ -166,10 +166,32 @@ struct ModelSettings: View {
                     if !paused {
                         Text("To revise, say “Mercury, change name to Alex”, “Mercury, remove name”, “Mercury, change time to one PM” or “Mercury, make it 30 minutes”.").font(.caption)
                     }
-                    Text("Export creates a file. Open it in Calendar to import the event. No attendees are added.").font(.caption)
+                    switch review.calendarStep {
+                    case .idle:
+                        Text("Add a new event without attendees, or export a file without Calendar access.").font(.caption)
+                        HStack {
+                            Button("Add to Calendar…") {
+                                review.prepareCalendar(revision: revision, using: .live(deadline: review.draft.deadline))
+                            }
+                            Button("Export .ics…") { review.export(revision: revision) }
+                        }
+                        .disabled(!review.canExport)
+                    case .requesting:
+                        HStack {
+                            Text("Waiting for Calendar permission…")
+                            Button("Cancel") { review.cancelCalendar() }
+                        }
+                    case .confirming(let id):
+                        Text("Create this event in your default calendar? It may sync or be visible to others if shared. No invitations will be sent.")
+                        HStack {
+                            Button("Cancel") { review.cancelCalendar() }
+                            Button("Create Event") { review.confirmCalendar(id) }
+                                .disabled(!review.canConfirmCalendar)
+                        }
+                    case .saving:
+                        Text("Adding event…")
+                    }
                     HStack {
-                        Button("Export .ics…") { review.export(revision: revision) }
-                            .disabled(!review.canExport)
                         Button(paused ? "Resume" : "Pause") {
                             guard review.draft.revision == revision else { return }
                             review.setPaused(!paused)
@@ -294,7 +316,7 @@ struct ModelSettings: View {
             }
             Section("Calendar drafts") {
                 Toggle("Allow local Calendar drafts by voice", isOn: $model.calendarDraftEnabled)
-                Text("Say “Mercury, task draft lunch with Sam tomorrow at noon”. Use noon or 1 PM, optionally followed by “for 30 minutes”. Review and export within 90 seconds from the Mercury menu. No model or Calendar access required.").font(.caption)
+                Text("Say “Mercury, task draft lunch with Sam tomorrow at noon”. Use noon or 1 PM, optionally followed by “for 30 minutes”. Review within 90 seconds from the Mercury menu. Only adding an event requests write-only Calendar access.").font(.caption)
             }
             Section("Calendar navigation · Experimental") {
                 Toggle("Allow voice navigation in Apple Calendar", isOn: $model.calendarNavigationEnabled)
@@ -361,6 +383,7 @@ struct ModelSettings: View {
         }
         .task(id: ModelDownload.shared.status) { await refreshCapacity() }
         .onDisappear {
+            model.calendarDraft?.cancelCalendar()
             model.simulationSheetPresented = false
             if canCancel { operation?.cancel() }
             if !key.isEmpty {

@@ -154,9 +154,13 @@ final class CalendarDraftReview {
     private(set) var error: String?
     private var panel: NSSavePanel?
     private var timer: Task<Void, Never>?
-    private var finish: ((Bool) -> Void)?
+    enum Outcome { case discarded, exported, added, uncertain }
+    enum CalendarStep: Equatable { case idle, requesting(UUID), confirming(UUID), saving }
+    private(set) var calendarStep: CalendarStep = .idle
+    private var writer: CalendarEventWriter?
+    private var finish: ((Outcome) -> Void)?
 
-    init(_ draft: CalendarDraft, speech: PendingSpeech, finish: @escaping (Bool) -> Void) {
+    init(_ draft: CalendarDraft, speech: PendingSpeech, finish: @escaping (Outcome) -> Void) {
         self.speech = speech
         self.draft = draft
         self.finish = finish
@@ -166,19 +170,22 @@ final class CalendarDraftReview {
         }
     }
 
-    var canExport: Bool {
+    var canExport: Bool { calendarStep == .idle && ready }
+
+    private var ready: Bool {
         finish != nil && !draft.paused && draft.start != nil && panel == nil && speech.isEmpty && ContinuousClock.now < draft.deadline
     }
 
-    func stop() { complete(exported: false) }
+    func stop() { complete(.discarded) }
 
-    private func complete(exported: Bool) {
+    private func complete(_ outcome: Outcome) {
         guard let finish else { return }
         self.finish = nil
         timer?.cancel()
         panel?.cancel(nil)
         panel = nil
-        finish(exported)
+        cancelCalendar()
+        finish(outcome)
     }
 
     func handle(_ phrase: String, spokenAt: ContinuousClock.Instant) {
@@ -194,14 +201,62 @@ final class CalendarDraftReview {
     }
 
     private func update(_ edit: (inout CalendarDraft) -> Void) {
-        guard finish != nil, ContinuousClock.now < draft.deadline else { return }
+        guard finish != nil, calendarStep != .saving, ContinuousClock.now < draft.deadline else { return }
         let old = draft.revision
         edit(&draft)
         guard old != draft.revision else { return }
+        cancelCalendar()
         let obsolete = panel
         panel = nil
         obsolete?.cancel(nil)
         error = nil
+    }
+
+    func cancelCalendar() {
+        calendarStep = .idle
+        writer = nil
+    }
+
+    // Permission and authorization to create this particular event are separate.
+    @discardableResult
+    func prepareCalendar(revision: UUID, using writer: CalendarEventWriter) -> Task<Void, Never>? {
+        guard canExport, draft.revision == revision else { return nil }
+        let id = UUID()
+        calendarStep = .requesting(id)
+        error = nil
+        return Task { [weak self] in
+            guard self?.calendarStep == .requesting(id) else { return }
+            let granted = (try? await writer.requestAccess()) == true
+            guard let self, self.calendarStep == .requesting(id) else { return }
+            guard ready, draft.revision == revision, granted else {
+                cancelCalendar()
+                error = granted ? "Review the draft again before adding it." :
+                    "Calendar access unavailable. Check System Settings or export an .ics file."
+                return
+            }
+            self.writer = writer
+            calendarStep = .confirming(id)
+        }
+    }
+
+    func confirmCalendar(_ id: UUID) {
+        guard calendarStep == .confirming(id), let writer, ready, let start = draft.start else { return }
+        calendarStep = .saving
+        self.writer = nil
+        let event = CalendarEventWriter.Event(title: draft.title, start: start,
+                                               end: start.addingTimeInterval(Double(draft.minutes * 60)))
+        switch writer.save(event) {
+        case .saved: complete(.added)
+        case .uncertain: complete(.uncertain)
+        case .unavailable:
+            calendarStep = .idle
+            error = "No calendar available. Check your default calendar or export an .ics file."
+        }
+    }
+
+    var canConfirmCalendar: Bool {
+        guard case .confirming = calendarStep else { return false }
+        return ready
     }
 
     func export(revision: UUID) {
@@ -225,7 +280,7 @@ final class CalendarDraftReview {
     }
 
     func commit(revision: UUID, now: ContinuousClock.Instant = .now, write: (Data) throws -> Void) rethrows {
-        guard finish != nil, draft.revision == revision else { return }
+        guard finish != nil, calendarStep == .idle, draft.revision == revision else { return }
         guard now < draft.deadline else { stop(); return }
         guard speech.isEmpty else {
             error = "Speech was still being processed. Review the draft and export again."
@@ -233,6 +288,6 @@ final class CalendarDraftReview {
         }
         guard let data = draft.iCalendar() else { return }
         try write(data)
-        complete(exported: true)
+        complete(.exported)
     }
 }

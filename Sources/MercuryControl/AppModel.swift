@@ -925,12 +925,18 @@ final class AppModel {
                 show(Feedback(heard: "", result: "Say “Mercury, task draft lunch with Sam tomorrow”. You can add “at noon” or “at one PM”.", succeeded: false))
                 return true
             }
-            calendarDraft = CalendarDraftReview(draft, speech: pendingSpeech) { [weak self] exported in
+            calendarDraft = CalendarDraftReview(draft, speech: pendingSpeech) { [weak self] outcome in
                 guard let self else { return }
                 calendarDraft = nil
                 session.invalidateEarlierSpeech(at: Date())
                 wakeSession.close()
-                show(Feedback(heard: "", result: exported ? "Calendar file exported. No invitations sent." : "Calendar draft discarded.", succeeded: exported))
+                let message = switch outcome {
+                case .discarded: "Calendar draft discarded."
+                case .exported: "Calendar file exported. No invitations sent."
+                case .added: "Event added to Calendar. No invitations sent."
+                case .uncertain: "Couldn’t confirm the save. Check Calendar before trying again."
+                }
+                show(Feedback(heard: "", result: message, succeeded: outcome == .exported || outcome == .added))
             }
             return true
         }
