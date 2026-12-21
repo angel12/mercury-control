@@ -43,7 +43,31 @@ struct CalendarToolbar: Sendable {
         guard let children: [AXUIElement] = Accessibility.attribute(focused, kAXChildrenAttribute),
               ElementCollector.frame(of: focused) == window.frame else { throw AgentSession.Stop.stale }
 
-        let toolbars = children.filter { (Accessibility.attribute($0, kAXRoleAttribute) as String?) == "AXToolbar" }
+        // A failed read can hide another matching control. Only optional
+        // labels and identifiers may be absent, never roles or child lists.
+        func roleOf(_ node: AXUIElement) throws -> String {
+            guard let role: String = Accessibility.attribute(node, kAXRoleAttribute), !role.isEmpty else {
+                throw AgentSession.Stop.stale
+            }
+            return role
+        }
+        func descendants(_ node: AXUIElement) throws -> [AXUIElement] {
+            guard let nodes: [AXUIElement] = Accessibility.attribute(node, kAXChildrenAttribute) else {
+                throw AgentSession.Stop.stale
+            }
+            return nodes
+        }
+        func text(_ node: AXUIElement, _ name: String) throws -> String {
+            var value: CFTypeRef?
+            switch AXUIElementCopyAttributeValue(node, name as CFString, &value) {
+            case .noValue, .attributeUnsupported: return ""
+            case .success:
+                guard let string = value as? String else { throw AgentSession.Stop.stale }
+                return string.trimmingCharacters(in: .whitespacesAndNewlines)
+            default: throw AgentSession.Stop.stale
+            }
+        }
+        let toolbars = try children.filter { try roleOf($0) == "AXToolbar" }
         guard toolbars.count == 1, let toolbar = toolbars.first else { throw AgentSession.Stop.stale }
         var controls: [Control: Button] = [:]
         var budget = 128
@@ -52,21 +76,22 @@ struct CalendarToolbar: Sendable {
             budget -= 1
             guard depth <= 8, budget >= 0 else { throw AgentSession.Stop.stale }
             AXUIElementSetMessagingTimeout(node, 0.2)
-            guard let role: String = Accessibility.attribute(node, kAXRoleAttribute) else { return }
+            let role = try roleOf(node)
             if navigationGroup == nil, ["AXToolbar", "AXGroup", "AXRadioGroup", "AXSegmentedControl"].contains(role) {
-                let children: [AXUIElement] = Accessibility.attribute(node, kAXChildrenAttribute) ?? []
+                let children = try descendants(node)
                 for child in children { try visit(child, depth: depth + 1) }
                 return
             }
             guard ["AXRadioButton", "AXButton"].contains(role) else { return }
             if navigationGroup != nil {
-                guard role == "AXButton", (Accessibility.attribute(node, kAXIdentifierAttribute) as String?) == "today-button" else { return }
+                guard role == "AXButton", try text(node, kAXIdentifierAttribute) == "today-button" else { return }
             }
-            let title = (Accessibility.attribute(node, kAXTitleAttribute) as String? ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let label = title.isEmpty ? (Accessibility.attribute(node, kAXDescriptionAttribute) as String? ?? "") : title
-            guard let key = Control(rawValue: label.trimmingCharacters(in: .whitespacesAndNewlines)),
+            let title = try text(node, kAXTitleAttribute)
+            let label = title.isEmpty ? try text(node, kAXDescriptionAttribute) : title
+            guard let key = Control(rawValue: label),
                   navigationGroup == nil || key == .today else { return }
-            guard controls[key] == nil, let frame = ElementCollector.frame(of: node),
+            guard controls[key] == nil, (Accessibility.attribute(node, kAXEnabledAttribute) as Bool?) == true,
+                  let frame = ElementCollector.frame(of: node),
                   !frame.isEmpty, window.frame.contains(frame),
                   let owner: AXUIElement = Accessibility.attribute(node, kAXWindowAttribute), CFEqual(owner, focused) else { throw AgentSession.Stop.stale }
             let selected = key == .month && ((Accessibility.attribute(node, kAXSelectedAttribute) as Bool?) == true ||
@@ -77,10 +102,10 @@ struct CalendarToolbar: Sendable {
         try visit(toolbar, depth: 0)
         // Calendar also places Today alongside the grid. Only examine direct
         // buttons of the navigation group. Never descend into the grid.
-        for split in children where (Accessibility.attribute(split, kAXRoleAttribute) as String?) == "AXSplitGroup" {
-            let siblings: [AXUIElement] = Accessibility.attribute(split, kAXChildrenAttribute) ?? []
-            for group in siblings where (Accessibility.attribute(group, kAXRoleAttribute) as String?) == "AXGroup" {
-                let items: [AXUIElement] = Accessibility.attribute(group, kAXChildrenAttribute) ?? []
+        for split in children where try roleOf(split) == "AXSplitGroup" {
+            let siblings = try descendants(split)
+            for group in siblings where try roleOf(group) == "AXGroup" {
+                let items = try descendants(group)
                 for item in items { try visit(item, depth: 0, navigationGroup: group) }
             }
         }
@@ -182,7 +207,7 @@ final class CalendarNavigation {
                 current = try await desktop.read()
                 guard initial.sameWindow(as: current) else { throw AgentSession.Stop.stale }
                 if current.buttons[.month]?.selected == true { break }
-                guard action == .month, ContinuousClock.now < settleBy else { throw AgentSession.Stop.stale }
+                guard ContinuousClock.now < settleBy else { throw AgentSession.Stop.stale }
             } while true
         }
         try token.check()

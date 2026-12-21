@@ -31,6 +31,7 @@ actor NavigationFixture {
     enum Scenario: CaseIterable { case normal, alreadyMonth, changedWindow, moved, replaced, delayed, takeover, unchanged, failedPost }
     let scenario: Scenario
     private(set) var reads = 0
+    private var settling = false
     private(set) var pressed: [CalendarToolbar.Control] = []
     private let owner = AXHandle(element: AXUIElementCreateApplication(4001))
 
@@ -45,7 +46,8 @@ actor NavigationFixture {
         let frame = CGRect(x: 0, y: 0, width: 800, height: 600)
         let id: CGWindowID = scenario == .changedWindow && reads >= 2 ? 2 : 1
         let selected = scenario == .alreadyMonth || (scenario != .unchanged && pressed.contains(.month)
-            && (scenario != .delayed || reads > 3))
+            && !settling)
+        settling = false
         let toolbar = AXHandle(element: AXUIElementCreateApplication(4002))
         let monthButton = AXHandle(element: AXUIElementCreateApplication(scenario == .replaced && reads >= 2 ? 4005 : 4003))
         let todayButton = AXHandle(element: AXUIElementCreateApplication(4004))
@@ -58,6 +60,7 @@ actor NavigationFixture {
 
     private func press(_ action: CalendarToolbar.Control) throws {
         pressed.append(action)
+        settling = scenario == .delayed
         if scenario == .failedPost { throw AgentSession.Stop.failed }
     }
 }
