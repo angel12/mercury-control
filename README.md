@@ -137,17 +137,17 @@ With Calendar already running, `MERCURY_TEST_CALENDAR_AX=1 swift test --filter i
 
 ### Calendar task simulation
 
-In **Settings → Models → Task simulation**, choose **Simulate lunch with Sam**. The selected model receives only fictional Calendar button labels and goals. A configured network server still requires network consent. Each step uses a fresh set of target IDs. Choose between two fictional contacts, then change the recipient, decline or approve the simulated invitation. Changing the recipient invalidates the old approval.
+In **Settings → Models → Task simulation**, choose **Simulate lunch with Sam**. The selected model receives only fictional Calendar button labels and goals. A configured network server still requires network consent. Each step uses a fresh set of target IDs. Choose between two fictional contacts, then change the recipient, decline or approve the simulated invitation. Choose **Change time** to switch between noon and 1 PM while keeping the recipient. Either correction invalidates the previous approval and requires a new proposal within the original deadline and step budget.
 
 The simulation stops after 12 model steps, 90 seconds including provider setup and time waiting for your answers, two consecutive invalid choices or a repeated action on the same screen. **Stop** and closing the sheet discard pending results. This exercise has no desktop input, Calendar access or invitation delivery. Voice simulation is off by default.
 
-To try it hands-free, start a managed local model and enable **Allow voice simulation** in the same section. Say **“Mercury, task simulate lunch with Sam.”** In always-on mode, start each reply with “Mercury” even if ordinary commands skip the wake word. Hold-to-talk users can omit it. The overlay shows each step. Only the fictional controls and goals reach the local model.
+To try it hands-free, start a managed local model and enable **Allow voice simulation** in the same section. Say **“Mercury, task simulate lunch with Sam.”** This defaults to noon. You can also say **“Mercury, task simulate lunch with Sam tomorrow at one PM.”** In always-on mode, start each reply with “Mercury” even if ordinary commands skip the wake word. Hold-to-talk users can omit it. The overlay shows each step. Only the fictional controls and goals reach the local model.
 
-- Say “Sam Lee” or “Sam Patel” when prompted. Then say “approve simulation”, “decline” or “change recipient”. A plain “yes” cannot approve.
+- Say “Sam Lee” or “Sam Patel” when prompted. Then say “approve simulation”, “decline”, “change recipient” or “change time”. For a time change, answer “noon” or “one PM” and check the updated invitation. A plain “yes” cannot approve.
 - Say “pause task” or “resume task” to pause or continue within the same 90 seconds. Resuming requests a fresh proposal before approval.
 - Say “stop task” to exit. Muting, locking the desktop or turning off voice simulation also stops the task. Other commands stay out of desktop routing while the task is active, and MCP cannot observe or request keys. Close the Settings simulation before starting a voice run.
 
-To exercise this scenario with an installed model, add `MERCURY_TEST_CALENDAR=1` to one of the managed test commands below. The test chooses Sam Lee and declines the simulated invitation.
+To exercise this scenario with an installed model, add `MERCURY_TEST_CALENDAR=1` to one of the managed test commands below. The test chooses Sam Lee, changes lunch from noon to 1 PM and declines the revised invitation.
 
 ### Managed local model on Apple silicon
 

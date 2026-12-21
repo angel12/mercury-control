@@ -275,7 +275,7 @@ struct ModelSettings: View {
             }
             Section("Task simulation") {
                 Toggle("Allow voice simulation with a running local model", isOn: $model.voiceSimulationEnabled)
-                Text("Say “Mercury, task simulate lunch with Sam”. Start each reply with “Mercury” in always-on mode. Say “stop task” to exit.").font(.caption)
+                Text("Say “Mercury, task simulate lunch with Sam”. Lunch defaults to noon. Say “change time” at review to choose noon or 1 PM. Start each reply with “Mercury” in always-on mode. Say “stop task” to exit.").font(.caption)
                 if let run = model.voiceSimulation {
                     Button("Stop voice simulation") { run.stop() }
                 }

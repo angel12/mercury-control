@@ -838,11 +838,14 @@ final class AppModel {
             case "pause", "pause task": run.pause()
             case "resume", "resume task": run.resume()
             case "change recipient": run.changeRecipient()
+            case "change time": run.changeTime()
             case "approve simulation": run.answer(true, id: run.generation)
             case "decline", "no": run.answer(false, id: run.generation)
             default:
                 if let name = CalendarSimulation.names.first(where: { $0.lowercased() == phrase }) {
                     run.choose(name)
+                } else if let time = CalendarSimulation.LunchTime(phrase: phrase) {
+                    run.chooseTime(time)
                 }
             }
             return true
@@ -852,7 +855,7 @@ final class AppModel {
             ((voiceSimulationEnabled || calendarNavigationEnabled) && ["stop task", "pause task", "resume task", "cancel task"].contains(phrase)) {
             return true
         }
-        let start = "task simulate lunch with sam"
+        let requestedTime = CalendarSimulation.LunchTime.requested(in: phrase)
         let openCalendar = words.starts(with: ["task", "open", "calendar"])
         let navigate = openCalendar || words.starts(with: ["task", "show", "today"])
         let navigationPhrase = openCalendar ? "task open calendar and show today in month view" : "task show today in month view"
@@ -867,7 +870,7 @@ final class AppModel {
         else if simulationSheetPresented { refusal = "Close the Calendar simulation in Settings first." }
         else if pendingSend != nil || pendingConfirmation != nil { refusal = "Finish the pending request first." }
         else if navigate && phrase != navigationPhrase { refusal = "Say “Mercury, \(navigationPhrase)”." }
-        else if !navigate && phrase != start { refusal = "Say “Mercury, task simulate lunch with Sam”." }
+        else if !navigate && requestedTime == nil { refusal = "Say “Mercury, task simulate lunch with Sam”." }
         else { refusal = nil }
         if let refusal {
             show(Feedback(heard: "", result: refusal, succeeded: false))
@@ -897,7 +900,8 @@ final class AppModel {
             }
             return true
         }
-        let run = CalendarSimulation()
+        guard let requestedTime else { return true }
+        let run = CalendarSimulation(time: requestedTime)
         voiceSimulation = run
         run.onFinish = { [weak self, weak run] message in
             guard let self, let run, voiceSimulation === run else { return }

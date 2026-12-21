@@ -104,6 +104,63 @@ private actor Script: ModelProvider {
         #expect(scene.delivered == [1])
     }
 
+    @Test func voiceTimeCorrectionRequiresFreshApproval() async throws {
+        let scene = DesktopScene()
+        let app = scene.model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        let model = Script(["11", "20", "30", "40", "51", "60"])
+        app.voiceSimulationEnabled = true
+        app.simulationProvider = { model }
+        func speak(_ phrase: String, at instant: ContinuousClock.Instant = .now) async {
+            await app.dispatchAcceptedTranscript("Mercury, " + phrase, addressedVoice: true, spokenAt: instant)
+        }
+        let request = "task simulate lunch with Sam tomorrow at "
+        await speak(request + "two PM")
+        await speak(request + "one PM and send it")
+        #expect(app.voiceSimulation == nil)
+        await speak(request + "one PM")
+        let run = try #require(app.voiceSimulation)
+        defer { run.stop() }
+        let deadline = run.session.deadline
+        try await wait { run.stage == .recipient }
+        await speak("Sam Patel")
+        try await wait { run.stage == .approval("Sam Patel") }
+        #expect(run.voicePrompt.contains("1 PM with Sam Patel"))
+        let oldID = run.generation
+        let earlier = run.stageSince
+        await speak("change time")
+        await speak("noon", at: earlier)
+        await speak("two PM")
+        #expect(run.stage == .changeTime("Sam Patel"))
+        await speak("noon")
+        try await wait { run.stage == .approval("Sam Patel") }
+        #expect(run.voicePrompt.contains("noon with Sam Patel"))
+        #expect(run.session.deadline == deadline && run.session.steps == 6)
+        run.answer(true, id: oldID)
+        await speak("approve simulation", at: earlier)
+        #expect(run.active)
+        await speak("approve simulation")
+        #expect(run.session.stopped == .completed && scene.events.isEmpty)
+    }
+
+    @Test func timeCorrectionRetiresPendingReview() async throws {
+        let run = CalendarSimulation()
+        defer { run.stop() }
+        let model = Script(["11", "20", "31", "wait", "50", "60"])
+        run.start(model)
+        try await wait { run.stage == .recipient }
+        run.choose("Sam Lee")
+        try await wait { await model.calls == 4 }
+        let retired = run.worker
+        run.changeTime()
+        run.chooseTime(.afternoon)
+        try await wait { run.stage == .approval("Sam Lee") }
+        let approval = run.generation
+        await model.release()
+        await retired?.value
+        #expect(run.generation == approval && run.stage == .approval("Sam Lee"))
+        #expect(run.time == .afternoon && run.session.steps == 6)
+    }
+
     @Test func voicePauseRetiresInferenceAndStopOwnsSpeech() async throws {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         defaults.set(ListeningMode.holdToTalk.rawValue, forKey: "listeningMode")

@@ -308,6 +308,12 @@ import Testing
             simulation.choose("Sam Lee")
             try await wait(seconds: 90) { simulation.stage == .approval("Sam Lee") || !simulation.active }
             try #require(simulation.stage == .approval("Sam Lee"))
+            let initialApproval = simulation.generation
+            simulation.changeTime()
+            simulation.chooseTime(.afternoon)
+            try await wait(seconds: 90) { simulation.stage == .approval("Sam Lee") || !simulation.active }
+            try #require(simulation.stage == .approval("Sam Lee") && simulation.generation != initialApproval)
+            #expect(simulation.voicePrompt.contains("1 PM with Sam Lee"))
             print("Calendar simulation:", simulation.progress)
             simulation.answer(false, id: simulation.generation)
             #expect(simulation.stage == .finished("Invitation declined."))

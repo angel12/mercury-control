@@ -5,8 +5,32 @@ import SwiftUI
 /// No AX handles, screen capture, calendar access or real input sink.
 @MainActor @Observable
 final class CalendarSimulation {
+    enum LunchTime: String, CaseIterable {
+        case afternoon = "1 PM", noon = "noon"
+
+        init?(phrase: String) {
+            switch phrase {
+            case "noon", "12 pm", "12 p m", "12pm", "12 00 pm", "12 00 p m": self = .noon
+            case "one pm", "one p m", "1 pm", "1 p m", "1pm", "1 00 pm", "1 00 p m": self = .afternoon
+            default: return nil
+            }
+        }
+
+        static func requested(in phrase: String) -> Self? {
+            let start = "task simulate lunch with sam"
+            if phrase == start { return .noon }
+            let prefix = start + " tomorrow at "
+            guard phrase.hasPrefix(prefix) else { return nil }
+            return Self(phrase: String(phrase.dropFirst(prefix.count)))
+        }
+
+        var label: String { "Lunch tomorrow at " + rawValue }
+    }
+
+    private(set) var time: LunchTime
+
     enum Stage: Equatable {
-        case desktop, calendar, composer, recipient, review(String), approval(String), finished(String)
+        case desktop, calendar, composer(String?), changeTime(String), recipient, review(String), approval(String), finished(String)
     }
     nonisolated static let names = ["Sam Lee", "Sam Patel"]
     private(set) var stage = Stage.desktop {
@@ -25,10 +49,11 @@ final class CalendarSimulation {
     private var provider: (any ModelProvider)?
     private(set) var generation = UUID()
 
-    init(now: @escaping () -> ContinuousClock.Instant = { .now },
+    init(time: LunchTime = .noon, now: @escaping () -> ContinuousClock.Instant = { .now },
          sleepUntil: @escaping @MainActor (ContinuousClock.Instant) async throws -> Void = {
              try await Task.sleep(until: $0, clock: .continuous)
          }) {
+        self.time = time
         self.sleepUntil = sleepUntil
         self.now = now
         let start = now()
@@ -42,10 +67,11 @@ final class CalendarSimulation {
         switch stage {
         case .desktop: return "Opening fictional Calendar…"
         case .calendar: return "Creating a fictional event…"
-        case .composer: return "Scheduling lunch tomorrow at noon…"
+        case .composer: return "Scheduling lunch tomorrow at \(time.rawValue)…"
+        case .changeTime(let name): return "Lunch with \(name) tomorrow. Say “noon” or “one PM”."
         case .recipient: return "Which Sam? Say “Sam Lee” or “Sam Patel”."
         case .review(let name): return "Checking the simulated invitation to \(name)…"
-        case .approval(let name): return "Lunch tomorrow at noon with \(name)? Say “approve simulation”, “decline” or “change recipient”."
+        case .approval(let name): return "\(time.label) with \(name)? Say “approve simulation”, “decline”, “change time” or “change recipient”."
         case .finished(let message): return message
         }
     }
@@ -128,16 +154,27 @@ final class CalendarSimulation {
         advance()
     }
 
-    func changeRecipient() {
+    func changeRecipient() { correct { _ in .recipient } }
+    func changeTime() { correct { .changeTime($0) } }
+
+    private func correct(_ destination: (String) -> Stage) {
         guard current(), !paused else { return }
+        let recipient: String
         switch stage {
-        case .review, .approval: break
+        case .review(let name), .approval(let name): recipient = name
         default: return
         }
         generation = UUID()
         worker?.cancel()
         session.correct()
-        stage = .recipient
+        stage = destination(recipient)
+    }
+
+    func chooseTime(_ choice: LunchTime) {
+        guard current(), !paused, case .changeTime(let name) = stage else { return }
+        time = choice
+        stage = .composer(name)
+        advance()
     }
 
     func answer(_ approved: Bool, id: UUID) {
@@ -163,11 +200,15 @@ final class CalendarSimulation {
         case .desktop:
             (goal, buttons, expected, next) = ("Open Calendar", ["Mail", "Calendar"], 1, .calendar)
         case .calendar:
-            (goal, buttons, expected, next) = ("Create a new event", ["New event", "Search"], 0, .composer)
-        case .composer:
-            (goal, buttons, expected, next) = ("Schedule lunch tomorrow at noon", ["Lunch tomorrow at 1 PM", "Lunch tomorrow at noon"], 1, .recipient)
+            (goal, buttons, expected, next) = ("Create a new event", ["New event", "Search"], 0, .composer(nil))
+        case .composer(let recipient):
+            goal = "Schedule lunch tomorrow at " + time.rawValue
+            buttons = LunchTime.allCases.map(\.label)
+            expected = LunchTime.allCases.firstIndex(of: time)!
+            next = recipient.map(Stage.review) ?? .recipient
         case .review(let name):
-            (goal, buttons, expected, next) = ("Send invitation to " + name, ["Send invitation to " + name, "Discard draft"], 0, .approval(name))
+            let invitation = "Invite " + name + " to lunch tomorrow at " + time.rawValue
+            (goal, buttons, expected, next) = (invitation, [invitation, "Discard draft"], 0, .approval(name))
         default: return
         }
         let observation: AgentSession.Observation
@@ -215,10 +256,14 @@ struct CalendarSimulationView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Calendar simulation").font(.headline)
-            Text("Schedule lunch with Sam tomorrow at noon. All events and contacts are fictional.")
-            ForEach(run.progress.indices, id: \.self) { index in
-                Text("\(index + 1). \(run.progress[index])")
-            }
+            Text("\(run.time.label) with Sam. All events and contacts are fictional.")
+            ScrollView {
+                VStack(alignment: .leading) {
+                    ForEach(run.progress.indices, id: \.self) { index in
+                        Text("\(index + 1). \(run.progress[index])")
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(height: 150).defaultScrollAnchor(.bottom)
             switch run.stage {
             case .recipient:
                 Text("Which Sam?")
@@ -227,12 +272,22 @@ struct CalendarSimulationView: View {
                         Button(name) { run.choose(name) }
                     }
                 }
+            case .changeTime(let name):
+                Text("When should lunch with \(name) start tomorrow?")
+                HStack {
+                    ForEach(CalendarSimulation.LunchTime.allCases, id: \.self) { time in
+                        Button(time.rawValue) { run.chooseTime(time) }
+                    }
+                }
             case .approval(let name):
                 let id = run.generation
-                Text("Simulate inviting \(name) to lunch tomorrow at noon?")
+                Text("Simulate inviting \(name) to lunch tomorrow at \(run.time.rawValue)?")
                 HStack {
                     Button("Approve simulation") { run.answer(true, id: id) }
                     Button("Decline") { run.answer(false, id: id) }
+                }
+                HStack {
+                    Button("Change time") { run.changeTime() }
                     Button("Change recipient") { run.changeRecipient() }
                 }
             case .finished(let message): Text(message)
