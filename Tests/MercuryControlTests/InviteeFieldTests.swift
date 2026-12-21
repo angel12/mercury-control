@@ -10,6 +10,7 @@ import Testing
         }
         let outlook = "com.microsoft.Outlook"
         #expect(accepts(outlook, "Attendees"))
+        #expect(accepts(outlook, "Add required people"))
         #expect(accepts("com.apple.iCal", "Add Invitees", role: "AXComboBox"))
         #expect(!accepts(outlook, "To"))
         #expect(!accepts(outlook, "Attendees", value: "Sam"))

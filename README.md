@@ -134,7 +134,7 @@ To draft without opening Calendar, enable just **Settings → Models → Allow l
 
 #### Use the event editor’s contact search (experimental)
 
-While a named draft is active, focus the empty **Invitees** field in an open Apple Calendar event or **Attendees** in an Outlook for Mac event. Say **“Mercury, fill invitee”**. For “Lunch with Sam Lee”, Mercury inserts only “Sam Lee” and leaves the editor in control of suggestions. Check the address, choose the matching contact and send in the editor yourself. The app may search its own online directory.
+While a named draft is active, focus the empty **Invitees** field in an open Apple Calendar event or **Attendees** (also shown as **Add required people**) in an Outlook for Mac event. Say **“Mercury, fill invitee”**. For “Lunch with Sam Lee”, Mercury inserts only “Sam Lee” and leaves the editor in control of suggestions. Check the address, choose the matching contact and send in the editor yourself. The app may search its own online directory. If Mercury cannot verify the edit, check the field before trying again. A slow editor can accept the name after the Accessibility call times out.
 
 This requires Accessibility and a supported English field that exposes an empty value and writable selected text. A mail **To** field is never eligible. Mercury does not press Return, open an event editor, or copy the date and time into it. The separate **Add to Calendar…** action still creates a new event without guests. Say **“Mercury, stop task”** to discard the Mercury draft after using the editor. Stopping does not undo text already inserted.
 

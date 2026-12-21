@@ -23,7 +23,18 @@ import MercuryCore
             return ["invitees", "add invitees", "add invitee"].contains(field)
         case "com.microsoft.Outlook":
             // Outlook also has mail composers. Never treat a generic To field as an attendee list.
-            return ["attendees", "add attendees", "required attendees", "add required attendees"].contains(field)
+            return ["attendees", "add attendees", "required attendees", "add required attendees", "add required people"].contains(field)
+        default: return false
+        }
+    }
+
+    // Outlook's Add required people field omits AXEnabled. Still require
+    // a writable selection at delivery. Never ignore an explicit false or IPC failure.
+    private static func enabled(_ focus: KeyboardFocus) -> Bool {
+        var value: CFTypeRef?
+        switch AXUIElementCopyAttributeValue(focus.input.element, kAXEnabledAttribute as CFString, &value) {
+        case .success: return value as? Bool == true
+        case .attributeUnsupported: return focus.app == "com.microsoft.Outlook"
         default: return false
         }
     }
@@ -37,7 +48,7 @@ import MercuryCore
         let placeholder: String? = Accessibility.attribute(input, kAXPlaceholderValueAttribute)
         guard let label = [focus.inputDescription, title, placeholder].compactMap({ $0 }).first(where: {
             accepts(app: focus.app, role: focus.role, label: $0, value: focus.value)
-        }), Accessibility.attribute(input, kAXEnabledAttribute) as Bool? == true else { return nil }
+        }), enabled(focus) else { return nil }
         return Self(focus: focus, label: label)
     }
 
@@ -49,7 +60,7 @@ import MercuryCore
         let input = focus.input.element
         var writable = DarwinBoolean(false)
         guard AXUIElementIsAttributeSettable(input, kAXSelectedTextAttribute as CFString, &writable) == .success,
-              writable.boolValue, focus.stillFocused(),
+              writable.boolValue, Self.enabled(focus), focus.stillFocused(),
               Accessibility.attribute(input, kAXValueAttribute) as String? == "",
               DesktopSession.consoleAvailable(), ContinuousClock.now < deadline else {
             throw ActionExecutor.Failure.focusLost

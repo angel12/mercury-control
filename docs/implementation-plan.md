@@ -53,6 +53,10 @@ The following checks used temporary test harnesses on the same Mac. The default 
 - **Real toolbar.** Managed Qwen3.5 9B selected Day, Week and Month in that order, each followed by Today. Calendar accepted all six Accessibility presses. Fresh reads confirmed the requested views. Calendar showed December 20 in Day view and December 2026 in Week and Month views. The original Month view was restored. Mercury itself checks view selection, not the displayed date.
 - **Physical takeover.** A signed build held a real model reply for Day before returning it to the navigation task. Moving the mouse over Calendar stopped the task. The provider then returned the delayed reply and Calendar remained in Month view. This exercised AppKit input monitoring in the running app. The command-line runner alone gave no reliable takeover result.
 
+### Live invitee search, 20 December 2026
+
+A temporary harness ran the draft’s real Accessibility insertion in disposable event editors. Outlook exposed its empty Attendees field as “Add required people” without an AXEnabled attribute. Inserting “Sam” produced two matches. Apple Calendar exposed “Add Invitees”. One edit reported an uncertain result although the text appeared. After clearing the field, inserting “Jo” produced inline completion and a list of matches. No suggestion was accepted or invitation sent. Both test events were discarded. These checks started after speech recognition.
+
 ### Repeat the live checks
 
 1. Use a disposable calendar and note the current view. Verify that the combined scheduling command reaches review and that a correction invalidates a pending confirmation. Discard the draft.
