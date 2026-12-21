@@ -30,13 +30,12 @@ import Testing
         var review: CalendarDraftReview?
         let token = InputInterlock()
         let window = AXHandle(element: AXUIElementCreateApplication(5010))
+        var input = window
         scene.invitee = .init(read: {
             reads += 1
-            var input = window
             if reads == 2 {
                 switch change {
-                case .none, .uncertain: break
-                case .focus: input = AXHandle(element: AXUIElementCreateApplication(5020))
+                case .none, .uncertain, .focus: break
                 case .rename: review?.handle("change name to Alex", spokenAt: .now)
                 case .takeover: token.interrupt()
                 case .stop: review?.stop()
@@ -60,7 +59,9 @@ import Testing
         await InputInterlock.$current.withValue(token) {
             let id = UUID()
             app.pendingSpeech.begin(id)
-            await app.handle(.speechEnded(id))
+            let queued = SpeechEngine.Event.speechEnded(id, await scene.invitee?.read())
+            if change == .focus { input = AXHandle(element: AXUIElementCreateApplication(5020)) }
+            await app.handle(queued)
             if change == .none {
                 func attempt(_ text: String, addressed: Bool = true, at: ContinuousClock.Instant = .now, for speech: UUID) async {
                     await app.dispatchAcceptedTranscript(text, addressedVoice: addressed, spokenAt: at, utterance: speech)

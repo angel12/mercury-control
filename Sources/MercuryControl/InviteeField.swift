@@ -2,7 +2,7 @@ import AppKit
 import MercuryCore
 
 /// Start the editor's native contact search. Never choose a suggestion or submit.
-@MainActor struct InviteeField: Sendable {
+struct InviteeField: Sendable {
     @MainActor struct Driver {
         var read: () async -> InviteeField?
         var insert: (InviteeField, String, ContinuousClock.Instant) throws -> Void
@@ -40,9 +40,13 @@ import MercuryCore
     }
 
     static func read() async -> Self? {
+        await Task.detached(priority: .userInitiated) { capture() }.value
+    }
+
+    static func capture() -> Self? {
         guard let app = NSWorkspace.shared.frontmostApplication,
               ["com.apple.iCal", "com.microsoft.Outlook"].contains(app.bundleIdentifier),
-              let focus = await KeyboardFocus.read(mcpPID: app.processIdentifier), !focus.secure else { return nil }
+              let focus = KeyboardFocus.capture(mcpPID: app.processIdentifier), !focus.secure else { return nil }
         guard let label = acceptedLabel(focus), enabled(focus) else { return nil }
         return Self(focus: focus, label: label)
     }
@@ -60,7 +64,7 @@ import MercuryCore
         label == other.label && focus.matches(other.focus)
     }
 
-    func insert(_ name: String, deadline: ContinuousClock.Instant) throws {
+    @MainActor func insert(_ name: String, deadline: ContinuousClock.Instant) throws {
         let input = focus.input.element
         var writable = DarwinBoolean(false)
         guard AXUIElementIsAttributeSettable(input, kAXSelectedTextAttribute as CFString, &writable) == .success,

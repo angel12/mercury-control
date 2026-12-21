@@ -748,12 +748,10 @@ final class AppModel {
                 text = body
             } else { text = raw }
             speculation.prepare(text, id: id, mode: desktop.scoring()?.1 ?? .off)
-        case .speechEnded(let id):
+        case .speechEnded(let id, let field):
             gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
             send(.speechEnded)
-            if let review = calendarDraft, let driver = desktop.invitee {
-                await review.captureInvitee(id, driver: driver)
-            }
+            calendarDraft?.captureInvitee(id, field: field)
         case .failed(let message, let id):
             log.error(message)
             if let active = pendingSpeech.latest, active != id { return }
@@ -811,7 +809,12 @@ final class AppModel {
             if !voiceSimulationEnabled { voiceSimulation?.stop() }
         }
     }
-    private(set) var calendarDraft: CalendarDraftReview?
+    private(set) var calendarDraft: CalendarDraftReview? {
+        didSet {
+            let enabled = calendarDraft != nil && injectedDesktop == nil
+            speech.captureInvitee.withLock { $0 = enabled }
+        }
+    }
     var calendarDraftEnabled: Bool {
         didSet {
             listeningDefaults.set(calendarDraftEnabled, forKey: "calendarDraftEnabled")

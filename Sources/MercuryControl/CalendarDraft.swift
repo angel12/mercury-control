@@ -293,11 +293,10 @@ final class CalendarDraftReview {
     // Only the latest utterance can own a target. Never acquire a replacement after recognition.
     private var target: (id: UUID, field: InviteeField)?
 
-    func captureInvitee(_ id: UUID, driver: InviteeField.Driver) async {
+    func captureInvitee(_ id: UUID, field: InviteeField?) {
         target = nil
         guard speech.latest == id, draft.inviteeName != nil, !draft.paused, !openingCalendar,
-              panel == nil, calendarStep == .idle, let field = await driver.read(),
-              speech.latest == id, finish != nil else { return }
+              panel == nil, calendarStep == .idle, let field, finish != nil else { return }
         target = (id, field)
     }
 
