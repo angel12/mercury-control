@@ -67,6 +67,18 @@ final class TestGrantStore: SecretStore {
         #expect(SignInServer.paths.withLock { $0.last } == "/oauth/mcp/revoke")
     }
 
+    @Test func failedInitializationEndsSession() async throws {
+        let model = connection(TestGrantStore(), port: 9105)
+        model.start()
+        try await settle(model)
+        #expect(!model.saved)
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !SignInServer.paths.withLock({ $0.contains("DELETE") }), .now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(SignInServer.paths.withLock { $0.contains("DELETE") })
+    }
+
     @Test(arguments: [9101, 9102, 9104]) func rejectedGrants(port: Int) async throws {
         let store = TestGrantStore()
         let model = connection(store, port: port)
@@ -105,6 +117,7 @@ private final class SignInServer: URLProtocol, @unchecked Sendable {
     override func startLoading() {
         let url = request.url!
         if request.httpMethod == "DELETE" {
+            if url.port == 9105 { Self.paths.withLock { $0.append("DELETE") } }
             #expect(request.value(forHTTPHeaderField: "Mcp-Session-Id") == "session")
             #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-grant")
             client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 204,
@@ -147,6 +160,7 @@ private final class SignInServer: URLProtocol, @unchecked Sendable {
             switch method {
             case "initialize":
                 if url.port == 9104 { status = 401 }
+                if url.port == 9105 { mime = "text/plain" }
                 headers["Mcp-Session-Id"] = "session"
                 payload = ["protocolVersion": "2025-06-18", "capabilities": ["tools": [:]]]
             case "notifications/initialized":

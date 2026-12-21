@@ -18,7 +18,7 @@ import Testing
         return session
     }
 
-    @Test(arguments: ["approve", "cancel", "disconnect", "mute", "interrupted", "preflight"])
+    @Test(arguments: ["approve", "cancel", "disconnect", "mute", "interrupted", "preflight", "overlap"])
     func voiceReview(_ action: String) async throws {
         T3Fixture.state.withLock { $0 = .init() }
         let store = TestGrantStore()
@@ -58,7 +58,16 @@ import Testing
         case "mute": model.send(.toggleMute)
         default: break
         }
-        await say("T3 confirm")
+        if action == "overlap" {
+            let approval = UUID()
+            await model.handle(.speechStarted(approval))
+            await model.handle(.speechStarted(utterance))
+            await model.dispatchAcceptedTranscript("Mercury, T3 confirm", addressedVoice: true, spokenAt: .now, utterance: approval)
+            await model.dispatchAcceptedTranscript("Mercury, cancel", addressedVoice: true, spokenAt: .now, utterance: utterance)
+            #expect(connection.voice.result.contains("Nothing was sent"))
+        } else {
+            await say("T3 confirm")
+        }
         if action == "preflight" {
             await model.handle(.speechStarted(utterance))
             await model.dispatchAcceptedTranscript("Mercury, cancel", addressedVoice: true, spokenAt: .now, utterance: utterance)

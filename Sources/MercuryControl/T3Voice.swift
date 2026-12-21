@@ -41,6 +41,11 @@ final class T3Voice {
 
     func interruptRequest() {
         guard request != nil, !dispatching else { return }
+        interruptBeforeDispatch()
+    }
+
+    func interruptBeforeDispatch() {
+        guard !dispatching else { return }
         cancel()
         show("T3 request interrupted before dispatch. Nothing was sent.")
     }

@@ -49,12 +49,14 @@ struct T3Client: Sendable {
         return request
     }
 
-    fileprivate func send(_ request: URLRequest, empty: Bool = false, rpcID: String? = nil) async throws -> (Data, HTTPURLResponse) {
+    fileprivate func send(_ request: URLRequest, empty: Bool = false, rpcID: String? = nil,
+                          onHeaders: (@MainActor @Sendable (HTTPURLResponse) -> Void)? = nil) async throws -> (Data, HTTPURLResponse) {
         try Task.checkCancellation()
         let (bytes, response) = try await session.bytes(for: request)
         guard let http = response as? HTTPURLResponse else { throw T3Error.response }
         if http.statusCode == 401 || http.statusCode == 403 { throw T3Error.expired }
         guard (200..<300).contains(http.statusCode) else { throw T3Error.response }
+        await onHeaders?(http)
         if empty { return (Data(), http) }
         let stream = rpcID != nil && http.mimeType == "text/event-stream"
         guard stream || http.mimeType == "application/json" else { throw T3Error.response }
@@ -192,10 +194,12 @@ final class T3Session {
         request.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id")
         if method != "initialize" { request.setValue(version, forHTTPHeaderField: "MCP-Protocol-Version") }
-        let (data, response) = try await client.send(request, empty: notification, rpcID: id)
+        let (data, _) = try await client.send(request, empty: notification, rpcID: id) { response in
+            // A session already exists even if its initialization body is interrupted.
+            if method == "initialize" { self.sessionID = response.value(forHTTPHeaderField: "Mcp-Session-Id") }
+        }
         try Task.checkCancellation()
         if notification { return [:] }
-        if method == "initialize" { sessionID = response.value(forHTTPHeaderField: "Mcp-Session-Id") }
         guard let reply = try JSONSerialization.jsonObject(with: data) as? Object,
               reply["jsonrpc"] as? String == "2.0", reply["id"] as? String == id,
               reply["error"] == nil, let result = reply["result"] as? Object else { throw T3Error.response }

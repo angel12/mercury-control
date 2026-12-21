@@ -1093,7 +1093,12 @@ final class AppModel {
                         guard let self else { return false }
                         return !status.isMuted && desktopSession.permits(generation)
                     }
-                    t3.voice.handle(command, connection: t3, spokenAt: spokenAt)
+                    // An overlapping utterance may be a cancellation still awaiting transcription.
+                    if command == .confirm, t3.voice.reviewing, pendingSpeech.hasOtherSpeech(than: utterance) {
+                        t3.voice.interruptBeforeDispatch()
+                    } else {
+                        t3.voice.handle(command, connection: t3, spokenAt: spokenAt)
+                    }
                 }
                 send(.actionFinished)
                 return
