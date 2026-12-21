@@ -17,7 +17,8 @@ private final class DeliveryFixture: Sendable {
 
     func worker(ids: [String?] = ["42", "42"], duplicate: Bool = false, frontID: UInt32? = 42,
                 reads: [DraftFocus], values: [String] = ["Hello", "Hello"],
-                onNativeCheck: @escaping @Sendable () -> Void = {}) -> DraftDelivery {
+                onNativeCheck: @escaping @Sendable () -> Void = {},
+                beforePost: @escaping @Sendable () throws -> Void = {}) -> DraftDelivery {
         let focus = Mutex(ids)
         let snapshots = Mutex(reads)
         let drafts = Mutex(values)
@@ -48,8 +49,8 @@ private final class DeliveryFixture: Sendable {
             }
             return snapshot
         }, postReturn: { [self] pid in
+            try beforePost()
             events.withLock { $0.append("Return \(pid)") }
-            return true
         })
     }
 
@@ -273,4 +274,21 @@ func takeoverBeforeReturnRequiresFreshDraftVerification(edited: Bool) async {
     }
     #expect(retry == (edited ? .changed : .sent))
     #expect(fixture.recorded.filter { $0 == "Return 201" }.count == (edited ? 0 : 1))
+}
+
+@Test(arguments: [false, true])
+func takeoverInsideReturnPost(confirmed: Bool) async {
+    let fixture = DeliveryFixture()
+    let token = InputInterlock()
+    let worker = fixture.worker(reads: [fixture.original, fixture.original], beforePost: {
+        token.interrupt()
+        try token.check()
+    })
+    let result = await InputInterlock.$current.withValue(token) {
+        await worker.deliver(original: fixture.original, provider: fixture.target, message: "Hello",
+                             confirmedUntil: confirmed ? .distantFuture : nil)
+    }
+    #expect(token.stopped)
+    #expect(result == (confirmed ? .changed : .awaitingConfirmation))
+    #expect(!fixture.recorded.contains("Return 201"))
 }

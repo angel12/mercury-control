@@ -220,6 +220,17 @@ extension DesktopScenarioTests {
             return
         }
         #expect(app.confirmationPrompt?.contains("Paused before Return") == true)
+        if step == "resume" {
+            // A new takeover can arrive before either reply starts its focus read.
+            for reply in ["resume", "yes"] {
+                if reply == "yes" { await scene.say("resume", to: app) }
+                let again = InputInterlock()
+                again.interrupt()
+                await InputInterlock.$current.withValue(again) { await scene.say(reply, to: app) }
+                #expect(app.confirmationPrompt?.contains("Paused before Return") == true)
+                #expect(inputs == [typed])
+            }
+        }
         if step == "edited" { text = "edited" }
         await scene.say(step == "stop" ? "stop" : "resume", to: app)
         #expect(inputs == [typed])

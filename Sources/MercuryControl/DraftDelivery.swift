@@ -11,13 +11,13 @@ actor DraftDelivery {
     private let focusedID: @Sendable () async -> String?
     private let frontWindowID: @Sendable (pid_t) -> UInt32?
     private let read: @Sendable (pid_t, WindowDirectory.Window?, String?) -> DraftFocus?
-    private let postReturn: @Sendable (pid_t) -> Bool
+    private let postReturn: @Sendable (pid_t) throws -> Void
 
     init(inventory: @escaping @Sendable () async -> [PluginWindow]? = WindowDirectory.providerInventory,
          focusedID: @escaping @Sendable () async -> String? = WindowDirectory.focusedWindowID,
          frontWindowID: @escaping @Sendable (pid_t) -> UInt32? = WindowDirectory.frontWindowID(pid:),
          read: @escaping @Sendable (pid_t, WindowDirectory.Window?, String?) -> DraftFocus? = DraftFocus.read,
-         postReturn: @escaping @Sendable (pid_t) -> Bool = ActionExecutor.postDraftReturn) {
+         postReturn: @escaping @Sendable (pid_t) throws -> Void = ActionExecutor.postDraftReturn) {
         self.inventory = inventory
         self.focusedID = focusedID
         self.frontWindowID = frontWindowID
@@ -66,10 +66,16 @@ actor DraftDelivery {
         guard let last = read(original.pid, provider, message), original.canSend(last),
               frontWindowID(original.pid) == expectedID,
               !Task.isCancelled, confirmedUntil.map({ Date() < $0 }) ?? true else { return .changed }
-        if InputInterlock.current?.stopped == true {
-            return confirmedUntil == nil ? .awaitingConfirmation : .changed
+        do {
+            try InputInterlock.current?.check()
+            try postReturn(original.pid)
+            return .sent
+        } catch ActionExecutor.Failure.interrupted {
+            // The post can throw only before key-down. Never retry a confirmed send.
+            return confirmedUntil == nil && InputInterlock.current?.stopped == true && !Task.isCancelled
+                ? .awaitingConfirmation : .changed
+        } catch {
+            return .changed
         }
-        guard postReturn(original.pid) else { return .changed }
-        return .sent
     }
 }

@@ -1590,7 +1590,9 @@ final class AppModel {
             try await executor.execute($0, verifiedTarget: $1)
         })
         let voice = voiceContextID
-        var pendingReturn: KeyboardFocus?
+        // The reply consumed the previous prompt. Keep its target if takeover
+        // happens before the first read, without carrying forward approval.
+        var pendingReturn = command == .pressKey(.enter) && typing == nil && expected?.value != nil ? expected : nil
 
         do {
             try ActionExecutor.checkInput()
@@ -1629,7 +1631,7 @@ final class AppModel {
             send(.actionFinished)
         } catch ActionExecutor.Failure.interrupted where pendingReturn != nil {
             guard let pendingReturn, voice == voiceContextID, !status.isMuted,
-                  !desktopSession.suspended, !Task.isCancelled else { return }
+                  !desktopSession.suspended, !Task.isCancelled else { send(.actionFinished); return }
             askToConfirm(nil, risk: "Return", heard: heard, paused: true) { [weak self] in
                 await self?.keyboardAction(command, heard: heard, resuming: pendingReturn)
             }
@@ -1976,7 +1978,8 @@ final class AppModel {
             show(Feedback(heard: text, result: result, succeeded: true))
             send(.actionFinished)
         } catch ActionExecutor.Failure.interrupted {
-            guard voice == voiceContextID, !status.isMuted, desktopSession.matches(originalSession) else { return }
+            guard voice == voiceContextID, !status.isMuted, desktopSession.matches(originalSession),
+                  !Task.isCancelled else { send(.actionFinished); return }
             askToConfirm(target, risk: "click", heard: text, paused: true) { [weak self] in
                 guard let self else { return }
                 guard await desktop.stillMatches(target, handle: handle), voice == voiceContextID else {
