@@ -108,7 +108,7 @@ final class LlamaServerRuntime {
                 state = .failed("Could not confirm server shutdown. Stop the local model again.")
                 return
             }
-            try? lease?.close()
+            if let lease { ModelInstaller.unlock(lease) }
             lease = nil
             state = final
         }
