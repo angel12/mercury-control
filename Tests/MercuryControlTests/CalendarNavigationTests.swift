@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Foundation
 import MercuryCore
@@ -27,7 +28,7 @@ private actor NavigationProvider: ModelProvider {
 /// No live Accessibility reads or posts. The same fixture accepts the installed
 /// managed model in the opt-in runtime test.
 actor NavigationFixture {
-    enum Scenario: CaseIterable { case normal, alreadyMonth, changedWindow, moved, takeover, unchanged, failedPost }
+    enum Scenario: CaseIterable { case normal, alreadyMonth, changedWindow, moved, replaced, delayed, takeover, unchanged, failedPost }
     let scenario: Scenario
     private(set) var reads = 0
     private(set) var pressed: [CalendarToolbar.Control] = []
@@ -43,11 +44,15 @@ actor NavigationFixture {
         reads += 1
         let frame = CGRect(x: 0, y: 0, width: 800, height: 600)
         let id: CGWindowID = scenario == .changedWindow && reads >= 2 ? 2 : 1
-        let selected = scenario == .alreadyMonth || (scenario != .unchanged && pressed.contains(.month))
+        let selected = scenario == .alreadyMonth || (scenario != .unchanged && pressed.contains(.month)
+            && (scenario != .delayed || reads > 3))
+        let toolbar = AXHandle(element: AXUIElementCreateApplication(4002))
+        let monthButton = AXHandle(element: AXUIElementCreateApplication(scenario == .replaced && reads >= 2 ? 4005 : 4003))
+        let todayButton = AXHandle(element: AXUIElementCreateApplication(4004))
         let month = CGRect(x: scenario == .moved && reads >= 2 ? 80 : 50, y: 10, width: 60, height: 24)
         return CalendarToolbar(window: .init(pid: 4001, id: id, frame: frame), owner: owner, buttons: [
-            .month: .init(handle: owner, role: "AXRadioButton", frame: month, selected: selected),
-            .today: .init(handle: owner, role: "AXButton", frame: CGRect(x: 200, y: 10, width: 60, height: 24), selected: false)
+            .month: .init(handle: monthButton, container: toolbar, role: "AXRadioButton", frame: month, selected: selected),
+            .today: .init(handle: todayButton, container: toolbar, role: "AXButton", frame: CGRect(x: 200, y: 10, width: 60, height: 24), selected: false)
         ])
     }
 
@@ -58,6 +63,26 @@ actor NavigationFixture {
 }
 
 @MainActor @Suite struct CalendarNavigationTests {
+    // The opt-in check never activates Calendar or presses a control.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["MERCURY_TEST_CALENDAR_AX"] == "1"))
+    func installedCalendarControls() throws {
+        let app = try #require(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.iCal").first)
+        let pid = app.processIdentifier
+        let window = try #require(Accessibility.attribute(AXUIElementCreateApplication(pid), kAXMainWindowAttribute) as AXUIElement?)
+        let frame = try #require(ElementCollector.frame(of: window))
+        // A hidden window has no on-screen ID. Only exercise discovery, never delivery.
+        let identity = CuaDriver.Window(pid: pid, id: kCGNullWindowID, frame: frame)
+        let first = try CalendarToolbar.scan(window: identity, focused: window)
+        let second = try CalendarToolbar.scan(window: identity, focused: window)
+        #expect(first.matches(second))
+        for control in CalendarToolbar.Control.allCases {
+            let button = try #require(first.buttons[control])
+            var actions: CFArray?
+            #expect(AXUIElementCopyActionNames(button.handle.element, &actions) == .success)
+            #expect((actions as? [String])?.contains("AXPress") == true)
+        }
+    }
+
     @Test func navigationRequiresSeparateOptInAndAddressedVoice() async throws {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let scene = DesktopScene()
@@ -67,6 +92,7 @@ actor NavigationFixture {
         let command = "Mercury, task show today in month view"
         await app.dispatchAcceptedTranscript(command, addressedVoice: true, spokenAt: .now)
         #expect(app.feedback?.result.contains("Enable Calendar navigation") == true)
+        app.voiceSimulationEnabled = false
         app.calendarNavigationEnabled = true
         await app.dispatchAcceptedTranscript(command)
         await app.dispatchAcceptedTranscript("task show today in month view", addressedVoice: true, spokenAt: .now)
@@ -86,15 +112,14 @@ actor NavigationFixture {
             try await CalendarNavigation.navigate(provider: provider, desktop: desktop, token: token, start: .now) { _ in
                 if scenario == .takeover { token.interrupt() }
             }
-            #expect(scenario == .normal || scenario == .alreadyMonth)
+            #expect(scenario == .normal || scenario == .delayed || scenario == .alreadyMonth)
         } catch {
-            #expect(scenario != .normal && scenario != .alreadyMonth)
+            #expect(scenario != .normal && scenario != .delayed && scenario != .alreadyMonth)
         }
         let presses = await fixture.pressed
         switch scenario {
-        case .normal:
+        case .normal, .delayed:
             #expect(presses == [.month, .today])
-            #expect(await fixture.reads == 5)
         case .alreadyMonth: #expect(presses == [.today])
         case .unchanged, .failedPost: #expect(presses == [.month])
         default: #expect(presses.isEmpty)

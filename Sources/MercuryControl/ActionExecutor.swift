@@ -422,9 +422,8 @@ struct ActionExecutor {
               RiskPolicy.risk(label: action.rawValue, role: button.role) == nil,
               await driverWindow(at: nil) == snapshot.window else { throw Failure.targetChanged }
         let handle = button.handle
-        let target = ScreenElement(id: 0, role: button.role, label: action.rawValue, frame: button.frame)
-        guard ElementCollector.matchesLabel(handle.element, target: target),
-              ElementCollector.frame(of: handle.element) == button.frame,
+        let live = try CalendarToolbar.scan(window: snapshot.window, focused: snapshot.owner.element)
+        guard snapshot.matches(live), live.buttons[.month]?.selected == (action == .today),
               Accessibility.attribute(handle.element, kAXEnabledAttribute) as Bool? == true else {
             throw Failure.targetChanged
         }

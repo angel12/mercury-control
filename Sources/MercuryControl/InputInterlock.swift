@@ -24,6 +24,14 @@ final class InputInterlock: Sendable {
 
     @MainActor static func watch(onInterrupt: @escaping @Sendable () -> Void = {}, _ work: @MainActor () async -> Void) async {
         let token = InputInterlock(checkConsole: true)
+        let monitor = token.install(onInterrupt: onInterrupt)
+        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
+        await $current.withValue(token) { await work() }
+    }
+
+    /// Install synchronously when handing off to a longer-lived task.
+    @MainActor func install(onInterrupt: @escaping @Sendable () -> Void) -> Any? {
+        let token = self
         let mask: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown,
                                           .scrollWheel, .mouseMoved, .leftMouseDragged, .rightMouseDragged]
         let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { event in
@@ -31,13 +39,12 @@ final class InputInterlock: Sendable {
             let hotkey = event.type == .keyDown && event.keyCode == kVK_ANSI_M &&
                 event.modifierFlags.contains([.control, .option])
             let motion = event.type == .mouseMoved ? hypot(event.deltaX, event.deltaY) : nil
-            if deliberate(own: own, hotkey: hotkey, movement: motion) {
+            if Self.deliberate(own: own, hotkey: hotkey, movement: motion) {
                 token.interrupt()
                 onInterrupt()
             }
         }
-        defer { if let monitor { NSEvent.removeMonitor(monitor) } }
         if monitor == nil || !AXIsProcessTrusted() { token.interrupt() }
-        await $current.withValue(token) { await work() }
+        return monitor
     }
 }

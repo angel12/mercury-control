@@ -1,12 +1,13 @@
 import AppKit
 import MercuryCore
 
-/// Only these two toolbar controls can cross the model boundary. Never read
+/// Only these two navigation labels can cross the model boundary. Never read
 /// Calendar's event list, calendar names, or text field values.
 struct CalendarToolbar: Sendable {
     enum Control: String, CaseIterable, Sendable { case month = "Month", today = "Today" }
     struct Button: Sendable {
         let handle: AXHandle
+        let container: AXHandle
         let role: String
         let frame: CGRect
         let selected: Bool
@@ -23,7 +24,7 @@ struct CalendarToolbar: Sendable {
         sameWindow(as: other) && Control.allCases.allSatisfy { key in
             guard let a = buttons[key], let b = other.buttons[key] else { return false }
             return a.role == b.role && a.frame == b.frame && a.selected == b.selected &&
-                CFEqual(a.handle.element, b.handle.element)
+                CFEqual(a.handle.element, b.handle.element) && CFEqual(a.container.element, b.container.element)
         }
     }
 
@@ -32,42 +33,58 @@ struct CalendarToolbar: Sendable {
         guard AXIsProcessTrusted(), let app = NSWorkspace.shared.frontmostApplication,
               app.bundleIdentifier == "com.apple.iCal", app.bundleURL?.path == "/System/Applications/Calendar.app",
               let window = await ActionExecutor.driverWindow(at: nil), window.pid == app.processIdentifier,
-              let focused: AXUIElement = Accessibility.attribute(AXUIElementCreateApplication(window.pid), kAXFocusedWindowAttribute),
-              let children: [AXUIElement] = Accessibility.attribute(focused, kAXChildrenAttribute),
+              let focused: AXUIElement = Accessibility.attribute(AXUIElementCreateApplication(window.pid), kAXFocusedWindowAttribute) else { throw AgentSession.Stop.stale }
+        let snapshot = try scan(window: window, focused: focused)
+        guard await ActionExecutor.driverWindow(at: nil) == window else { throw AgentSession.Stop.stale }
+        return snapshot
+    }
+
+    static func scan(window: CuaDriver.Window, focused: AXUIElement) throws -> Self {
+        guard let children: [AXUIElement] = Accessibility.attribute(focused, kAXChildrenAttribute),
               ElementCollector.frame(of: focused) == window.frame else { throw AgentSession.Stop.stale }
 
         let toolbars = children.filter { (Accessibility.attribute($0, kAXRoleAttribute) as String?) == "AXToolbar" }
         guard toolbars.count == 1, let toolbar = toolbars.first else { throw AgentSession.Stop.stale }
         var controls: [Control: Button] = [:]
         var budget = 128
-        func visit(_ node: AXUIElement, depth: Int) throws {
+        func visit(_ node: AXUIElement, depth: Int, navigationGroup: AXUIElement? = nil) throws {
             try Task.checkCancellation()
             budget -= 1
             guard depth <= 8, budget >= 0 else { throw AgentSession.Stop.stale }
             AXUIElementSetMessagingTimeout(node, 0.2)
-            guard let role: String = Accessibility.attribute(node, kAXRoleAttribute) else { throw AgentSession.Stop.stale }
-            if ["AXToolbar", "AXGroup", "AXRadioGroup", "AXSegmentedControl"].contains(role) {
-                guard let children: [AXUIElement] = Accessibility.attribute(node, kAXChildrenAttribute) else {
-                    throw AgentSession.Stop.stale
-                }
+            guard let role: String = Accessibility.attribute(node, kAXRoleAttribute) else { return }
+            if navigationGroup == nil, ["AXToolbar", "AXGroup", "AXRadioGroup", "AXSegmentedControl"].contains(role) {
+                let children: [AXUIElement] = Accessibility.attribute(node, kAXChildrenAttribute) ?? []
                 for child in children { try visit(child, depth: depth + 1) }
                 return
             }
             guard ["AXRadioButton", "AXButton"].contains(role) else { return }
-            let title: String = Accessibility.attribute(node, kAXTitleAttribute) ?? ""
-            let label: String = title.isEmpty ? (Accessibility.attribute(node, kAXDescriptionAttribute) ?? "") : title
-            guard let key = Control(rawValue: label) else { return }
+            if navigationGroup != nil {
+                guard role == "AXButton", (Accessibility.attribute(node, kAXIdentifierAttribute) as String?) == "today-button" else { return }
+            }
+            let title = (Accessibility.attribute(node, kAXTitleAttribute) as String? ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let label = title.isEmpty ? (Accessibility.attribute(node, kAXDescriptionAttribute) as String? ?? "") : title
+            guard let key = Control(rawValue: label.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  navigationGroup == nil || key == .today else { return }
             guard controls[key] == nil, let frame = ElementCollector.frame(of: node),
                   !frame.isEmpty, window.frame.contains(frame),
-                  let owner: AXUIElement = Accessibility.attribute(node, kAXWindowAttribute), CFEqual(owner, focused),
-                  Accessibility.attribute(node, kAXEnabledAttribute) as Bool? == true else { throw AgentSession.Stop.stale }
+                  let owner: AXUIElement = Accessibility.attribute(node, kAXWindowAttribute), CFEqual(owner, focused) else { throw AgentSession.Stop.stale }
             let selected = key == .month && ((Accessibility.attribute(node, kAXSelectedAttribute) as Bool?) == true ||
                 (Accessibility.attribute(node, kAXValueAttribute) as NSNumber?)?.boolValue == true)
             controls[key] = Button(handle: AXHandle(element: node, snapshotFrame: frame, window: owner),
-                                   role: role, frame: frame, selected: selected)
+                                   container: AXHandle(element: navigationGroup ?? toolbar), role: role, frame: frame, selected: selected)
         }
         try visit(toolbar, depth: 0)
-        guard controls.count == Control.allCases.count, await ActionExecutor.driverWindow(at: nil) == window else {
+        // Calendar also places Today alongside the grid. Only examine direct
+        // buttons of the navigation group. Never descend into the grid.
+        for split in children where (Accessibility.attribute(split, kAXRoleAttribute) as String?) == "AXSplitGroup" {
+            let siblings: [AXUIElement] = Accessibility.attribute(split, kAXChildrenAttribute) ?? []
+            for group in siblings where (Accessibility.attribute(group, kAXRoleAttribute) as String?) == "AXGroup" {
+                let items: [AXUIElement] = Accessibility.attribute(group, kAXChildrenAttribute) ?? []
+                for item in items { try visit(item, depth: 0, navigationGroup: group) }
+            }
+        }
+        guard controls.count == Control.allCases.count else {
             throw AgentSession.Stop.stale
         }
         return Self(window: window, owner: AXHandle(element: focused), buttons: controls)
@@ -82,15 +99,17 @@ final class CalendarNavigation {
         var press: @Sendable (CalendarToolbar, Control, InputInterlock, ContinuousClock.Instant) async throws -> Void = ActionExecutor.pressCalendar
     }
 
-    private(set) var progress = "Checking the Calendar toolbar…"
+    private(set) var progress = "Checking Calendar controls…"
     let startedAt = ContinuousClock.now
-    private var token: InputInterlock?
+    private let token = InputInterlock(checkConsole: true)
+    private var monitor: Any?
     private var worker: Task<Void, Never>?
     private var timer: Task<Void, Never>?
     private var finish: ((String, Bool) -> Void)?
 
     func stop(_ message: String = "Calendar navigation stopped.", success: Bool = false) {
-        token?.interrupt()
+        token.interrupt()
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
         worker?.cancel()
         timer?.cancel()
         let completion = finish
@@ -107,23 +126,19 @@ final class CalendarNavigation {
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             self?.stop("Calendar navigation timed out.")
         }
+        monitor = token.install { [weak self] in
+            Task { @MainActor in self?.stop() }
+        }
         worker = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
-            await InputInterlock.watch(onInterrupt: { [weak self] in
-                Task { @MainActor in self?.stop() }
-            }) {
-                do {
-                    guard let monitor = InputInterlock.current else { throw AgentSession.Stop.cancelled }
-                    try initialToken.check()
-                    token = monitor
-                    try monitor.check()
-                    try await Self.navigate(provider: provider, desktop: Desktop(), token: monitor, start: startedAt) {
-                        self.progress = $0
-                    }
-                    stop("Calendar accepted the navigation commands.", success: true)
-                } catch {
-                    stop("Stopped. Check Calendar’s Month and Today controls.")
+            do {
+                try initialToken.check()
+                try await Self.navigate(provider: provider, desktop: Desktop(), token: token, start: startedAt) {
+                    self.progress = $0
                 }
+                stop("Calendar accepted the navigation commands.", success: true)
+            } catch {
+                stop("Stopped. Check Calendar’s Month and Today controls.")
             }
         }
     }
@@ -159,13 +174,16 @@ final class CalendarNavigation {
             try token.check()
             try session.check(at: .now)
             try await desktop.press(fresh, action, token, session.deadline)
-            try await Task.sleep(for: .milliseconds(180))
-            try token.check()
-            try session.check(at: .now)
-            current = try await desktop.read()
-            guard initial.sameWindow(as: current), current.buttons[.month]?.selected == true else {
-                throw AgentSession.Stop.stale
-            }
+            let settleBy = min(session.deadline, ContinuousClock.now + .seconds(1))
+            repeat {
+                try await Task.sleep(for: .milliseconds(100))
+                try token.check()
+                try session.check(at: .now)
+                current = try await desktop.read()
+                guard initial.sameWindow(as: current) else { throw AgentSession.Stop.stale }
+                if current.buttons[.month]?.selected == true { break }
+                guard action == .month, ContinuousClock.now < settleBy else { throw AgentSession.Stop.stale }
+            } while true
         }
         try token.check()
         try session.check(at: .now)

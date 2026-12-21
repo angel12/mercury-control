@@ -120,9 +120,11 @@ Mercury saves completed ranges under `~/Library/Application Support/MercuryContr
 
 **Settings → Models → Allow voice navigation in Apple Calendar** is a separate, default-off option. Start a managed local model, grant Accessibility access, and bring Apple Calendar to the front. Say **“Mercury, task show today in month view”** or use hold-to-talk without the wake word.
 
-This changes the real Calendar view. Mercury looks for a unique **Month** and **Today** in the English Accessibility toolbar. It skips Month if already selected, verifies selection before pressing Today, and stops if it cannot verify the window or either control. The model receives only fixed navigation goals and the two control labels. Mercury never asks it for a date, event text or coordinates. A successful press means Calendar accepted the Accessibility action. Mercury cannot verify the displayed date.
+This changes the real Calendar view. Mercury looks for a unique **Month** and **Today** in the English toolbar and navigation group. It skips Month if already selected, verifies selection before pressing Today, and stops if it cannot verify the window or either control. The model receives only fixed navigation goals and the two control labels. Mercury never asks it for a date, event text or coordinates. A successful press means Calendar accepted the Accessibility action. Mercury cannot verify the displayed date.
 
 Say **“Mercury, stop task”**, mute, or take over with the mouse or keyboard to interrupt. Pause ends this short task. Completed view changes remain in place. No events are created, edited or sent. The opt-in Calendar test below runs the navigation planner against a fake toolbar and leaves your actual Calendar untouched.
+
+With Calendar already running, `MERCURY_TEST_CALENDAR_AX=1 swift test --filter installedCalendarControls` checks the real controls twice and verifies that each exposes the press action. This read-only check works with a hidden window and skips foreground ownership and action delivery.
 
 ### Calendar task simulation
 
