@@ -76,13 +76,16 @@ struct OpenAICompatibleProvider: ModelProvider {
     private let key: String?
     private let imageConsent: Bool
     private let checkListener: (@Sendable () -> Bool)?
+    private let sessionConfiguration: @Sendable () -> URLSessionConfiguration
     private let validateImage: VisualTarget.Current?
 
     init(_ endpoint: ModelEndpoint, key: String? = nil, imageConsent: Bool = false,
+         sessionConfiguration: @escaping @Sendable () -> URLSessionConfiguration = { .ephemeral },
          validateImage: VisualTarget.Current? = nil, checkListener: (@Sendable () -> Bool)? = nil) throws {
         if endpoint.managedSession != nil {
             guard checkListener != nil, try endpoint.resolve().locality == .loopback else { throw ModelError.denied }
         }
+        self.sessionConfiguration = sessionConfiguration
         self.checkListener = checkListener
         (base, locality) = try endpoint.resolve()
         self.endpoint = endpoint
@@ -111,7 +114,7 @@ struct OpenAICompatibleProvider: ModelProvider {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body
         }
-        let config = URLSessionConfiguration.ephemeral
+        let config = sessionConfiguration()
         if locality == .loopback { config.connectionProxyDictionary = [:] }
         config.urlCache = nil
         config.httpCookieStorage = nil

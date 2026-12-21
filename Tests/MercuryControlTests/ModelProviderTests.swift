@@ -147,6 +147,43 @@ private final class ModelServer: Sendable {
         #expect(requests.allSatisfy { $0.contains("Bearer fixture-key") })
     }
 
+    @Test func networkRequestsRequireConsentAndKeepScreensLocal() async throws {
+        // Serve a reserved network hostname through the loopback fixture as an
+        // HTTP proxy. This exercises URLSession without DNS or an external server.
+        let server = try ModelServer()
+        defer { server.stop() }
+        let fixture = try await server.start(body: #"{"data":[{"id":"fixture"}],"choices":[{"message":{"content":"OK"}}]}"#)
+        let port = try #require(try fixture.resolve().base.port)
+        var endpoint = ModelEndpoint(address: "http://models.invalid/api", model: "fixture", timeout: 3, vision: true)
+        func provider() throws -> OpenAICompatibleProvider {
+            try OpenAICompatibleProvider(endpoint, key: "fixture-key", imageConsent: true, sessionConfiguration: {
+                let config = URLSessionConfiguration.ephemeral
+                config.connectionProxyDictionary = ["HTTPEnable": 1, "HTTPProxy": "127.0.0.1", "HTTPPort": port]
+                return config
+            })
+        }
+
+        let denied = try provider()
+        #expect(denied.locality == .network(host: "models.invalid"))
+        await #expect(throws: ModelError.denied) { try await denied.models() }
+        await #expect(throws: ModelError.denied) { try await denied.complete(.init(prompt: "Blocked")) }
+        #expect(server.requests.withLock { $0.isEmpty })
+
+        endpoint.networkConsent = true
+        let allowed = try provider()
+        #expect(try await allowed.models() == ["fixture"])
+        #expect(try await allowed.complete(.init(prompt: "Hello")) == "OK")
+        await #expect(throws: ModelError.denied) {
+            try await allowed.complete(.init(prompt: "Blocked", imagePNG: Data([1])))
+        }
+        let requests = server.requests.withLock { $0 }
+        #expect(requests.count == 2)
+        #expect(requests.first?.hasPrefix("GET http://models.invalid/api/v1/models ") == true)
+        #expect(requests.last?.hasPrefix("POST http://models.invalid/api/v1/chat/completions ") == true)
+        #expect(requests.last?.contains("Hello") == true)
+        #expect(requests.allSatisfy { $0.contains("Bearer fixture-key") })
+    }
+
     @Test func policy() async throws {
         for address in ["http://localhost:8080", "http://127.0.0.2", "http://[::1]"] {
             #expect(try ModelEndpoint(address: address).resolve().locality == .loopback)
