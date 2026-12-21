@@ -187,6 +187,33 @@ import Testing
         #expect(writes == 1 && !review.canExport)
     }
 
+    @Test(arguments: [true, false])
+    func discardedCaptureRetiresQueuedStart(reset: Bool) async throws {
+        let app = DesktopScene().model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        app.calendarDraftEnabled = true
+        await app.dispatchAcceptedTranscript("Mercury, " + request, addressedVoice: true, spokenAt: .now)
+        let review = try #require(app.calendarDraft)
+        defer { review.stop() }
+        let engine = SpeechEngine()
+        let old = UUID(), current = UUID()
+        await engine.setHoldMode(true)
+        await engine.beginHold(current)
+        if reset { await engine.reset(stoppedHold: current) }
+        else { await engine.setHoldMode(false) }
+        await engine.enqueueSimulation("end")
+        // The start is handled after the reset. An older failure must not stop
+        // the draft, even though active drafts skip snapshot prefetch.
+        app.pendingSpeech.begin(old)
+        await app.handle(.speechStarted(current))
+        await app.handle(.failed("Earlier recognition failed", utterance: old))
+        #expect(app.calendarDraft === review && !review.canExport)
+        for await event in engine.events {
+            if case .simulated = event { break }
+            await app.handle(event)
+        }
+        #expect(review.canExport && app.status == .listening)
+    }
+
     @Test func droppedResultsRetireOnlyTheirOwnSpeech() async throws {
         let app = DesktopScene().model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
         let first = UUID(), second = UUID()

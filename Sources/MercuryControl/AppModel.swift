@@ -721,12 +721,18 @@ final class AppModel {
         // Retire even dropped results, but keep accepted speech pending through routing.
         defer {
             switch event {
-            case .transcript(_, _, _, let id, _, _), .failed(_, let id): pendingSpeech.resolve(id)
+            case .transcript(_, _, _, let id, _, _), .failed(_, let id), .discarded(let id): pendingSpeech.resolve(id)
             default: break
             }
         }
         guard !enrolling, desktopSession.available else { return }
         switch event {
+        case .discarded(let id):
+            if speculation.utterance == id { speculation.discard() }
+            if pendingSpeech.latest == id, status == .hearing {
+                send(.speechEnded)
+                send(.actionFinished)
+            }
         case .speechStarted(let id):
             pendingSpeech.begin(id)
             send(.speechStarted)
@@ -745,7 +751,7 @@ final class AppModel {
             send(.speechEnded)
         case .failed(let message, let id):
             log.error(message)
-            if let active = speculation.utterance, active != id { return }
+            if let active = pendingSpeech.latest, active != id { return }
             speculation.discard()
             send(.failed(message))
         case .simulated(let text):
@@ -1656,7 +1662,9 @@ final class AppModel {
             Task { await speech.prepareVocabulary(Self.vocabulary(appNames: appNames, labels: [])) }
             return
         }
-        let task = Task.detached { await ElementCollector.snapshot() }
+        // Before routing, avoid adding private Calendar content to speech vocabulary.
+        // Ordinary desktop commands can still request a fresh snapshot after routing.
+        let task = Task.detached { await ElementCollector.snapshot(excludingBundleID: "com.apple.iCal") }
         speculation.begin(id, snapshot: task)
         // Once the window is read, bias the transcript toward what's on screen.
         Task.detached {

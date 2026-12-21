@@ -8,6 +8,7 @@ actor SpeechEngine {
     enum Event: Sendable {
         case simulated(String)
         case speechStarted(UUID)
+        case discarded(UUID)
         case partial(String, utterance: UUID)
         case speechEnded
         /// `seconds` is the time spent transcribing; `speechEndedAt` is when the detector
@@ -215,13 +216,9 @@ actor SpeechEngine {
     func reset(stoppedHold: UUID, cutoff: ContinuousClock.Instant = .now) async {
         if let captureCutoff, cutoff <= captureCutoff { return }
         guard currentHold == nil || currentHold == stoppedHold else { return }
-        partialTask?.cancel()
+        discardCapture()
         captureCutoff = cutoff
-        currentHold = nil
-        speaking = false
-        utterance = []
         preRoll = []
-        speechStart = nil
         vadState = nil
         if let vad {
             let fresh = await vad.makeStreamState()
@@ -238,8 +235,15 @@ actor SpeechEngine {
     private var captureCutoff: ContinuousClock.Instant?
 
     func setHoldMode(_ on: Bool) {
-        partialTask?.cancel()
+        discardCapture()
         holdMode = on
+    }
+
+    private func discardCapture() {
+        // A queued speechStarted can arrive after the app cleared its pending IDs.
+        if speaking || currentHold != nil { continuation.yield(.discarded(utteranceID)) }
+        partialTask?.cancel()
+        speechStart = nil
         currentHold = nil
         speaking = false
         utterance = []

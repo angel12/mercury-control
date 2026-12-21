@@ -142,9 +142,22 @@ final class PendingSpeech {
     private var ids: Set<UUID> = []
     var isEmpty: Bool { ids.isEmpty }
 
-    func begin(_ id: UUID) { ids.insert(id) }
-    func resolve(_ id: UUID) { ids.remove(id) }
-    func reset() { ids.removeAll() }
+    private(set) var latest: UUID?
+
+    func begin(_ id: UUID) {
+        ids.insert(id)
+        latest = id
+    }
+
+    func resolve(_ id: UUID) {
+        ids.remove(id)
+        if ids.isEmpty { latest = nil }
+    }
+
+    func reset() {
+        ids.removeAll()
+        latest = nil
+    }
 }
 
 @MainActor @Observable
@@ -330,7 +343,12 @@ final class CalendarDraftReview {
             self.panel = nil
             guard response == .OK, let url = sheet.url else { return }
             do {
-                try self.commit(revision: revision) { try $0.write(to: url, options: .atomic) }
+                try self.commit(revision: revision) { data in
+                    guard DesktopSession.consoleAvailable() else { throw ActionExecutor.Failure.interrupted }
+                    try data.write(to: url, options: .atomic)
+                }
+            } catch ActionExecutor.Failure.interrupted {
+                self.stop()
             } catch {
                 self.error = "Couldn’t export the draft. Choose another location."
             }
