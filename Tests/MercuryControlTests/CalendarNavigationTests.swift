@@ -10,8 +10,12 @@ private actor NavigationProvider: ModelProvider {
     let locality: ModelLocality
     let capabilities: Set<ModelCapability> = [.structuredOutput, .text]
     private var ids: [String]
+    var remaining: Int { ids.count }
+    let beforeReply: @Sendable (String) async -> Void
 
-    init(_ ids: [String], locality: ModelLocality = .managedLocal) {
+    init(_ ids: [String], locality: ModelLocality = .managedLocal,
+         beforeReply: @escaping @Sendable (String) async -> Void = { _ in }) {
+        self.beforeReply = beforeReply
         self.ids = ids
         self.locality = locality
     }
@@ -21,6 +25,7 @@ private actor NavigationProvider: ModelProvider {
         #expect(request.prompt.contains("Month") && request.prompt.contains("Today"))
         let id = try #require(ids.first)
         ids.removeFirst()
+        await beforeReply(id)
         return #"{"target":"\#(id)"}"#
     }
 }
@@ -39,6 +44,24 @@ actor NavigationFixture {
 
     var desktop: CalendarNavigation.Desktop {
         .init(read: { await self.read() }, press: { _, action, _, _ in try await self.press(action) })
+    }
+
+    // Retire the first choice during its final read. The replacement
+    // proposal must refer to fresh target IDs, even for the live model.
+    func pausingBeforeFirstPress(_ run: CalendarNavigation) -> CalendarNavigation.Desktop {
+        var desktop = self.desktop
+        let read = desktop.read
+        desktop.read = {
+            let snapshot = try await read()
+            if await self.reads == 2 {
+                await MainActor.run {
+                    run.setPaused(true, spokenAt: .now)
+                    run.setPaused(false, spokenAt: .now)
+                }
+            }
+            return snapshot
+        }
+        return desktop
     }
 
     private func read() -> CalendarToolbar {
@@ -112,7 +135,7 @@ actor NavigationFixture {
         let token = InputInterlock()
         let desktop = await fixture.desktop
         do {
-            try await CalendarNavigation.navigate(provider: provider, desktop: desktop, token: token, start: .now) { _ in
+            try await CalendarNavigation(token: token).navigate(provider: provider, desktop: desktop) { _ in
                 if scenario == .takeover { token.interrupt() }
             }
             #expect(scenario == .normal || scenario == .delayed || scenario == .alreadyMonth)
@@ -129,6 +152,98 @@ actor NavigationFixture {
         }
     }
 
+    @Test func pauseDuringInferenceRequiresNewProposal() async throws {
+        let fixture = NavigationFixture()
+        let run = CalendarNavigation(token: InputInterlock())
+        let provider = NavigationProvider(["10", "21", "31"]) { id in
+            guard id == "21" else { return }
+            await MainActor.run {
+                let earlier = ContinuousClock.now
+                run.setPaused(true, spokenAt: .now)
+                run.setPaused(false, spokenAt: earlier)
+                #expect(run.paused)
+                run.setPaused(false, spokenAt: .now)
+            }
+        }
+        try await run.navigate(provider: provider, desktop: await fixture.desktop) { _ in }
+        #expect(await fixture.pressed == [.month, .today])
+        #expect(await provider.remaining == 0)
+    }
+
+    @Test func changedWindowDuringPauseBlocksDelivery() async throws {
+        let fixture = NavigationFixture(.changedWindow)
+        let run = CalendarNavigation(token: InputInterlock())
+        let provider = NavigationProvider(["10"]) { _ in
+            await MainActor.run {
+                run.setPaused(true, spokenAt: .now)
+                run.setPaused(false, spokenAt: .now)
+            }
+        }
+        do {
+            try await run.navigate(provider: provider, desktop: await fixture.desktop) { _ in }
+            Issue.record("Resumed in a different window")
+        } catch AgentSession.Stop.stale {}
+        #expect(await fixture.pressed.isEmpty)
+    }
+
+    @Test func pauseDuringFinalReadRetiresChoice() async throws {
+        let fixture = NavigationFixture()
+        let run = CalendarNavigation(token: InputInterlock())
+        let desktop = await fixture.pausingBeforeFirstPress(run)
+        let provider = NavigationProvider(["10", "20", "31"])
+        try await run.navigate(provider: provider, desktop: desktop) { _ in }
+        #expect(await fixture.pressed == [.month, .today])
+        #expect(await provider.remaining == 0)
+    }
+
+    @Test func pauseAtDeliveryNeverRetriesAnUncertainPress() async throws {
+        let fixture = NavigationFixture()
+        let run = CalendarNavigation(token: InputInterlock())
+        var desktop = await fixture.desktop
+        let deliver = desktop.press
+        desktop.press = { snapshot, action, token, deadline in
+            try await deliver(snapshot, action, token, deadline)
+            await MainActor.run {
+                run.setPaused(true, spokenAt: .now)
+                run.setPaused(false, spokenAt: .now)
+            }
+            try Task.checkCancellation()
+        }
+        do {
+            try await run.navigate(provider: NavigationProvider(["10"]), desktop: desktop) { _ in }
+            Issue.record("Retried an uncertain delivery")
+        } catch is CancellationError {}
+        #expect(await fixture.pressed == [.month])
+    }
+
+    @Test func repeatedPausesCannotResetStepBudget() async throws {
+        let fixture = NavigationFixture()
+        let run = CalendarNavigation(token: InputInterlock())
+        let provider = NavigationProvider(Array(repeating: "10", count: AgentSession.stepLimit)) { _ in
+            await MainActor.run {
+                run.setPaused(true, spokenAt: .now)
+                run.setPaused(false, spokenAt: .now)
+            }
+        }
+        do {
+            try await run.navigate(provider: provider, desktop: await fixture.desktop) { _ in }
+            Issue.record("Pause reset the step limit")
+        } catch AgentSession.Stop.stepLimit {}
+        #expect(await provider.remaining == 0)
+        #expect(await fixture.pressed.isEmpty)
+    }
+
+    @Test func pausedTaskStillExpires() async throws {
+        let fixture = NavigationFixture()
+        let run = CalendarNavigation(token: InputInterlock(), start: .now - .seconds(89.95))
+        run.setPaused(true, spokenAt: .now)
+        do {
+            try await run.navigate(provider: NavigationProvider([]), desktop: await fixture.desktop) { _ in }
+            Issue.record("Pause extended deadline")
+        } catch AgentSession.Stop.expired {}
+        #expect(await fixture.pressed.isEmpty)
+    }
+
     @Test func takeoverDuringFinalReadPreventsSecondPress() async throws {
         let fixture = NavigationFixture()
         let token = InputInterlock()
@@ -140,8 +255,7 @@ actor NavigationFixture {
             return snapshot
         }
         do {
-            try await CalendarNavigation.navigate(provider: NavigationProvider(["10", "21"]), desktop: desktop,
-                                                  token: token, start: .now) { _ in }
+            try await CalendarNavigation(token: token).navigate(provider: NavigationProvider(["10", "21"]), desktop: desktop) { _ in }
             Issue.record("Takeover was ignored")
         } catch ActionExecutor.Failure.interrupted {}
         #expect(await fixture.pressed == [.month])
@@ -153,8 +267,7 @@ actor NavigationFixture {
         let provider = NavigationProvider([mode], locality: mode == "remote" ? .network(host: "example.com") : .managedLocal)
         let start = ContinuousClock.now - .seconds(mode == "expired" ? 91 : 0)
         do {
-            try await CalendarNavigation.navigate(provider: provider, desktop: await fixture.desktop,
-                                                  token: InputInterlock(), start: start) { _ in }
+            try await CalendarNavigation(token: InputInterlock(), start: start).navigate(provider: provider, desktop: await fixture.desktop) { _ in }
             Issue.record("Unexpected navigation")
         } catch {}
         #expect(await fixture.pressed.isEmpty)

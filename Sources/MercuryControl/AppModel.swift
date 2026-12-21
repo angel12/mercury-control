@@ -826,7 +826,11 @@ final class AppModel {
                 return true
             }
             if let navigation = calendarNavigation {
-                if ["pause", "pause task"].contains(phrase) { navigation.stop() }
+                switch phrase {
+                case "pause", "pause task": navigation.setPaused(true, spokenAt: spokenAt)
+                case "resume", "resume task": navigation.setPaused(false, spokenAt: spokenAt)
+                default: break
+                }
                 return true
             }
             guard let run = voiceSimulation, spokenAt >= run.stageSince else { return true }

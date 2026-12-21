@@ -57,7 +57,8 @@ struct OverlayView: View {
             } else if let navigation = model.calendarNavigation {
                 VStack {
                     Text(navigation.progress).font(.headline)
-                    Text("Say “Mercury, stop task” to interrupt.").font(.caption)
+                    Text(navigation.paused ? "Say “Mercury, resume task” or “Mercury, stop task”." :
+                        "Say “Mercury, pause task” or “Mercury, stop task”.").font(.caption)
                 }
                 .padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
                 .padding(.bottom, 40)

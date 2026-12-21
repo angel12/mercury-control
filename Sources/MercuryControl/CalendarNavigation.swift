@@ -125,8 +125,32 @@ final class CalendarNavigation {
     }
 
     private(set) var progress = "Checking Calendar controls…"
-    let startedAt = ContinuousClock.now
-    private let token = InputInterlock(checkConsole: true)
+    let startedAt: ContinuousClock.Instant
+    private let token: InputInterlock
+
+    init(token: InputInterlock = InputInterlock(checkConsole: true), start: ContinuousClock.Instant = .now) {
+        self.token = token
+        startedAt = start
+    }
+
+    private(set) var paused = false
+    private var transition: ContinuousClock.Instant?
+    private var needsRefresh = false
+    private var delivery: Task<Void, Error>?
+    private var inference: Task<TargetProposal, Error>?
+
+    func setPaused(_ value: Bool, spokenAt: ContinuousClock.Instant) {
+        guard !token.stopped, paused != value, spokenAt >= (transition ?? startedAt) else { return }
+        transition = .now
+        paused = value
+        if value {
+            needsRefresh = true
+            inference?.cancel()
+            delivery?.cancel()
+        }
+        progress = value ? "Calendar navigation paused." : "Rechecking Calendar controls…"
+    }
+
     private var monitor: Any?
     private var worker: Task<Void, Never>?
     private var timer: Task<Void, Never>?
@@ -135,6 +159,8 @@ final class CalendarNavigation {
     func stop(_ message: String = "Calendar navigation stopped.", success: Bool = false) {
         token.interrupt()
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        inference?.cancel()
+        delivery?.cancel()
         worker?.cancel()
         timer?.cancel()
         let completion = finish
@@ -158,7 +184,7 @@ final class CalendarNavigation {
             guard let self, !Task.isCancelled else { return }
             do {
                 try initialToken.check()
-                try await Self.navigate(provider: provider, desktop: Desktop(), token: token, start: startedAt) {
+                try await navigate(provider: provider, desktop: Desktop()) {
                     self.progress = $0
                 }
                 stop("Calendar accepted the navigation commands.", success: true)
@@ -168,10 +194,10 @@ final class CalendarNavigation {
         }
     }
 
-    static func navigate(provider: any ModelProvider, desktop: Desktop, token: InputInterlock,
-                         start: ContinuousClock.Instant, progress: (String) -> Void) async throws {
+    func navigate(provider: any ModelProvider, desktop: Desktop,
+                  progress: (String) -> Void) async throws {
         guard provider.locality == .managedLocal else { throw AgentSession.Stop.failed }
-        var session = AgentSession(start: start)
+        var session = AgentSession(start: startedAt)
         try Task.checkCancellation()
         try token.check()
         try session.check(at: .now)
@@ -186,19 +212,22 @@ final class CalendarNavigation {
                   action != .today || current.buttons[.month]?.selected == true else {
                 throw AgentSession.Stop.stale
             }
-            progress("Calendar · Choosing “\(action.rawValue)”…")
-            let observation = try session.observe(goal: "Press " + action.rawValue, app: "Calendar",
-                                                   buttons: Control.allCases.map(\.rawValue), at: .now)
-            try token.check()
-            let proposal = try await TargetProposal.ask(provider, request: observation.request) { !token.stopped }
-            guard let index = try session.consume(proposal, from: observation, at: .now),
-                  Control.allCases[index] == action else { throw AgentSession.Stop.stalled }
-            let fresh = try await desktop.read()
-            guard current.matches(fresh) else { throw AgentSession.Stop.stale }
+            let fresh = try await confirmChoice(action, current: current, session: &session,
+                                                provider: provider, desktop: desktop, progress: progress)
             try Task.checkCancellation()
             try token.check()
             try session.check(at: .now)
-            try await desktop.press(fresh, action, token, session.deadline)
+            // Once handed to the executor, a press may already have landed.
+            // Never repeat it on resume, even if verification is still pending.
+            let press = Task { [token, deadline = session.deadline] in
+                try Task.checkCancellation()
+                try token.check()
+                try await desktop.press(fresh, action, token, deadline)
+            }
+            delivery = press
+            let outcome = await withTaskCancellationHandler { await press.result } onCancel: { press.cancel() }
+            delivery = nil
+            try outcome.get()
             let settleBy = min(session.deadline, ContinuousClock.now + .seconds(1))
             repeat {
                 try await Task.sleep(for: .milliseconds(100))
@@ -212,5 +241,48 @@ final class CalendarNavigation {
         }
         try token.check()
         try session.check(at: .now)
+    }
+
+    private func confirmChoice(_ action: Control, current: CalendarToolbar, session: inout AgentSession,
+                               provider: any ModelProvider, desktop: Desktop,
+                               progress: (String) -> Void) async throws -> CalendarToolbar {
+        while true {
+            while paused {
+                try token.check()
+                try session.check(at: .now)
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            try Task.checkCancellation()
+            try token.check()
+            try session.check(at: .now)
+            let revision = transition
+            if needsRefresh {
+                let resumed = try await desktop.read()
+                guard current.matches(resumed) else { throw AgentSession.Stop.stale }
+                guard revision == transition else { continue }
+                needsRefresh = false
+                session.correct()
+            }
+            progress("Calendar · Choosing “\(action.rawValue)”…")
+            let observation = try session.observe(goal: "Press " + action.rawValue, app: "Calendar",
+                                                   buttons: Control.allCases.map(\.rawValue), at: .now)
+            try token.check()
+            let task = Task { [token] in
+                try await TargetProposal.ask(provider, request: observation.request) { !token.stopped }
+            }
+            inference = task
+            let result = await withTaskCancellationHandler { await task.result } onCancel: { task.cancel() }
+            inference = nil
+            try Task.checkCancellation()
+            try token.check()
+            guard revision == transition else { continue }
+            let proposal = try result.get()
+            guard let index = try session.consume(proposal, from: observation, at: .now),
+                  Control.allCases[index] == action else { throw AgentSession.Stop.stalled }
+            let fresh = try await desktop.read()
+            guard revision == transition else { continue }
+            guard current.matches(fresh) else { throw AgentSession.Stop.stale }
+            return fresh
+        }
     }
 }

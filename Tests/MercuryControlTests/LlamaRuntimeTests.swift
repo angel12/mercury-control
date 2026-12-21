@@ -312,10 +312,11 @@ import Testing
             simulation.answer(false, id: simulation.generation)
             #expect(simulation.stage == .finished("Invitation declined."))
             let toolbar = NavigationFixture()
-            try await CalendarNavigation.navigate(provider: provider, desktop: await toolbar.desktop,
-                                                  token: InputInterlock(), start: .now) { _ in }
+            let navigation = CalendarNavigation(token: InputInterlock())
+            let desktop = await toolbar.pausingBeforeFirstPress(navigation)
+            try await navigation.navigate(provider: provider, desktop: desktop) { _ in }
             #expect(await toolbar.pressed == [.month, .today])
-            print("Calendar toolbar fixture: Month then Today")
+            print("Calendar toolbar fixture: paused, resumed, Month then Today")
         }
         if testVision {
             try #require(provider.capabilities.contains(.vision))

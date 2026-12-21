@@ -268,7 +268,7 @@ struct ModelSettings: View {
             }
             Section("Calendar navigation · Experimental") {
                 Toggle("Allow voice navigation in Apple Calendar", isOn: $model.calendarNavigationEnabled)
-                Text("With a local model running, focus Calendar and say “Mercury, task show today in month view”. This presses Month and Today in the real Calendar window (English only). Say “Mercury, stop task” to interrupt. No events are edited.").font(.caption)
+                Text("With a local model running, focus Calendar and say “Mercury, task show today in month view”. This presses Month and Today in the real Calendar window (English only). Say “Mercury, pause task”, “Mercury, resume task” or “Mercury, stop task”. No events are edited.").font(.caption)
                 if let navigation = model.calendarNavigation {
                     Button("Stop navigation") { navigation.stop() }
                 }
