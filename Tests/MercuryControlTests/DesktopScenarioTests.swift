@@ -597,7 +597,7 @@ extension DesktopScenarioTests {
         #expect(app.confirmationPrompt == nil)
     }
 
-    @Test(arguments: ["toggle", "draft", "neighbor", "stopAtPress"])
+    @Test(arguments: ["toggle", "draft", "neighbor", "resume", "stopAtPress"])
     func managedChoiceUsesClickApprovalAndSkipsClearMatches(change: String) async {
         let scene = DesktopScene()
         scene.window(1, ["Profile", "Delete draft", "Delete file"])
@@ -615,11 +615,18 @@ extension DesktopScenarioTests {
         #expect(scene.delivered == [1])
         switch change {
         case "toggle": app.useManagedTargets = false
+        case "resume":
+            scene.beforePress = { InputInterlock.current?.interrupt() }
+            await scene.say("yes", to: app)
+            #expect(app.confirmationPrompt?.contains("Paused") == true)
+            scene.beforePress = nil
+            fallthrough
         case "neighbor": scene.window(1, ["Account", "Delete draft", "Delete file"])
         case "stopAtPress": scene.beforePress = { [access = scene.targetAccess] in access.interrupt() }
         default: scene.draft = "changed"
         }
-        await scene.say("yes", to: app)
+        await scene.say(change == "resume" ? "resume" : "yes", to: app)
+        #expect(app.confirmationPrompt == nil)
         #expect(scene.delivered == [1])
     }
 

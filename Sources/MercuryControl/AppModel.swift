@@ -1979,6 +1979,12 @@ final class AppModel {
         }
     }
 
+    private func stillMatches(_ target: ScreenElement, handle: AXHandle, binding: TargetBinding?) async -> Bool {
+        guard let binding else { return await desktop.stillMatches(target, handle: handle) }
+        guard let live = await desktop.snapshot() else { return false }
+        return binding.snapshot.matches(live, candidates: binding.contenders)
+    }
+
     private func press(_ target: ScreenElement, handle: AXHandle, heard text: String,
                        context: ControlContext, binding: TargetBinding?, approvedUntil: ContinuousClock.Instant? = nil) async {
         let voice = voiceContextID
@@ -1990,12 +1996,8 @@ final class AppModel {
         let actionStarted = Date()
         do {
             try Task.checkCancellation()
-            if let binding {
-                guard let live = await desktop.snapshot(), binding.snapshot.matches(live, candidates: binding.contenders)
-                else { throw ActionExecutor.Failure.targetChanged }
-            } else if confirmed {
-                guard await desktop.stillMatches(target, handle: handle) else { throw ActionExecutor.Failure.targetChanged }
-                try Task.checkCancellation()
+            if confirmed || binding != nil {
+                guard await stillMatches(target, handle: handle, binding: binding) else { throw ActionExecutor.Failure.targetChanged }
             }
             try ActionExecutor.checkInput()
             guard let live = await desktop.context(target, handle), context.matches(live),
@@ -2018,7 +2020,7 @@ final class AppModel {
                   !Task.isCancelled else { send(.actionFinished); return }
             askToConfirm(target, risk: "click", heard: text, paused: true) { [weak self] in
                 guard let self else { return }
-                guard await desktop.stillMatches(target, handle: handle), voice == voiceContextID else {
+                guard await stillMatches(target, handle: handle, binding: binding), voice == voiceContextID else {
                     show(Feedback(heard: text, result: "Target changed — cancelled", succeeded: false))
                     send(.actionFinished)
                     return
