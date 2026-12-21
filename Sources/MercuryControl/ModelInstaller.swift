@@ -216,24 +216,29 @@ actor ModelInstaller {
 
     func acquireWeights() throws -> Weights {
         let lock = try lockDirectory()
-        try checkDirectory(installed)
-        let state = status()
-        guard state.installed, let first = catalog.shards.first else { throw Failure.changed }
-        return Weights(model: installed.appending(path: first.name),
-                       projector: state.vision ? installed.appending(path: catalog.projector.name) : nil,
-                       lease: lock)
+        do {
+            try checkDirectory(installed)
+            let state = status()
+            guard state.installed, let first = catalog.shards.first else { throw Failure.changed }
+            return Weights(model: installed.appending(path: first.name),
+                           projector: state.vision ? installed.appending(path: catalog.projector.name) : nil,
+                           lease: lock)
+        } catch {
+            Self.unlock(lock)
+            throw error
+        }
     }
 
     // Release the operation lock explicitly. A concurrently launching helper
     // can briefly hold a duplicate of the descriptor until exec closes it.
-    private func unlock(_ lock: FileHandle) {
+    static func unlock(_ lock: FileHandle) {
         _ = flock(lock.fileDescriptor, LOCK_UN)
         try? lock.close()
     }
 
     func remove() throws {
         let lock = try lockDirectory()
-        defer { unlock(lock) }
+        defer { Self.unlock(lock) }
         for folder in [installed, staging, projectorStage] where fm.fileExists(atPath: folder.path) {
             try fm.removeItem(at: folder)
         }
@@ -241,7 +246,7 @@ actor ModelInstaller {
 
     func install(_ selection: Selection, progress: @Sendable (Int, Int, Bool) async -> Void) async throws {
         let lock = try lockDirectory()
-        defer { unlock(lock) }
+        defer { Self.unlock(lock) }
         active = true
         defer { active = false }
         try Task.checkCancellation()

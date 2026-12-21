@@ -51,7 +51,7 @@ final class AppModel {
     @ObservationIgnored private var voiceGeneration: UInt64 = 0
 
     private var canObserve: Bool {
-        !desktopSession.suspended && !enrolling && activeInput == nil && pendingConfirmation == nil && visualTask == nil && !dictating &&
+        calendarDraft == nil && calendarNavigation == nil && voiceSimulation == nil && !desktopSession.suspended && !enrolling && activeInput == nil && pendingConfirmation == nil && visualTask == nil && !dictating &&
         (pendingSend?.until ?? .distantPast) <= Date() &&
         status != .hearing && status != .thinking && status != .acting
     }
@@ -343,6 +343,8 @@ final class AppModel {
     }
     let permissions = PermissionsModel()
     let s1 = S1Service()
+    // A second hold can start before the first transcript opens a draft.
+    let pendingSpeech = PendingSpeech()
     private let holdKey = HoldKeyMonitor()
     /// Hold-to-talk opens the microphone only while the key is held (and until the last words
     /// are transcribed).
@@ -377,13 +379,19 @@ final class AppModel {
     /// Where the user was looking when they stopped talking — what "this" refers to.
     private var gazeAtSpeechEnd: GazePoint?
 
-    private let speech = SpeechEngine()
+    private let speech: SpeechEngine
     private let microphone = MicrophoneCapture()
     private let executor = ActionExecutor()
     private let injectedDesktop: ClickDesktop?
-    init(desktop: ClickDesktop? = nil, listeningDefaults: UserDefaults = .standard, speaker: SpeakerMatching = SpeakerMatching()) {
+    init(desktop: ClickDesktop? = nil, listeningDefaults: UserDefaults = .standard, speaker: SpeakerMatching = SpeakerMatching(),
+         earlyMatching: Bool = CommandLine.arguments.contains("--speculate")) {
+        self.earlyMatching = earlyMatching
+        speech = SpeechEngine(speculation: earlyMatching)
         self.speaker = speaker
         self.listeningDefaults = listeningDefaults
+        self.calendarDraftEnabled = listeningDefaults.bool(forKey: "calendarDraftEnabled")
+        self.calendarNavigationEnabled = listeningDefaults.bool(forKey: "calendarNavigationEnabled")
+        self.voiceSimulationEnabled = listeningDefaults.bool(forKey: "voiceSimulationEnabled")
         self.requireSpeaker = listeningDefaults.bool(forKey: "requireSpeaker")
         self.allowFollowUps = listeningDefaults.bool(forKey: "requireWakeWord") && listeningDefaults.bool(forKey: "allowFollowUps")
         self.requireWakeWord = listeningDefaults.bool(forKey: "requireWakeWord")
@@ -405,7 +413,10 @@ final class AppModel {
     private var feedbackTask: Task<Void, Never>?
     private var speechEndedAt: Date?
     /// Started when speech begins, so reading the window overlaps with the user still talking.
-    private var snapshotTask: Task<ScreenSnapshot?, Never>?
+    @ObservationIgnored let speculation = Speculator()
+    private let earlyMatching: Bool
+    @ObservationIgnored private var pressureUpdate: Task<Void, Never>?
+    @ObservationIgnored private var pressureSource: DispatchSourceMemoryPressure?
     private var highlightTask: Task<Void, Never>?
     /// Keeps App Nap from throttling timers while listening; otherwise a background menu-bar
     /// app's short sleeps (smooth scrolling, debounces) stretch into seconds.
@@ -428,8 +439,6 @@ final class AppModel {
             mcp.disconnect()
             releaseTask?.cancel()
             holdActive = false
-            snapshotTask?.cancel()
-            snapshotTask = nil
             highlightTask?.cancel()
             highlight = nil
             if status == .hearing { send(.speechEnded) }
@@ -463,7 +472,12 @@ final class AppModel {
     @ObservationIgnored private var voiceContextID = UUID()
 
     private func resetVoiceContext() {
+        speculation.discard()
         voiceContextID = UUID()
+        calendarDraft?.stop()
+        pendingSpeech.reset()
+        voiceSimulation?.stop()
+        calendarNavigation?.stop()
         cancelEnrollment()
         if let action = mcpAction { finishMCP(id: action.id, state: .cancelled) }
         cancelVisualWork()
@@ -495,7 +509,7 @@ final class AppModel {
         }
         let previous = status
         status = status.applying(event)
-        if case .failed = event { wakeSession.close() }
+        if case .failed = event { wakeSession.close(); calendarDraft?.stop(); voiceSimulation?.stop(); calendarNavigation?.stop() }
         if status.isMuted && !previous.isMuted { resetVoiceContext() }
         if previous.isMuted != status.isMuted {
             session.changedMute(to: status.isMuted, at: Date())
@@ -537,13 +551,17 @@ final class AppModel {
             updateMicrophone() // opens the mic now; Bluetooth headsets take ~0.5 s to switch
             let id = UUID()
             holdID = id
+            pendingSpeech.begin(id)
             Task { [speechReset] in
                 await speechReset?.value
-                guard holdActive, holdID == id, desktopSession.available else { return }
+                guard holdActive, holdID == id, desktopSession.available else {
+                    pendingSpeech.resolve(id)
+                    return
+                }
                 await speech.beginHold(id, at: pressedAt)
             }
             send(.speechStarted)
-            prefetchSnapshot()
+            prefetchSnapshot(id: id)
         case .ended:
             let id = holdID
             releaseTask = Task {
@@ -557,19 +575,36 @@ final class AppModel {
             }
         case .cancelled:
             let id = holdID
+            pendingSpeech.resolve(id)
             releaseTask = Task {
                 await speech.cancelHold(id)
                 guard !Task.isCancelled else { return }
                 holdActive = false
                 updateMicrophone()
             }
-            snapshotTask = nil
+            speculation.discard()
             send(.speechEnded)
             send(.actionFinished)
         }
     }
 
     func start() {
+        if earlyMatching {
+            let pressure = DispatchSource.makeMemoryPressureSource(eventMask: [.normal, .warning, .critical], queue: .main)
+            pressureSource = pressure
+            pressure.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, let event = self.pressureSource?.data else { return }
+                    let limited = !event.intersection([.warning, .critical]).isEmpty
+                    self.speculation.pressure(limited)
+                    self.pressureUpdate = Task { [previous = self.pressureUpdate, speech = self.speech] in
+                        await previous?.value
+                        await speech.setSpeculation(!limited)
+                    }
+                }
+            }
+            pressure.resume()
+        }
         LlamaServerRuntime.shared.visualAccessChanged = { [weak self] in self?.invalidateVisualAccess() }
         deviceObserver = NotificationCenter.default.addObserver(forName: AVCaptureDevice.wasConnectedNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.retryMicrophone() }
@@ -681,29 +716,56 @@ final class AppModel {
 
     // MARK: - Speech → action
 
-    private func handle(_ event: SpeechEngine.Event) async {
+    func handle(_ event: SpeechEngine.Event) async {
+        // A console check can fail before a desktop notification resets voice state.
+        // Retire even dropped results, but keep accepted speech pending through routing.
+        defer {
+            switch event {
+            case .transcript(_, _, _, let id, _, _), .failed(_, let id), .discarded(let id): pendingSpeech.resolve(id)
+            default: break
+            }
+        }
         guard !enrolling, desktopSession.available else { return }
         switch event {
-        case .speechStarted:
+        case .discarded(let id):
+            if speculation.utterance == id { speculation.discard() }
+            if pendingSpeech.latest == id, status == .hearing {
+                send(.speechEnded)
+                send(.actionFinished)
+            }
+        case .speechStarted(let id):
+            pendingSpeech.begin(id)
             send(.speechStarted)
-            prefetchSnapshot()
+            prefetchSnapshot(id: id)
+        case .partial(let raw, let id):
+            guard earlyMatching, speculation.utterance == id, !status.isMuted, !dictating, pendingConfirmation == nil,
+                  pendingSend == nil, calendarDraft == nil, voiceSimulation == nil, calendarNavigation == nil else { return }
+            let text: String
+            if requireWakeWord && listeningMode == .alwaysOn {
+                guard case .command(let body) = WakeWord.match(raw) else { return }
+                text = body
+            } else { text = raw }
+            speculation.prepare(text, id: id, mode: desktop.scoring()?.1 ?? .off)
         case .speechEnded:
             gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
             send(.speechEnded)
-        case .failed(let message):
+        case .failed(let message, let id):
             log.error(message)
+            if let active = pendingSpeech.latest, active != id { return }
+            speculation.discard()
             send(.failed(message))
         case .simulated(let text):
             guard pendingConfirmation?.requiresVoice != true else { return }
             send(.speechStarted)
-            prefetchSnapshot()
+            let id = UUID()
+            prefetchSnapshot(id: id)
             gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
             send(.speechEnded)
             speechEndedAt = Date()
-            await perform(text)
+            await perform(text, utterance: id)
         case .transcript(let text, let seconds, let endedAt, let utterance, let spokenAt, let speaker):
             guard session.accepts(endedAt: endedAt, capturedAt: spokenAt) else {
-                snapshotTask = nil
+                if speculation.utterance == utterance { speculation.discard() }
                 send(.actionFinished)
                 return
             }
@@ -714,6 +776,7 @@ final class AppModel {
     }
 
     private func perform(_ heard: String, utterance: UUID = UUID(), spokenAt: ContinuousClock.Instant? = nil, speaker: WakeSession.Speaker = .unchecked) async {
+        defer { if speculation.utterance == utterance { speculation.discard() } }
         guard !heard.isEmpty else {
             send(.actionFinished) // noise, a cough, etc.
             return
@@ -732,8 +795,211 @@ final class AppModel {
             let addressed: Bool
             if case .command = WakeWord.match(heard) { addressed = true }
             else { addressed = !requireWakeWord || listeningMode == .holdToTalk }
-            await dispatchAcceptedTranscript(text, addressedVoice: spokenAt != nil && addressed, spokenAt: spokenAt)
+            await dispatchAcceptedTranscript(text, addressedVoice: spokenAt != nil && addressed, spokenAt: spokenAt, utterance: utterance)
         }
+    }
+
+    var voiceSimulationEnabled: Bool {
+        didSet {
+            listeningDefaults.set(voiceSimulationEnabled, forKey: "voiceSimulationEnabled")
+            session.invalidateEarlierSpeech(at: Date())
+            if !voiceSimulationEnabled { voiceSimulation?.stop() }
+        }
+    }
+    private(set) var calendarDraft: CalendarDraftReview?
+    var calendarDraftEnabled: Bool {
+        didSet {
+            listeningDefaults.set(calendarDraftEnabled, forKey: "calendarDraftEnabled")
+            session.invalidateEarlierSpeech(at: Date())
+            if !calendarDraftEnabled { calendarDraft?.stop() }
+        }
+    }
+    var calendarNavigationEnabled: Bool {
+        didSet {
+            listeningDefaults.set(calendarNavigationEnabled, forKey: "calendarNavigationEnabled")
+            session.invalidateEarlierSpeech(at: Date())
+            if !calendarNavigationEnabled {
+                calendarNavigation?.stop()
+                if calendarDraft?.openingCalendar == true { calendarDraft?.stop() }
+            }
+        }
+    }
+    private(set) var calendarNavigation: CalendarNavigation?
+    var simulationSheetPresented = false
+    private(set) var voiceSimulation: CalendarSimulation?
+    @ObservationIgnored var simulationProvider: @MainActor () throws -> any ModelProvider = {
+        try LlamaServerRuntime.shared.provider()
+    }
+
+    // While a task owns speech, even an unrecognized reply stays out of desktop routing.
+    func routeVoiceTask(_ text: String, addressedVoice: Bool,
+                                 spokenAt: ContinuousClock.Instant?) -> Bool {
+        guard calendarDraftEnabled || calendarDraft != nil || calendarNavigationEnabled || calendarNavigation != nil || voiceSimulation != nil ||
+              text.localizedCaseInsensitiveContains("task") ||
+              text.localizedCaseInsensitiveContains("simulation") else { return false }
+        // With wake filtering off the incoming text still includes the wake phrase.
+        let body: String
+        let eligible: Bool
+        if case .command(let command) = WakeWord.match(text) {
+            body = command
+            eligible = addressedVoice
+        } else {
+            body = text
+            eligible = addressedVoice && (requireWakeWord || listeningMode == .holdToTalk)
+        }
+        let words = CommandParser.normalizedWords(body)
+        let phrase = words.joined(separator: " ")
+        if let started = calendarDraft?.draft.startedAt ?? calendarNavigation?.startedAt ?? voiceSimulation?.startedAt {
+            wakeSession.close()
+            // Stop and mute belong to the whole run, even if a step finished mid-speech.
+            guard eligible, let spokenAt, spokenAt >= started else { return true }
+            if CommandParser.parse(body, plugins: []) == .mute {
+                if !status.isMuted { send(.toggleMute) }
+                return true
+            }
+            if ["stop", "cancel", "stop task", "cancel task"].contains(phrase) {
+                calendarDraft?.stop()
+                voiceSimulation?.stop()
+                calendarNavigation?.stop()
+                return true
+            }
+            if let calendarDraft {
+                calendarDraft.handle(phrase, spokenAt: spokenAt)
+                return true
+            }
+            if let navigation = calendarNavigation {
+                switch phrase {
+                case "pause", "pause task": navigation.setPaused(true, spokenAt: spokenAt)
+                case "resume", "resume task": navigation.setPaused(false, spokenAt: spokenAt)
+                default:
+                    if let mode = CalendarToolbar.ViewMode.correction(phrase) {
+                        navigation.changeView(mode, spokenAt: spokenAt)
+                    }
+                }
+                return true
+            }
+            guard let run = voiceSimulation else { return true }
+            let correction = phrase == "change time" || phrase == "change recipient"
+            guard spokenAt >= (correction ? run.correctionSince : run.stageSince) else { return true }
+            switch phrase {
+            case "pause", "pause task": run.pause()
+            case "resume", "resume task": run.resume()
+            case "change recipient": run.changeRecipient()
+            case "change time": run.changeTime()
+            case "approve simulation": run.answer(true, id: run.generation)
+            case "decline", "no": run.answer(false, id: run.generation)
+            default:
+                if let name = CalendarSimulation.names.first(where: { $0.lowercased() == phrase }) {
+                    run.choose(name)
+                } else if let time = CalendarSimulation.LunchTime(phrase: phrase) {
+                    run.chooseTime(time)
+                }
+            }
+            return true
+        }
+        // A delayed task control must never resolve to a desktop click.
+        if (calendarDraftEnabled && CalendarDraft.Correction(phrase) != nil) ||
+            (calendarNavigationEnabled && CalendarToolbar.ViewMode.correction(phrase) != nil) ||
+            (words.contains("simulation") && SpeechEngine.containsApproval(words)) ||
+            ((calendarDraftEnabled || voiceSimulationEnabled || calendarNavigationEnabled) && ["stop task", "pause task", "resume task", "cancel task"].contains(phrase)) {
+            return true
+        }
+        let requestedTime = CalendarSimulation.LunchTime.requested(in: phrase)
+        let openCalendar = words.starts(with: ["task", "open", "calendar"])
+        let schedule = ["task", "open", "calendar", "and", "schedule"]
+        let launchDraft = words.starts(with: schedule)
+        let navigate = (openCalendar && !launchDraft) || words.starts(with: ["task", "show", "today"])
+        let prefix = openCalendar ? "task open calendar and show today in " : "task show today in "
+        let mode = CalendarToolbar.ViewMode.allCases.first { phrase == prefix + $0.rawValue.lowercased() + " view" }
+        let drafting = launchDraft || words.starts(with: ["task", "draft"])
+        let simulating = words.starts(with: ["task", "simulate"])
+        guard drafting || navigate || simulating else {
+            return false
+        }
+        wakeSession.close()
+        guard eligible, spokenAt != nil, !status.isMuted, !desktopSession.suspended else { return true }
+        let refusal: String?
+        if drafting && !calendarDraftEnabled { refusal = "Enable Calendar drafts in Settings → Models." }
+        else if (navigate || launchDraft) && !calendarNavigationEnabled { refusal = "Enable Calendar navigation in Settings → Models." }
+        else if simulating && !voiceSimulationEnabled { refusal = "Enable voice simulation in Settings → Models." }
+        else if simulationSheetPresented { refusal = "Close the Calendar simulation in Settings first." }
+        else if pendingSend != nil || pendingConfirmation != nil { refusal = "Finish the pending request first." }
+        else if navigate && mode == nil { refusal = "Say “Mercury, \(prefix)month view” or use day or week view." }
+        else if simulating && requestedTime == nil { refusal = "Say “Mercury, task simulate lunch with Sam”." }
+        else { refusal = nil }
+        if let refusal {
+            show(Feedback(heard: "", result: refusal, succeeded: false))
+            return true
+        }
+        if drafting {
+            let request = launchDraft ? ["task", "draft"] + words.dropFirst(schedule.count) : words
+            guard let draft = CalendarDraft(words: request) else {
+                show(Feedback(heard: "", result: "Say “Mercury, task draft lunch with Sam tomorrow”. You can add “at noon” or “at one PM”.", succeeded: false))
+                return true
+            }
+            let review = CalendarDraftReview(draft, speech: pendingSpeech) { [weak self] outcome in
+                guard let self else { return }
+                calendarDraft = nil
+                session.invalidateEarlierSpeech(at: Date())
+                wakeSession.close()
+                let message = switch outcome {
+                case .needsAccessibility: "Allow Mercury Control in System Settings → Privacy & Security → Accessibility."
+                case .activationFailed: "Couldn’t bring Apple Calendar forward. Open it and try again."
+                case .discarded: "Calendar draft discarded."
+                case .exported: "Calendar file exported. No invitations sent."
+                case .added: "Event added to Calendar. No invitations sent."
+                case .uncertain: "Couldn’t confirm the save. Check Calendar before trying again."
+                }
+                show(Feedback(heard: "", result: message, succeeded: outcome == .exported || outcome == .added))
+            }
+            calendarDraft = review
+            if launchDraft {
+                guard let token = InputInterlock.current,
+                      injectedDesktop == nil || injectedDesktop?.calendar?.desktop.open != nil else {
+                    review.stop()
+                    return true
+                }
+                review.openCalendar(initialToken: token, fixture: injectedDesktop?.calendar?.desktop.open)
+            }
+            return true
+        }
+        if navigate, let mode {
+            let fixture = injectedDesktop?.calendar
+            guard let token = InputInterlock.current, (try? token.check()) != nil,
+                  fixture != nil || (injectedDesktop == nil && desktopSession.available &&
+                    (openCalendar || NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.iCal")) else {
+                show(Feedback(heard: "", result: "Focus Apple Calendar and check Accessibility access.", succeeded: false))
+                return true
+            }
+            guard let provider = fixture?.provider ?? (try? LlamaServerRuntime.shared.provider()) else {
+                show(Feedback(heard: "", result: "Start a local model in Settings → Models first.", succeeded: false))
+                return true
+            }
+            let task = CalendarNavigation(mode: mode, token: InputInterlock(checkConsole: fixture == nil))
+            calendarNavigation = task
+            task.start(provider: provider, initialToken: token, openCalendar: openCalendar,
+                       fixture: fixture?.desktop) { [weak self, weak task] message, success in
+                guard let self, let task, calendarNavigation === task else { return }
+                calendarNavigation = nil
+                session.invalidateEarlierSpeech(at: Date())
+                wakeSession.close()
+                show(Feedback(heard: "", result: message, succeeded: success))
+            }
+            return true
+        }
+        guard let requestedTime else { return true }
+        let run = CalendarSimulation(time: requestedTime)
+        voiceSimulation = run
+        run.onFinish = { [weak self, weak run] message in
+            guard let self, let run, voiceSimulation === run else { return }
+            voiceSimulation = nil
+            session.invalidateEarlierSpeech(at: Date())
+            wakeSession.close()
+            show(Feedback(heard: "", result: message, succeeded: run.session.stopped == .completed))
+        }
+        do { run.start(try simulationProvider()) }
+        catch { run.stop("Start a local model in Settings → Models first.", reason: .failed) }
+        return true
     }
 
     static func mcpApprovalAttempt(_ heard: String, hold: Bool) -> (text: String, addressed: Bool)? {
@@ -749,10 +1015,14 @@ final class AppModel {
     /// Scenarios enter after speech eligibility, before parsing. Never let an
     /// unsupported fixture command fall through to the real keyboard or apps.
     func dispatchAcceptedTranscript(_ text: String, addressedVoice: Bool = false,
-                                    spokenAt: ContinuousClock.Instant? = nil) async {
+                                    spokenAt: ContinuousClock.Instant? = nil, utterance: UUID? = nil) async {
         voiceGeneration &+= 1
         activeInput = InputInterlock.current
         defer { activeInput = nil }
+        if !dictating, routeVoiceTask(text, addressedVoice: addressedVoice, spokenAt: spokenAt) {
+            send(.actionFinished)
+            return
+        }
         if !dictating {
             let phrase = CommandParser.normalizedWords(text).joined(separator: " ")
             if let action = mcpAction, pendingConfirmation?.mcpID == action.id,
@@ -848,7 +1118,7 @@ final class AppModel {
         case .otherWindow(let app):
             await focusOtherWindow(app: app, heard: text)
         case .quitApp(let name):
-            await quitApp(name, heard: text)
+            await quitApp(name, heard: text, utterance: utterance)
         case .startDictation:
             wakeSession.close()
             dictating = true
@@ -883,10 +1153,9 @@ final class AppModel {
         case .other where ConfirmationGate.decide(text, deadline: nil, isUnrecognized: true) == .ignoreReply:
             // A stray "yes" / "no" (nothing to confirm) is conversation, not a click target.
             log.info("Nothing to confirm")
-            snapshotTask = nil
             send(.actionFinished)
         case .other:
-            await performOnScreen(text, visualRequest: addressedVoice ? spokenAt : nil)
+            await performOnScreen(text, visualRequest: addressedVoice ? spokenAt : nil, utterance: utterance)
         case .clickGaze:
             await performGazeClick(text)
         case .focusGazeWindow:
@@ -926,11 +1195,11 @@ final class AppModel {
 
     /// "Quit Discord" / "close Discord". Apps still get to ask about unsaved work (this is the
     /// normal ⌘Q quit, not a force quit). Not a running app → maybe an on-screen "close" control.
-    private func quitApp(_ name: String, heard text: String) async {
+    private func quitApp(_ name: String, heard text: String, utterance: UUID?) async {
         let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
         let matches = running.filter { CommandParser.matchesQuitTarget(name, appName: $0.localizedName ?? "") }
         guard matches.count == 1, let app = matches.first else {
-            await performOnScreen(text)
+            await performOnScreen(text, utterance: utterance)
             return
         }
         let appName = app.localizedName ?? name
@@ -1381,7 +1650,10 @@ final class AppModel {
 
     // MARK: - On-screen elements
 
-    private func prefetchSnapshot() {
+    private func prefetchSnapshot(id: UUID) {
+        speculation.discard()
+        guard !speculation.underPressure else { return }
+        guard calendarDraft == nil, voiceSimulation == nil, calendarNavigation == nil else { return }
         let appNames = NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy == .regular }
             .compactMap(\.localizedName)
@@ -1390,11 +1662,14 @@ final class AppModel {
             Task { await speech.prepareVocabulary(Self.vocabulary(appNames: appNames, labels: [])) }
             return
         }
-        let task = Task.detached { await ElementCollector.snapshot() }
-        snapshotTask = task
+        // Before routing, avoid adding private Calendar content to speech vocabulary.
+        // Ordinary desktop commands can still request a fresh snapshot after routing.
+        let task = Task.detached { await ElementCollector.snapshot(excludingBundleID: "com.apple.iCal") }
+        speculation.begin(id, snapshot: task)
         // Once the window is read, bias the transcript toward what's on screen.
         Task.detached {
             let labels = await task.value?.elements.map(\.label) ?? []
+            guard !task.isCancelled else { return }
             await speech.prepareVocabulary(Self.vocabulary(appNames: appNames, labels: labels))
         }
     }
@@ -1420,10 +1695,9 @@ final class AppModel {
     /// More words than any element label a person would say: background speech, not a command.
     private static let maxTargetWords = 14
 
-    private func performOnScreen(_ text: String, visualRequest: ContinuousClock.Instant? = nil) async {
+    private func performOnScreen(_ text: String, visualRequest: ContinuousClock.Instant? = nil, utterance: UUID?) async {
         if CommandParser.normalizedWords(text).count > Self.maxTargetWords {
             log.info("Ignored: too long to be a command (\(CommandParser.normalizedWords(text).count) words)")
-            snapshotTask = nil
             send(.actionFinished)
             return
         }
@@ -1433,8 +1707,7 @@ final class AppModel {
             return
         }
         let originalSession = desktopSession.generation
-        let prefetch = snapshotTask
-        snapshotTask = nil
+        let prefetch = !earlyMatching && speculation.utterance == utterance ? speculation.snapshot : nil
         var snapshot = await prefetch?.value
         guard desktopSession.matches(originalSession) else { return }
         if snapshot == nil || Date().timeIntervalSince(snapshot!.takenAt) > 5 {
@@ -1448,7 +1721,13 @@ final class AppModel {
         let elements = snapshot.elements
         let resolveStarted = Date()
         let windowFrame = snapshot.windowFrame
-        let candidates = await Task.detached { ElementResolver.resolve(text, in: elements, window: windowFrame) }.value
+        guard desktopSession.matches(originalSession) else { return }
+        let prepared = (earlyMatching ? utterance : nil).flatMap {
+            speculation.consume(text, id: $0, live: snapshot, mode: desktop.scoring()?.1 ?? .off)
+        }
+        let candidates: [Resolution]
+        if let prepared { candidates = prepared.candidates }
+        else { candidates = await Task.detached { ElementResolver.resolve(text, in: elements, window: windowFrame) }.value }
         log.info("Read \(elements.count) elements from \(snapshot.appName) in \(Int(snapshot.duration * 1000)) ms; matched in \(Int(Date().timeIntervalSince(resolveStarted) * 1000)) ms")
         for candidate in candidates.prefix(3) {
             let anchor = candidate.anchor.map { " near “\($0.label)”" } ?? ""
@@ -1475,7 +1754,7 @@ final class AppModel {
                 return
             }
         }
-        guard let target = await chooseTarget(text, candidates: candidates, snapshot: snapshot) else { return }
+        guard let target = await chooseTarget(text, candidates: candidates, snapshot: snapshot, prepared: prepared?.request) else { return }
         guard desktopSession.matches(originalSession) else { return }
         await act(on: target, handle: snapshot.handles[target.id], heard: text)
     }
@@ -1760,7 +2039,6 @@ final class AppModel {
         case .needsWakeWord: show(Feedback(heard: text, result: "Say “Mercury, start dictation” to keep typing", succeeded: false))
         case .ignore: break
         }
-        snapshotTask = nil
         send(.actionFinished)
         return nil
     }
@@ -1804,11 +2082,9 @@ final class AppModel {
             return
         }
         let originalSession = desktopSession.generation
-        let prefetch = snapshotTask
-        snapshotTask = nil
-        var snapshot = await prefetch?.value
+        // Gaze is sampled at speech end. Controls may have moved since speech started.
+        let snapshot = await desktop.snapshot()
         guard desktopSession.matches(originalSession) else { return }
-        if snapshot == nil { snapshot = await ElementCollector.snapshot() }
         guard let snapshot, let target = Arbiter.elementAtGaze(snapshot.elements, gaze: gazePoint) else {
             log.info("Gaze click: nothing clickable near \(gazePoint.point) (radius \(Int(gazePoint.radius)))")
             show(Feedback(heard: text, result: "Nothing clickable where you're looking", succeeded: false))
@@ -1822,7 +2098,7 @@ final class AppModel {
 
     /// The matcher's pick when it's clear; otherwise Cua S1 breaks the tie (if installed and
     /// ready), falling back to the matcher if S1 is slow or fails. Nil means "don't act".
-    private func chooseTarget(_ text: String, candidates: [Resolution], snapshot: ScreenSnapshot) async -> ScreenElement? {
+    private func chooseTarget(_ text: String, candidates: [Resolution], snapshot: ScreenSnapshot, prepared: Arbiter.Request? = nil) async -> ScreenElement? {
         if let top = candidates.first, Arbiter.isLooseGuess(text, topScore: top.score) {
             log.info(String(format: "Short phrase without a verb matched too loosely (%.2f)", top.score))
             show(Feedback(heard: text, result: "Not sure what you meant — say “click …” to click it", succeeded: false))
@@ -1848,7 +2124,7 @@ final class AppModel {
                 log.info("Ambiguous; scorer inactive, using matcher's pick “\(matcherPick.label)”")
                 return matcherPick
             }
-            let request = Arbiter.request(goal: text, app: snapshot.appName, contenders: contenders, screen: snapshot.elements)
+            let request = prepared ?? Arbiter.request(goal: text, app: snapshot.appName, contenders: contenders, screen: snapshot.elements)
             if mode == .shadow {
                 shadowCheck(request, scorer: scorer, contenders: contenders, matcherPick: matcherPick)
                 return matcherPick

@@ -34,6 +34,31 @@ Each row is an independently reviewable change or a series of small PRs. Work wi
 | 4 | [#74](https://github.com/angel12/mercury-control/issues/74) Run an explicit task in simulation, then in a real app | Require #79, #72 and #73. Start with Accessibility only. Vision and managed weights are optional. |
 | 4 | Finish #75 speculation and #76 regression coverage | Compare against the non-speculative baseline and exercise stalled #74 tasks. |
 
+## Wave 4 verification
+
+The Calendar task has three distinct paths. The local model can navigate Day, Week and Month with Accessibility. Scheduling uses a fixed grammar, an editable draft and a local Create Event button. The name is title text only. Recipient selection and invitation approval use fictional contacts in simulation. Mercury cannot send actual invitations.
+
+| Check | Evidence on the 64 GiB M4 Max |
+|---|---|
+| Scheduling and interruption (#74) | The signed app brought Calendar forward. A separate live test created, verified and removed one event. Keyboard input in Mercury and Calendar discarded the draft during a deliberately prolonged activation. These runs entered after speech recognition. |
+| Local speech and planning (#74) | Synthesized speech passed through cached Parakeet, the wake gate, time correction and stop against a simulated desktop. Managed Qwen3.5 9B revised a simulated invitation and completed Day, Week and Month navigation after pause and resume against a fake toolbar. In a separate eight-scene comparison it chose six correct targets, skipped one correctly and chose one wrong target. |
+| Early matching (#75) | A repeat of the [synthetic benchmark](../README.md#experimental-early-matching) measured median/p95 of 64.1/73.4 ms off and 53.9/66.3 ms on, with peak process footprints of 55.3 and 59.4 MB respectively. All 30 enabled runs reused preparation. Early matching remains opt-in. |
+| Regression coverage (#76) | Run `swift test` for deterministic scenarios, including interrupted launches, wrong recipients, stale approvals, repeated proposals and unexpected input. The [Calendar checks](../README.md#local-calendar-drafts) describe the additional speech test. |
+
+### Live Calendar verification, 20 December 2026
+
+The following checks used temporary test harnesses on the same Mac. The default suite never opens the microphone or presses Calendar controls.
+
+- **Microphone and draft.** A signed build captured three prompted commands through the default microphone and ran cached Parakeet Ultra and the wake gate. The combined scheduling command activated Calendar and prepared lunch for noon. The correction to 1 PM matched on the third attempt. It invalidated the pending confirmation, and invoking that stale confirmation produced zero writes. “Stop task” discarded the draft. This used timed recording windows and an in-memory event writer. It did not test continuous listening or send an invitation.
+- **Real toolbar.** Managed Qwen3.5 9B selected Day, Week and Month in that order, each followed by Today. Calendar accepted all six Accessibility presses. Fresh reads confirmed the requested views. Calendar showed December 20 in Day view and December 2026 in Week and Month views. The original Month view was restored. Mercury itself checks view selection, not the displayed date.
+- **Physical takeover.** A signed build held a real model reply for Day before returning it to the navigation task. Moving the mouse over Calendar stopped the task. The provider then returned the delayed reply and Calendar remained in Month view. This exercised AppKit input monitoring in the running app. The command-line runner alone gave no reliable takeover result.
+
+### Repeat the live checks
+
+1. Use a disposable calendar and note the current view. Verify that the combined scheduling command reaches review and that a correction invalidates a pending confirmation. Discard the draft.
+2. With the managed model ready, request each view and Today. Check the displayed date and view in Calendar. Restore the original view.
+3. Move the mouse or click in Mercury during inference. Verify that no later control is pressed, even after the model replies.
+
 ## Shared execution contract
 
 1. **Separate speech intake from work.** In [AppModel.start](../Sources/MercuryControl/AppModel.swift), the speech stream awaits `handle`, which awaits `perform`. Move long-running work into one owned task. Have a main-actor coordinator accept short events from speech, simulation, local UI and MCP. Carry a request ID, source, generation and deadline. Preserve the existing transcript session check, dictation order, plugin precedence and wake rules. Serialize ordinary voice requests in order and return busy for competing MCP execution. Expire queued work when its context changes.

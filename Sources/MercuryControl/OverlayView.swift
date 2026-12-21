@@ -54,6 +54,49 @@ struct OverlayView: View {
                     .clipped()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: above ? .top : .bottom)
                 }
+            } else if let review = model.calendarDraft {
+                VStack(spacing: 5) {
+                    if review.draft.paused {
+                        Text("Calendar draft paused").font(.headline)
+                        Text("Say “Mercury, resume task”. The 90-second timer is still running.")
+                    } else if review.openingCalendar {
+                        Text("Opening Apple Calendar…").font(.headline)
+                    } else if review.draft.start == nil {
+                        Text("What time is lunch?").font(.headline)
+                        Text("Say “Mercury, set time to noon” or “Mercury, set time to one PM”.")
+                    } else {
+                        Text("Calendar draft ready").font(.headline)
+                        Text("Mercury menu → Review Calendar draft… to add or export within 90 seconds.")
+                    }
+                    Text(review.draft.paused ? "Say “Mercury, stop task” to discard." :
+                         "Say “Mercury, pause task” to pause or “Mercury, stop task” to discard.").font(.caption)
+                }
+                .padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .padding(.bottom, 40)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            } else if let navigation = model.calendarNavigation {
+                VStack {
+                    Text("\(navigation.mode.rawValue) view · \(navigation.progress)").font(.headline)
+                    if !navigation.sendingToday {
+                        let alternative = navigation.mode == .week ? "day" : "week"
+                        Text("Say “Mercury, change to \(alternative) view”.").font(.caption)
+                    }
+                    Text(navigation.paused ? "Say “Mercury, resume task” or “Mercury, stop task”." :
+                        "Say “Mercury, pause task” or “Mercury, stop task”.").font(.caption)
+                }
+                .padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .padding(.bottom, 40)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            } else if let task = model.voiceSimulation {
+                VStack(spacing: 5) {
+                    Text("Calendar simulation · Step \(task.session.steps) of \(AgentSession.stepLimit)").font(.headline)
+                    Text(task.voicePrompt)
+                    Text(model.listeningMode == .alwaysOn ? "Start replies with “Mercury”. Say “Mercury, stop task” to exit." : "Hold to reply. Say “stop task” to exit.")
+                        .font(.caption)
+                }
+                .padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .padding(.bottom, 40)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             } else if model.followUpSeconds != nil {
                 TimelineView(.periodic(from: .now, by: 0.25)) { _ in
                     if let seconds = model.followUpSeconds {

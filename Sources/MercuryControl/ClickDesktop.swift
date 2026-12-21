@@ -14,6 +14,7 @@ struct ClickDesktop {
     var confirmRiskyClicks: () -> Bool
     var now: () -> ContinuousClock.Instant = { .now }
     var waitUntil: (ContinuousClock.Instant) async throws -> Void = { try await Task.sleep(until: $0, clock: .continuous) }
+    var calendar: (desktop: CalendarNavigation.Desktop, provider: any ModelProvider)?
     var preview: Duration = .milliseconds(150)
 
     /// AX can reuse a button in place. A previous approval only applies to

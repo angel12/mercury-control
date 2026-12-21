@@ -118,7 +118,12 @@ import Testing
         #expect(files.model.lastPathComponent == "a")
         #expect(files.projector?.lastPathComponent == "vision")
         await #expect(throws: ModelInstaller.Failure.busy) { try await model.remove() }
-        try files.lease?.close()
+        // Model a concurrently launched child holding a duplicate until exec.
+        let lease = try #require(files.lease)
+        let duplicate = dup(lease.fileDescriptor)
+        try #require(duplicate >= 0)
+        defer { close(duplicate) }
+        ModelInstaller.unlock(lease)
         try await model.remove()
     }
 
@@ -149,7 +154,7 @@ import Testing
         try await second.install(.text) { _,_,_ in }
         try await second.remove()
         let files = try await first.acquireWeights()
-        defer { try? files.lease?.close() }
+        defer { if let lease = files.lease { ModelInstaller.unlock(lease) } }
         #expect(files.model.lastPathComponent == "a")
         #expect(files.projector?.lastPathComponent == "vision")
     }

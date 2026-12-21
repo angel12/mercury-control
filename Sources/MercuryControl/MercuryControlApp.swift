@@ -237,6 +237,9 @@ private struct MenuContent: View {
             Toggle("Show Gaze Dot", isOn: Binding(get: { gazeDot.visible }, set: { gazeDot.visible = $0 }))
         }
         Divider()
+        if model.calendarDraft != nil {
+            Button("Review Calendar draft…") { showSettings(.models) }
+        }
         Button("Recent Actions…") { showSettings(.history) }
         Button("Settings…") { showSettings(.general) }
             .keyboardShortcut(",")

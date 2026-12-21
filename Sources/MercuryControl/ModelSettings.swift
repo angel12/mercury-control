@@ -102,6 +102,7 @@ extension LlamaServerRuntime {
 struct ModelSettings: View {
     let s1: S1Service
     let permissions: PermissionsModel
+    @Bindable var model: AppModel
     private let runtime = LlamaServerRuntime.shared
     @State private var report = ""
     @State private var advice = ""
@@ -152,6 +153,56 @@ struct ModelSettings: View {
 
     var body: some View {
         Form {
+            if let review = model.calendarDraft {
+                Section("Review Calendar draft") {
+                    let revision = review.draft.revision
+                    Text(review.draft.summary).font(.headline)
+                    let paused = review.draft.paused
+                    if paused {
+                        Text("Draft paused. The original 90-second deadline still applies.")
+                    } else if review.openingCalendar {
+                        Text("Opening Apple Calendar…")
+                    } else if review.draft.start == nil {
+                        Text("Say “Mercury, set time to noon” or “Mercury, set time to one PM”.")
+                    }
+                    if !paused {
+                        Text("To revise, say “Mercury, change name to Alex”, “Mercury, remove name”, “Mercury, change time to one PM” or “Mercury, make it 30 minutes”.").font(.caption)
+                    }
+                    switch review.calendarStep {
+                    case .idle:
+                        Text("Add a new event without attendees, or export a file without Calendar access.").font(.caption)
+                        HStack {
+                            Button("Add to Calendar…") {
+                                review.prepareCalendar(revision: revision, using: .live(deadline: review.draft.deadline))
+                            }
+                            Button("Export .ics…") { review.export(revision: revision) }
+                        }
+                        .disabled(!review.canExport)
+                    case .requesting:
+                        HStack {
+                            Text("Waiting for Calendar permission…")
+                            Button("Cancel") { review.cancelCalendar() }
+                        }
+                    case .confirming(let id):
+                        Text("Create this event in your default calendar? It may sync or be visible to others if shared. No invitations will be sent.")
+                        HStack {
+                            Button("Cancel") { review.cancelCalendar() }
+                            Button("Create Event") { review.confirmCalendar(id) }
+                                .disabled(!review.canConfirmCalendar)
+                        }
+                    case .saving:
+                        Text("Adding event…")
+                    }
+                    HStack {
+                        Button(paused ? "Resume" : "Pause") {
+                            guard review.draft.revision == revision else { return }
+                            review.setPaused(!paused)
+                        }
+                        Button("Discard") { review.stop() }
+                    }
+                    if let error = review.error { Text(error).foregroundStyle(.red) }
+                }
+            }
             Section("OpenAI-compatible server") {
                 Text("Test an optional model server. Visual targeting requires separate opt-in on a loopback server.")
                     .font(.callout)
@@ -265,6 +316,30 @@ struct ModelSettings: View {
                     }
                 }
             }
+            Section("Calendar drafts") {
+                Toggle("Allow local Calendar drafts by voice", isOn: $model.calendarDraftEnabled)
+                Text("Say “Mercury, task draft lunch with Sam tomorrow at noon”. Use noon or 1 PM, optionally followed by “for 30 minutes”. Review within 90 seconds from the Mercury menu. Only adding an event requests write-only Calendar access.").font(.caption)
+            }
+            Section("Calendar navigation · Experimental") {
+                Text("With drafts and navigation enabled, say “Mercury, task open Calendar and schedule lunch with Sam tomorrow at noon”. Review the draft before creating the event. This command needs Accessibility but no model.").font(.caption)
+                Toggle("Allow voice navigation in Apple Calendar", isOn: $model.calendarNavigationEnabled)
+                Text("With a local model running, say “Mercury, task open Calendar and show today in month view”. To use only the frontmost Calendar window, say “Mercury, task show today in month view”. Both commands support day, week or month view and press Today in Calendar (English only). To switch before Today, say “Mercury, change to week view”. Say “Mercury, pause task”, “Mercury, resume task” or “Mercury, stop task”. No events are edited.").font(.caption)
+                if let navigation = model.calendarNavigation {
+                    Button("Stop navigation") { navigation.stop() }
+                }
+            }
+            Section("Task simulation") {
+                Toggle("Allow voice simulation with a running local model", isOn: $model.voiceSimulationEnabled)
+                Text("Say “Mercury, task simulate lunch with Sam”. Lunch defaults to noon. Say “change time” at review to choose noon or 1 PM. Start each reply with “Mercury” in always-on mode. Say “stop task” to exit.").font(.caption)
+                if let run = model.voiceSimulation {
+                    Button("Stop voice simulation") { run.stop() }
+                }
+                Text("Send fictional Calendar controls to the selected model. No screen access, real clicks or invitations.").font(.caption)
+                Button("Simulate lunch with Sam…") {
+                    if model.calendarDraft == nil && model.voiceSimulation == nil && model.calendarNavigation == nil { model.simulationSheetPresented = true }
+                }
+                    .disabled(model.calendarDraft != nil || model.voiceSimulation != nil || model.calendarNavigation != nil || operation != nil || (runtime.managedSelected && runtime.state != .ready))
+            }
             Section("Synthetic comparison") {
                 Text("Send fictional targets to the selected server and compare with the matcher and local S1 if ready. No real screen data or clicks.").font(.caption)
                 Button(runtime.managedSelected ? "Compare local model" : "Compare models") { run(.compare) }
@@ -293,6 +368,12 @@ struct ModelSettings: View {
             .disabled(operation != nil)
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $model.simulationSheetPresented) {
+            CalendarSimulationView {
+                if runtime.managedSelected { return try runtime.provider() }
+                return try await endpoint.provider(key: key)
+            }
+        }
         .safeAreaInset(edge: .bottom) {
             HStack {
                 Text(status).font(.callout)
@@ -305,6 +386,8 @@ struct ModelSettings: View {
         }
         .task(id: ModelDownload.shared.status) { await refreshCapacity() }
         .onDisappear {
+            model.calendarDraft?.cancelCalendar()
+            model.simulationSheetPresented = false
             if canCancel { operation?.cancel() }
             if !key.isEmpty {
                 endpoint.pixelTestPassed = nil

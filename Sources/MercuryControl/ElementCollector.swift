@@ -20,12 +20,13 @@ struct ScreenSnapshot: Sendable {
 enum ElementCollector {
     /// The frontmost app's focused window, or — with `pid` — that app's focused (else main)
     /// window, which works for apps in the background too.
-    static func snapshot(pid requested: pid_t? = nil) async -> ScreenSnapshot? {
+    static func snapshot(pid requested: pid_t? = nil, excludingBundleID: String? = nil) async -> ScreenSnapshot? {
         let app = await MainActor.run { () -> NSRunningApplication? in
             if let requested { return NSRunningApplication(processIdentifier: requested) }
             return NSWorkspace.shared.frontmostApplication
         }
         guard let app else { return nil }
+        if let excludingBundleID, app.bundleIdentifier == excludingBundleID { return nil }
         let pid = app.processIdentifier
         let name = app.localizedName ?? "app"
         return await withCheckedContinuation { done in

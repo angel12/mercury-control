@@ -415,12 +415,75 @@ struct ActionExecutor {
         return "Clicked “\(element.label)”"
     }
 
+    /// The task can activate only the system Calendar. Never resolve a
+    /// model-provided name or reopen the app after a focus change.
+    static func openCalendar(token: InputInterlock, deadline: ContinuousClock.Instant) async throws -> CuaDriver.Window {
+        let url = URL(fileURLWithPath: "/System/Applications/Calendar.app")
+        guard AXIsProcessTrusted() else { throw Failure.needsAccessibility }
+        guard Bundle(url: url)?.bundleIdentifier == "com.apple.iCal" else {
+            throw Failure.notHandled
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        try Task.checkCancellation()
+        try token.check()
+        guard ContinuousClock.now < deadline else { throw AgentSession.Stop.expired }
+        let app = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+        guard app.bundleIdentifier == "com.apple.iCal", app.bundleURL?.path == url.path else {
+            throw Failure.targetChanged
+        }
+        let until = min(deadline, ContinuousClock.now + .seconds(5))
+        var sawCalendar = false
+        while ContinuousClock.now < until {
+            try Task.checkCancellation()
+            try token.check()
+            guard !app.isTerminated else { throw Failure.targetChanged }
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier {
+                sawCalendar = true
+                if let window = await driverWindow(at: nil), window.pid == app.processIdentifier {
+                    return window
+                }
+            } else if sawCalendar {
+                throw Failure.targetChanged
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw Failure.targetChanged
+    }
+
+    /// Only thrown before AXPress. An AX error cannot prove non-delivery.
+    struct CalendarPressSkipped: Error {}
+
+    // This task never falls back to a coordinate click or retries an uncertain AXPress.
+    nonisolated static func pressCalendar(_ snapshot: CalendarToolbar, _ action: CalendarToolbar.Control,
+                                            token: InputInterlock, deadline: ContinuousClock.Instant) async throws {
+        guard let button = snapshot.buttons[action],
+              RiskPolicy.risk(label: action.label, role: button.role) == nil,
+              await driverWindow(at: nil) == snapshot.window else { throw Failure.targetChanged }
+        let handle = button.handle
+        let live: CalendarToolbar
+        do { live = try CalendarToolbar.scan(window: snapshot.window, focused: snapshot.owner.element, mode: snapshot.mode) }
+        catch is CancellationError { throw CalendarPressSkipped() }
+        guard snapshot.matches(live), live.buttons[.view(snapshot.mode)]?.selected == (action == .today),
+              Accessibility.attribute(handle.element, kAXEnabledAttribute) as Bool? == true else {
+            throw Failure.targetChanged
+        }
+        let owner: AXUIElement? = Accessibility.attribute(handle.element, kAXWindowAttribute)
+        let result = try checkedPress(handle, focused: focusedWindow(), owner: owner) {
+            try token.check()
+            guard ContinuousClock.now < deadline else { throw AgentSession.Stop.expired }
+            if Task.isCancelled { throw CalendarPressSkipped() }
+            return AXUIElementPerformAction(handle.element, kAXPressAction as CFString)
+        }
+        guard result == .success else { throw Failure.pressFailed(result) }
+    }
+
     /// Validate on the same queue as AXPress, after any highlight or confirmation delay.
     nonisolated static func checkedPress(_ handle: AXHandle, focused: AXUIElement?, owner: AXUIElement?,
-                                         press: () -> AXError) throws -> AXError {
+                                         press: () throws -> AXError) throws -> AXError {
         guard let expected = handle.window, let focused, let owner,
               CFEqual(expected, focused), CFEqual(expected, owner) else { throw Failure.targetChanged }
-        return press()
+        return try press()
     }
 
     nonisolated private static func performPress(_ handle: AXHandle) async throws -> AXError {

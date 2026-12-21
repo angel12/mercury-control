@@ -69,7 +69,7 @@ private struct SettingsView: View {
             EyeSettings(model: model, gazeDot: gazeDot, calibrate: calibrate)
                 .tabItem { Label("Eyes", systemImage: "eye") }
                 .tag(SettingsWindowController.Tab.eyes)
-            ModelSettings(s1: model.s1, permissions: model.permissions)
+            ModelSettings(s1: model.s1, permissions: model.permissions, model: model)
                 .tabItem { Label("Models", systemImage: "cpu") }
                 .tag(SettingsWindowController.Tab.models)
             MCPSettings(model: model)

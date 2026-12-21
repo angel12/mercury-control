@@ -116,6 +116,65 @@ Mercury offers the smaller models from [Kelpie’s Mac tiers](https://github.com
 
 Mercury saves completed ranges under `~/Library/Application Support/MercuryControl/models/`. After cancellation, interruption or quitting, return to Models and approve the download again to resume. Mercury excludes this model folder from backups. All text shards must pass SHA-256 verification before installation. Resuming rechecks complete staged shards, which can take a while. If a checksum fails, Mercury discards that shard and downloads it in full on the next attempt. A failed projector download leaves the text weights intact. **Remove files** deletes the selected model’s download and partial files without affecting S1 or your server. Developers can check the first and last 32 bytes of each published file with `MERCURY_TEST_HF=1 swift test --filter ModelInstallerTests` against Hugging Face.
 
+### Local Calendar drafts
+
+To open Calendar and prepare a draft together, enable **Allow local Calendar drafts by voice** and **Allow voice navigation in Apple Calendar** under **Settings → Models**, then say **“Mercury, task open Calendar and schedule lunch with Sam tomorrow at noon”**. Mercury checks the request before opening the system Calendar app. This needs Accessibility access but no planning model. It does not navigate the toolbar or check for conflicts.
+
+Wait for **Calendar draft ready**, then choose **Review Calendar draft…** from the Mercury menu. Opening Calendar does not create an event. If you take over the mouse or keyboard during activation, Mercury discards the draft. A launch already requested can finish even after you pause or stop. The 90-second deadline includes launch time.
+
+To draft without opening Calendar, enable just **Settings → Models → Allow local Calendar drafts by voice** and say **“Mercury, task draft lunch with Sam tomorrow at noon”**. You can omit “with Sam” or use a name of up to three words. The name is title text only. Mercury does not look up contacts, add attendees, send invitations or read existing events. No planning model is needed.
+
+- Choose noon or 1 PM in the Mac’s local time zone. Lunch lasts an hour unless you add “for 30 minutes”. If you leave out the time, Mercury asks you to choose. Say “Mercury, set time to noon” or “Mercury, set time to one PM”. Export stays disabled until you choose.
+- Say “Mercury, change time to one PM” or “Mercury, make it 30 minutes” to revise the draft. Say “Mercury, change name to Alex Chen” or “Mercury, remove name” to edit the title. Hold-to-talk users can omit “Mercury”.
+- Say “Mercury, pause task” or use **Pause** in the review window. Pausing cancels pending confirmation, closes the save dialog and blocks edits, creation and export. Say “Mercury, resume task” or choose **Resume** to continue with the same draft and deadline. You’ll need to start export again.
+- Within 90 seconds, choose **Review Calendar draft…** from the Mercury menu, check the date, time and title, then choose how to save it.
+  - **Add to Calendar…** requests write-only access from macOS. Check your default calendar and its sharing settings first. The event may sync to an account or appear on a shared calendar. Only clicking **Create Event** saves the event. If Mercury cannot confirm a save, check Calendar before trying again.
+  - **Export .ics…** saves a file without requesting Calendar permission. The file includes the name in plain text. Open it in Calendar to import the event yourself.
+- Changing the name, time or duration cancels any pending creation or export dialog. Clarifications and edits share the original 90-second deadline. If you click Save while Mercury is processing speech, review the result and export again. The desktop overlay omits the draft details. Saying “Mercury, stop task”, muting, locking the Mac or turning off drafts discards the in-memory draft. Mercury ignores other voice commands and blocks MCP observation and key requests during review.
+
+Run `swift test --filter 'Calendar(Event|Draft|Navigation|Simulation)Tests'` for the Calendar scenarios. They use a simulated desktop and an in-memory event writer. The default tests need no Calendar permission, microphone or model downloads.
+
+To test recognition with Parakeet Ultra already cached, run `MERCURY_TEST_CALENDAR_SPEECH=1 swift test --filter spokenSchedulingWorkflow` in an unlocked macOS session. The test uses the Samantha system voice to synthesize the scheduling request, a time correction and a stop command. It checks the wake word, draft and cancellation without opening Calendar or creating an event.
+
+### Calendar navigation (experimental)
+
+**Settings → Models → Allow voice navigation in Apple Calendar** is a separate, default-off option. Start a managed local model and grant Accessibility access. Use either command, omitting “Mercury” in hold-to-talk mode.
+
+- **“Mercury, task open Calendar and show today in month view”** opens or activates the system Apple Calendar app. Mercury checks that the window it observes matches the one it just brought forward.
+- **“Mercury, task show today in month view”** requires Calendar to be in front already and never launches an app.
+
+You can replace **month view** with **day view** or **week view** in either command.
+
+Once requested, activation can finish even if you pause or stop. While paused, Mercury waits before scanning the newly opened window’s toolbar. Stopping leaves Calendar open.
+
+This changes the real Calendar view. Mercury looks for a unique view control (**Day**, **Week** or **Month**) and **Today** in the English toolbar and navigation group. It skips the requested view if already selected, verifies selection before pressing Today, and stops if it cannot verify the window or either control. The model receives only fixed navigation goals and the two control labels. Mercury never asks it for a date, event text or coordinates. A successful press means Calendar accepted the Accessibility action. Mercury cannot verify the displayed date.
+
+The overlay counts model requests against a 12-step limit. If the model returns malformed JSON or an unknown control ID, Mercury checks the same window and controls again before asking once more with new IDs. A second invalid reply, an explicit “none” or a choice that conflicts with the requested action stops navigation. This retry only applies before a press.
+
+To correct a running task, say **“Mercury, change to week view”** (or day or month). You can also change the view while paused and then resume. Mercury discards the pending proposal, checks the original window again and asks for a fresh choice. An earlier view change may already have taken effect. Once Mercury starts sending Today, it ignores further corrections. Corrections never reopen Calendar or restart the time or step limits. While Calendar navigation is enabled, Mercury ignores these exact correction phrases outside a task so they cannot switch apps.
+
+Say **“Mercury, pause task”** and then **“Mercury, resume task”** to continue. Mercury discards the pending choice, checks the same window and controls again, and asks the model for a fresh choice. Pausing counts toward the original 90 seconds and preserves the 12-step limit. If pause prevents a press from reaching Calendar, Mercury asks for a fresh choice on resume. A press already sent can finish. If its outcome is uncertain, Mercury stops without retrying.
+
+Say **“Mercury, stop task”**, mute, or take over with the mouse or keyboard to end the task, even while paused. Completed view changes remain in place. No events are created, edited or sent. The opt-in Calendar test below runs the navigation planner against a fake toolbar and leaves your actual Calendar untouched.
+
+Run `swift test --filter CalendarNavigationTests` to exercise voice routing with simulated launches, pauses, window changes and takeover. The default suite needs no installed model, microphone or Accessibility access.
+
+With Calendar already running, `MERCURY_TEST_CALENDAR_AX=1 swift test --filter installedCalendarControls` checks the real controls twice and verifies that each exposes the press action. This read-only check works with a hidden window and skips foreground ownership and action delivery.
+
+### Calendar task simulation
+
+In **Settings → Models → Task simulation**, choose **Simulate lunch with Sam**. The selected model receives only fictional Calendar button labels and goals. A configured network server still requires network consent. Each step uses a fresh set of target IDs. Choose between two fictional contacts, then change the recipient, decline or approve the simulated invitation. Choose **Change time** to switch between noon and 1 PM while keeping the recipient. Either correction invalidates the previous approval and requires a new proposal within the original deadline and step budget.
+
+The simulation stops after 12 model steps, 90 seconds including provider setup and time waiting for your answers, two consecutive failed choices (including valid buttons that miss the goal) or a repeated action on the same screen. **Stop** and closing the sheet discard pending results. This exercise has no desktop input, Calendar access or invitation delivery. Voice simulation is off by default.
+
+To try it hands-free, start a managed local model and enable **Allow voice simulation** in the same section. Say **“Mercury, task simulate lunch with Sam.”** This defaults to noon. You can also say **“Mercury, task simulate lunch with Sam tomorrow at one PM.”** In always-on mode, start each reply with “Mercury” even if ordinary commands skip the wake word. Hold-to-talk users can omit it. The overlay shows each step. Only the fictional controls and goals reach the local model.
+
+- Say “Sam Lee” or “Sam Patel” when prompted. Then say “approve simulation”, “decline”, “change recipient” or “change time”. For a time change, answer “noon” or “one PM” and check the updated invitation. A plain “yes” cannot approve.
+- Say “pause task” or “resume task” to pause or continue within the same 90 seconds. Resuming requests a fresh proposal before approval.
+- Say “stop task” to exit. Muting, locking the desktop or turning off voice simulation also stops the task. Other commands stay out of desktop routing while the task is active, and MCP cannot observe or request keys. Close the Settings simulation before starting a voice run.
+
+To exercise this scenario with an installed model, add `MERCURY_TEST_CALENDAR=1` to one of the managed test commands below. The test chooses Sam Lee, changes lunch from noon to 1 PM and declines the revised invitation.
+
 ### Managed local model on Apple silicon
 
 In **Settings → Models → Managed local model**, choose **Start local model** after installing the weights. Wait for **Ready on this Mac**, then choose **Test local model** or **Compare local model**. This selection lasts for the app session. It leaves your saved server and API key unchanged. Mercury keeps ordinary commands and S1 available independently. The managed model is used for explicit tests, synthetic comparisons and optional visual targeting. It does not replace S1 for ordinary clicks.
@@ -331,6 +390,30 @@ The app binary accepts a few developer flags, for example `build/MercuryControl.
 | `--gaze-probe` | Log gaze features |
 | `--refit-gaze <file>` | Rebuild the gaze calibration from saved samples |
 | `--settings` | Open Settings on launch |
+
+### Experimental early matching
+
+Launch Mercury with `--speculate` to try early matching. It is off by default. After about 1.28 seconds of buffered audio, Parakeet can make one extra local transcription, capped at two seconds of audio. Mercury can use it to rank controls and assemble an S1 request in memory. Partial speech never goes to a provider, appears in history, opens a confirmation or triggers input.
+
+The final transcript still goes through the usual voice checks. Reuse requires the same utterance, exact command text, scoring mode, window and controls in a fresh Accessibility read. Mute, cancellation and memory pressure discard preparation. A decoder already running can delay the final transcription.
+
+To repeat the benchmark with cached Parakeet Ultra models, run each mode in a separate test process.
+
+```bash
+MERCURY_TEST_SPECULATION=off swift test --filter benchmarkEarlyMatching
+MERCURY_TEST_SPECULATION=on swift test --filter benchmarkEarlyMatching
+```
+
+On a 64 GiB M4 Max, each run used one warmup and 30 repetitions of a synthesized “Click Settings” against 65 simulated controls. The final 256 ms of silence arrives on a timer independent of the recognition queue. Timing starts when that buffer arrives and includes processing it, any outstanding partial decode, final recognition and the simulated click. Peak memory is the test process’s lifetime physical footprint, including model setup.
+
+| Run order | Early matching | Median | p95 | Peak |
+| --- | --- | ---: | ---: | ---: |
+| 1 | Off | 68.2 ms | 78.0 ms | 61.6 MB |
+| 2 | On | 56.3 ms | 67.7 ms | 59.9 MB |
+| 3 | On | 58.8 ms | 66.7 ms | 57.2 MB |
+| 4 | Off | 64.5 ms | 76.3 ms | 58.1 MB |
+
+Both enabled runs reused all 30 preparations. This is a favorable case with a complete command in the first audio buffer. Real microphone timing, changing words, vocabulary boosting and live Accessibility reads can change the result. The simulated controls omit the cost of a fresh Accessibility read. These runs do not establish a memory saving.
 
 ## Privacy
 
