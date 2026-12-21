@@ -122,7 +122,7 @@ Mercury saves completed ranges under `~/Library/Application Support/MercuryContr
 
 This changes the real Calendar view. Mercury looks for a unique **Month** and **Today** in the English toolbar and navigation group. It skips Month if already selected, verifies selection before pressing Today, and stops if it cannot verify the window or either control. The model receives only fixed navigation goals and the two control labels. Mercury never asks it for a date, event text or coordinates. A successful press means Calendar accepted the Accessibility action. Mercury cannot verify the displayed date.
 
-Say **“Mercury, pause task”** and then **“Mercury, resume task”** to continue. Mercury discards the pending choice, checks the same window and controls again, and asks the model for a fresh choice. Pausing counts toward the original 90 seconds and preserves the 12-step limit. A press already underway can finish. If its outcome is uncertain, Mercury stops without retrying.
+Say **“Mercury, pause task”** and then **“Mercury, resume task”** to continue. Mercury discards the pending choice, checks the same window and controls again, and asks the model for a fresh choice. Pausing counts toward the original 90 seconds and preserves the 12-step limit. If pause prevents a press from reaching Calendar, Mercury asks for a fresh choice on resume. A press already sent can finish. If its outcome is uncertain, Mercury stops without retrying.
 
 Say **“Mercury, stop task”**, mute, or take over with the mouse or keyboard to end the task, even while paused. Completed view changes remain in place. No events are created, edited or sent. The opt-in Calendar test below runs the navigation planner against a fake toolbar and leaves your actual Calendar untouched.
 

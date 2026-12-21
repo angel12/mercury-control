@@ -120,6 +120,10 @@ struct CalendarToolbar: Sendable {
 final class CalendarNavigation {
     typealias Control = CalendarToolbar.Control
     struct Desktop {
+        var pauseTick: @MainActor () async throws -> ContinuousClock.Instant = {
+            try await Task.sleep(for: .milliseconds(100))
+            return .now
+        }
         var read: @Sendable () async throws -> CalendarToolbar = CalendarToolbar.read
         var press: @Sendable (CalendarToolbar, Control, InputInterlock, ContinuousClock.Instant) async throws -> Void = ActionExecutor.pressCalendar
     }
@@ -140,8 +144,9 @@ final class CalendarNavigation {
     private var inference: Task<TargetProposal, Error>?
 
     func setPaused(_ value: Bool, spokenAt: ContinuousClock.Instant) {
-        guard !token.stopped, paused != value, spokenAt >= (transition ?? startedAt) else { return }
-        transition = .now
+        guard !token.stopped, paused != value, spokenAt >= startedAt else { return }
+        if let transition, spokenAt <= transition { return }
+        transition = spokenAt
         paused = value
         if value {
             needsRefresh = true
@@ -212,22 +217,26 @@ final class CalendarNavigation {
                   action != .today || current.buttons[.month]?.selected == true else {
                 throw AgentSession.Stop.stale
             }
-            let fresh = try await confirmChoice(action, current: current, session: &session,
-                                                provider: provider, desktop: desktop, progress: progress)
-            try Task.checkCancellation()
-            try token.check()
-            try session.check(at: .now)
-            // Once handed to the executor, a press may already have landed.
-            // Never repeat it on resume, even if verification is still pending.
-            let press = Task { [token, deadline = session.deadline] in
+            while true {
+                let fresh = try await confirmChoice(action, current: current, session: &session,
+                                                    provider: provider, desktop: desktop, progress: progress)
                 try Task.checkCancellation()
                 try token.check()
-                try await desktop.press(fresh, action, token, deadline)
+                try session.check(at: .now)
+                let revision = transition
+                let press = Task { [token, deadline = session.deadline] in
+                    if Task.isCancelled { throw ActionExecutor.CalendarPressSkipped() }
+                    try token.check()
+                    try await desktop.press(fresh, action, token, deadline)
+                }
+                delivery = press
+                let outcome = await withTaskCancellationHandler { await press.result } onCancel: { press.cancel() }
+                delivery = nil
+                // Only a confirmed skip during a pause permits a fresh choice.
+                // CancellationError or an AX error could follow a delivered press.
+                do { try outcome.get(); break }
+                catch is ActionExecutor.CalendarPressSkipped where revision != transition { continue }
             }
-            delivery = press
-            let outcome = await withTaskCancellationHandler { await press.result } onCancel: { press.cancel() }
-            delivery = nil
-            try outcome.get()
             let settleBy = min(session.deadline, ContinuousClock.now + .seconds(1))
             repeat {
                 try await Task.sleep(for: .milliseconds(100))
@@ -249,8 +258,8 @@ final class CalendarNavigation {
         while true {
             while paused {
                 try token.check()
-                try session.check(at: .now)
-                try await Task.sleep(for: .milliseconds(100))
+                let now = try await desktop.pauseTick()
+                try session.check(at: now)
             }
             try Task.checkCancellation()
             try token.check()

@@ -415,6 +415,9 @@ struct ActionExecutor {
         return "Clicked “\(element.label)”"
     }
 
+    /// Only thrown before AXPress. An AX error cannot prove non-delivery.
+    struct CalendarPressSkipped: Error {}
+
     // This task never falls back to a coordinate click or retries an uncertain AXPress.
     nonisolated static func pressCalendar(_ snapshot: CalendarToolbar, _ action: CalendarToolbar.Control,
                                             token: InputInterlock, deadline: ContinuousClock.Instant) async throws {
@@ -422,16 +425,18 @@ struct ActionExecutor {
               RiskPolicy.risk(label: action.rawValue, role: button.role) == nil,
               await driverWindow(at: nil) == snapshot.window else { throw Failure.targetChanged }
         let handle = button.handle
-        let live = try CalendarToolbar.scan(window: snapshot.window, focused: snapshot.owner.element)
+        let live: CalendarToolbar
+        do { live = try CalendarToolbar.scan(window: snapshot.window, focused: snapshot.owner.element) }
+        catch is CancellationError { throw CalendarPressSkipped() }
         guard snapshot.matches(live), live.buttons[.month]?.selected == (action == .today),
               Accessibility.attribute(handle.element, kAXEnabledAttribute) as Bool? == true else {
             throw Failure.targetChanged
         }
         let owner: AXUIElement? = Accessibility.attribute(handle.element, kAXWindowAttribute)
         let result = try checkedPress(handle, focused: focusedWindow(), owner: owner) {
-            guard !Task.isCancelled, (try? token.check()) != nil, ContinuousClock.now < deadline else {
-                return .cannotComplete
-            }
+            try token.check()
+            guard ContinuousClock.now < deadline else { throw AgentSession.Stop.expired }
+            if Task.isCancelled { throw CalendarPressSkipped() }
             return AXUIElementPerformAction(handle.element, kAXPressAction as CFString)
         }
         guard result == .success else { throw Failure.pressFailed(result) }
@@ -439,10 +444,10 @@ struct ActionExecutor {
 
     /// Validate on the same queue as AXPress, after any highlight or confirmation delay.
     nonisolated static func checkedPress(_ handle: AXHandle, focused: AXUIElement?, owner: AXUIElement?,
-                                         press: () -> AXError) throws -> AXError {
+                                         press: () throws -> AXError) throws -> AXError {
         guard let expected = handle.window, let focused, let owner,
               CFEqual(expected, focused), CFEqual(expected, owner) else { throw Failure.targetChanged }
-        return press()
+        return try press()
     }
 
     nonisolated private static func performPress(_ handle: AXHandle) async throws -> AXError {
