@@ -51,7 +51,7 @@ final class AppModel {
     @ObservationIgnored private var voiceGeneration: UInt64 = 0
 
     private var canObserve: Bool {
-        calendarNavigation == nil && voiceSimulation == nil && !desktopSession.suspended && !enrolling && activeInput == nil && pendingConfirmation == nil && visualTask == nil && !dictating &&
+        calendarDraft == nil && calendarNavigation == nil && voiceSimulation == nil && !desktopSession.suspended && !enrolling && activeInput == nil && pendingConfirmation == nil && visualTask == nil && !dictating &&
         (pendingSend?.until ?? .distantPast) <= Date() &&
         status != .hearing && status != .thinking && status != .acting
     }
@@ -387,6 +387,7 @@ final class AppModel {
         speech = SpeechEngine(speculation: earlyMatching)
         self.speaker = speaker
         self.listeningDefaults = listeningDefaults
+        self.calendarDraftEnabled = listeningDefaults.bool(forKey: "calendarDraftEnabled")
         self.calendarNavigationEnabled = listeningDefaults.bool(forKey: "calendarNavigationEnabled")
         self.voiceSimulationEnabled = listeningDefaults.bool(forKey: "voiceSimulationEnabled")
         self.requireSpeaker = listeningDefaults.bool(forKey: "requireSpeaker")
@@ -471,6 +472,7 @@ final class AppModel {
     private func resetVoiceContext() {
         speculation.discard()
         voiceContextID = UUID()
+        calendarDraft?.stop()
         voiceSimulation?.stop()
         calendarNavigation?.stop()
         cancelEnrollment()
@@ -504,7 +506,7 @@ final class AppModel {
         }
         let previous = status
         status = status.applying(event)
-        if case .failed = event { wakeSession.close(); voiceSimulation?.stop(); calendarNavigation?.stop() }
+        if case .failed = event { wakeSession.close(); calendarDraft?.stop(); voiceSimulation?.stop(); calendarNavigation?.stop() }
         if status.isMuted && !previous.isMuted { resetVoiceContext() }
         if previous.isMuted != status.isMuted {
             session.changedMute(to: status.isMuted, at: Date())
@@ -714,7 +716,7 @@ final class AppModel {
             prefetchSnapshot(id: id)
         case .partial(let raw, let id):
             guard earlyMatching, speculation.utterance == id, !status.isMuted, !dictating, pendingConfirmation == nil,
-                  pendingSend == nil, voiceSimulation == nil, calendarNavigation == nil else { return }
+                  pendingSend == nil, calendarDraft == nil, voiceSimulation == nil, calendarNavigation == nil else { return }
             let text: String
             if requireWakeWord && listeningMode == .alwaysOn {
                 guard case .command(let body) = WakeWord.match(raw) else { return }
@@ -781,6 +783,14 @@ final class AppModel {
             if !voiceSimulationEnabled { voiceSimulation?.stop() }
         }
     }
+    private(set) var calendarDraft: CalendarDraftReview?
+    var calendarDraftEnabled: Bool {
+        didSet {
+            listeningDefaults.set(calendarDraftEnabled, forKey: "calendarDraftEnabled")
+            session.invalidateEarlierSpeech(at: Date())
+            if !calendarDraftEnabled { calendarDraft?.stop() }
+        }
+    }
     var calendarNavigationEnabled: Bool {
         didSet {
             listeningDefaults.set(calendarNavigationEnabled, forKey: "calendarNavigationEnabled")
@@ -798,7 +808,7 @@ final class AppModel {
     // While a task owns speech, even an unrecognized reply stays out of desktop routing.
     func routeVoiceTask(_ text: String, addressedVoice: Bool,
                                  spokenAt: ContinuousClock.Instant?) -> Bool {
-        guard calendarNavigationEnabled || calendarNavigation != nil || voiceSimulation != nil ||
+        guard calendarDraftEnabled || calendarDraft != nil || calendarNavigationEnabled || calendarNavigation != nil || voiceSimulation != nil ||
               text.localizedCaseInsensitiveContains("task") ||
               text.localizedCaseInsensitiveContains("simulation") else { return false }
         // With wake filtering off the incoming text still includes the wake phrase.
@@ -813,7 +823,7 @@ final class AppModel {
         }
         let words = CommandParser.normalizedWords(body)
         let phrase = words.joined(separator: " ")
-        if let started = calendarNavigation?.startedAt ?? voiceSimulation?.startedAt {
+        if let started = calendarDraft?.draft.startedAt ?? calendarNavigation?.startedAt ?? voiceSimulation?.startedAt {
             wakeSession.close()
             // Stop and mute belong to the whole run, even if a step finished mid-speech.
             guard eligible, let spokenAt, spokenAt >= started else { return true }
@@ -822,8 +832,13 @@ final class AppModel {
                 return true
             }
             if ["stop", "cancel", "stop task", "cancel task"].contains(phrase) {
+                calendarDraft?.stop()
                 voiceSimulation?.stop()
                 calendarNavigation?.stop()
+                return true
+            }
+            if let calendarDraft {
+                calendarDraft.correct(phrase, spokenAt: spokenAt)
                 return true
             }
             if let navigation = calendarNavigation {
@@ -857,9 +872,10 @@ final class AppModel {
             return true
         }
         // A delayed task control must never resolve to a desktop click.
-        if (calendarNavigationEnabled && CalendarToolbar.ViewMode.correction(phrase) != nil) ||
+        if (calendarDraftEnabled && CalendarDraft.Correction(phrase) != nil) ||
+            (calendarNavigationEnabled && CalendarToolbar.ViewMode.correction(phrase) != nil) ||
             (words.contains("simulation") && SpeechEngine.containsApproval(words)) ||
-            ((voiceSimulationEnabled || calendarNavigationEnabled) && ["stop task", "pause task", "resume task", "cancel task"].contains(phrase)) {
+            ((calendarDraftEnabled || voiceSimulationEnabled || calendarNavigationEnabled) && ["stop task", "pause task", "resume task", "cancel task"].contains(phrase)) {
             return true
         }
         let requestedTime = CalendarSimulation.LunchTime.requested(in: phrase)
@@ -867,21 +883,38 @@ final class AppModel {
         let navigate = openCalendar || words.starts(with: ["task", "show", "today"])
         let prefix = openCalendar ? "task open calendar and show today in " : "task show today in "
         let mode = CalendarToolbar.ViewMode.allCases.first { phrase == prefix + $0.rawValue.lowercased() + " view" }
-        guard navigate || words.starts(with: ["task", "simulate"]) else {
+        let drafting = words.starts(with: ["task", "draft"])
+        let simulating = words.starts(with: ["task", "simulate"])
+        guard drafting || navigate || simulating else {
             return false
         }
         wakeSession.close()
         guard eligible, spokenAt != nil, !status.isMuted, !desktopSession.suspended else { return true }
         let refusal: String?
-        if navigate && !calendarNavigationEnabled { refusal = "Enable Calendar navigation in Settings → Models." }
-        else if !navigate && !voiceSimulationEnabled { refusal = "Enable voice simulation in Settings → Models." }
+        if drafting && !calendarDraftEnabled { refusal = "Enable Calendar drafts in Settings → Models." }
+        else if navigate && !calendarNavigationEnabled { refusal = "Enable Calendar navigation in Settings → Models." }
+        else if simulating && !voiceSimulationEnabled { refusal = "Enable voice simulation in Settings → Models." }
         else if simulationSheetPresented { refusal = "Close the Calendar simulation in Settings first." }
         else if pendingSend != nil || pendingConfirmation != nil { refusal = "Finish the pending request first." }
         else if navigate && mode == nil { refusal = "Say “Mercury, \(prefix)month view” or use day or week view." }
-        else if !navigate && requestedTime == nil { refusal = "Say “Mercury, task simulate lunch with Sam”." }
+        else if simulating && requestedTime == nil { refusal = "Say “Mercury, task simulate lunch with Sam”." }
         else { refusal = nil }
         if let refusal {
             show(Feedback(heard: "", result: refusal, succeeded: false))
+            return true
+        }
+        if drafting {
+            guard let draft = CalendarDraft(words: words) else {
+                show(Feedback(heard: "", result: "Say “Mercury, task draft lunch with Sam tomorrow at noon”.", succeeded: false))
+                return true
+            }
+            calendarDraft = CalendarDraftReview(draft) { [weak self] exported in
+                guard let self else { return }
+                calendarDraft = nil
+                session.invalidateEarlierSpeech(at: Date())
+                wakeSession.close()
+                show(Feedback(heard: "", result: exported ? "Calendar file exported. No invitations sent." : "Calendar draft discarded.", succeeded: exported))
+            }
             return true
         }
         if navigate, let mode {
@@ -1574,7 +1607,7 @@ final class AppModel {
     private func prefetchSnapshot(id: UUID) {
         speculation.discard()
         guard !speculation.underPressure else { return }
-        guard voiceSimulation == nil, calendarNavigation == nil else { return }
+        guard calendarDraft == nil, voiceSimulation == nil, calendarNavigation == nil else { return }
         let appNames = NSWorkspace.shared.runningApplications
             .filter { $0.activationPolicy == .regular }
             .compactMap(\.localizedName)

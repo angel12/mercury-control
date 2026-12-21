@@ -1,0 +1,174 @@
+import AppKit
+import Foundation
+import UniformTypeIdentifiers
+
+/// A local event, never a meeting request. No contacts, accounts or model lookups.
+struct CalendarDraft {
+    let id = UUID()
+    let startedAt: ContinuousClock.Instant
+    var deadline: ContinuousClock.Instant { startedAt + .seconds(90) }
+    private(set) var revision = UUID()
+    private(set) var changedAt: ContinuousClock.Instant
+    let title: String
+    private let day: Date
+    private let calendar: Calendar
+    private(set) var start: Date
+    private(set) var minutes: Int
+    var end: Date { start.addingTimeInterval(Double(minutes * 60)) }
+
+    init?(words: [String], now: Date = Date(), zone: TimeZone = .current,
+          instant: ContinuousClock.Instant = .now) {
+        guard words.starts(with: ["task", "draft", "lunch"]),
+              let tomorrow = words.firstIndex(of: "tomorrow"), tomorrow >= 3,
+              words.dropFirst(tomorrow + 1).first == "at" else { return nil }
+        let details = words[3..<tomorrow]
+        if details.isEmpty { title = "Lunch" }
+        else {
+            let names = details.dropFirst()
+            // Bound the UTF-8 SUMMARY line and exclude iCalendar delimiters.
+            guard details.first == "with", (1...3).contains(names.count),
+                  names.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isLetter) }) else { return nil }
+            title = "Lunch with " + names.joined(separator: " ").capitalized
+            guard title.utf8.count <= 65 else { return nil }
+        }
+        let rest = words.dropFirst(tomorrow + 2)
+        let time = rest.prefix { $0 != "for" }
+        let duration = rest.dropFirst(time.count).joined(separator: " ")
+        switch duration {
+        case "", "for an hour", "for one hour", "for 1 hour", "for 60 minutes": minutes = 60
+        case "for 30 minutes", "for thirty minutes", "for half an hour": minutes = 30
+        default: return nil
+        }
+        var local = Calendar(identifier: .gregorian)
+        local.timeZone = zone
+        guard let day = local.date(byAdding: .day, value: 1, to: local.startOfDay(for: now)),
+              let choice = CalendarSimulation.LunchTime(phrase: time.joined(separator: " ")),
+              let start = Self.resolve(choice, on: day, calendar: local) else { return nil }
+        self.day = day
+        self.start = start
+        calendar = local
+        startedAt = instant
+        changedAt = instant
+    }
+
+    private static func resolve(_ time: CalendarSimulation.LunchTime, on day: Date, calendar: Calendar) -> Date? {
+        guard let date = calendar.date(bySettingHour: time == .noon ? 12 : 13, minute: 0, second: 0,
+                                       of: day, matchingPolicy: .strict),
+              calendar.isDate(date, inSameDayAs: day) else { return nil }
+        return date
+    }
+
+    enum Correction {
+        case duration(Int), time(CalendarSimulation.LunchTime)
+
+        init?(_ phrase: String) {
+            switch phrase {
+            case "make it 30 minutes", "make it thirty minutes": self = .duration(30)
+            case "make it an hour", "make it one hour", "make it 1 hour": self = .duration(60)
+            default:
+                let prefix = "change time to "
+                guard phrase.hasPrefix(prefix),
+                      let time = CalendarSimulation.LunchTime(phrase: String(phrase.dropFirst(prefix.count))) else { return nil }
+                self = .time(time)
+            }
+        }
+    }
+
+    mutating func correct(_ phrase: String, spokenAt: ContinuousClock.Instant) {
+        guard spokenAt > changedAt, spokenAt < deadline, let correction = Correction(phrase) else { return }
+        switch correction {
+        case .duration(let value): minutes = value
+        case .time(let time):
+            guard let date = Self.resolve(time, on: day, calendar: calendar) else { return }
+            start = date
+        }
+        revision = UUID()
+        changedAt = spokenAt
+    }
+
+    var summary: String {
+        let formatter = DateFormatter()
+        formatter.timeZone = calendar.timeZone
+        formatter.setLocalizedDateFormatFromTemplate("EEE MMM d y jmm z")
+        return "\(title) · \(formatter.string(from: start)) · \(minutes) min"
+    }
+
+    func iCalendar(stamp: Date = Date()) -> Data {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+        let lines = [
+            "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Mercury Control//Calendar Draft//EN",
+            "BEGIN:VEVENT", "UID:\(id.uuidString)@mercury.local", "DTSTAMP:" + formatter.string(from: stamp),
+            "DTSTART:" + formatter.string(from: start), "DTEND:" + formatter.string(from: end),
+            "SUMMARY:" + title, "END:VEVENT", "END:VCALENDAR", ""
+        ]
+        return Data(lines.joined(separator: "\r\n").utf8)
+    }
+}
+
+@MainActor @Observable
+final class CalendarDraftReview {
+    private(set) var draft: CalendarDraft
+    private(set) var error: String?
+    private var panel: NSSavePanel?
+    private var timer: Task<Void, Never>?
+    private var finish: ((Bool) -> Void)?
+
+    init(_ draft: CalendarDraft, finish: @escaping (Bool) -> Void) {
+        self.draft = draft
+        self.finish = finish
+        timer = Task { [weak self, deadline = draft.deadline] in
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            self?.stop()
+        }
+    }
+
+    func stop() { complete(exported: false) }
+
+    private func complete(exported: Bool) {
+        guard let finish else { return }
+        self.finish = nil
+        timer?.cancel()
+        panel?.cancel(nil)
+        panel = nil
+        finish(exported)
+    }
+
+    func correct(_ phrase: String, spokenAt: ContinuousClock.Instant) {
+        guard finish != nil, ContinuousClock.now < draft.deadline else { return }
+        let old = draft.revision
+        draft.correct(phrase, spokenAt: spokenAt)
+        if old != draft.revision {
+            panel?.cancel(nil)
+            error = nil
+        }
+    }
+
+    func export(revision: UUID) {
+        guard finish != nil, panel == nil, revision == draft.revision, ContinuousClock.now < draft.deadline else { return }
+        let sheet = NSSavePanel()
+        sheet.allowedContentTypes = [UTType(filenameExtension: "ics") ?? .data]
+        sheet.nameFieldStringValue = "Lunch.ics"
+        sheet.message = draft.summary
+        panel = sheet
+        sheet.begin { [weak self, weak sheet] response in
+            guard let self, let sheet, self.panel === sheet else { return }
+            self.panel = nil
+            guard response == .OK, let url = sheet.url else { return }
+            do {
+                try self.commit(revision: revision) { try $0.write(to: url, options: .atomic) }
+            } catch {
+                self.error = "Couldn’t export the draft. Choose another location."
+            }
+        }
+    }
+
+    func commit(revision: UUID, now: ContinuousClock.Instant = .now, write: (Data) throws -> Void) rethrows {
+        guard finish != nil, draft.revision == revision else { return }
+        guard now < draft.deadline else { stop(); return }
+        try write(draft.iCalendar())
+        complete(exported: true)
+    }
+}

@@ -153,6 +153,18 @@ struct ModelSettings: View {
 
     var body: some View {
         Form {
+            if let review = model.calendarDraft {
+                Section("Review Calendar draft") {
+                    let revision = review.draft.revision
+                    Text(review.draft.summary).font(.headline)
+                    Text("Export creates a file. Open it in Calendar to import the event. No attendees are added.").font(.caption)
+                    HStack {
+                        Button("Export .ics…") { review.export(revision: revision) }
+                        Button("Discard") { review.stop() }
+                    }
+                    if let error = review.error { Text(error).foregroundStyle(.red) }
+                }
+            }
             Section("OpenAI-compatible server") {
                 Text("Test an optional model server. Visual targeting requires separate opt-in on a loopback server.")
                     .font(.callout)
@@ -266,6 +278,10 @@ struct ModelSettings: View {
                     }
                 }
             }
+            Section("Calendar drafts") {
+                Toggle("Allow local Calendar drafts by voice", isOn: $model.calendarDraftEnabled)
+                Text("Say “Mercury, task draft lunch with Sam tomorrow at noon”. Use noon or 1 PM, optionally followed by “for 30 minutes”. Review and export within 90 seconds from the Mercury menu. No model or Calendar access required.").font(.caption)
+            }
             Section("Calendar navigation · Experimental") {
                 Toggle("Allow voice navigation in Apple Calendar", isOn: $model.calendarNavigationEnabled)
                 Text("With a local model running, say “Mercury, task open Calendar and show today in month view”. To use only the frontmost Calendar window, say “Mercury, task show today in month view”. Both commands support day, week or month view and press Today in Calendar (English only). To switch before Today, say “Mercury, change to week view”. Say “Mercury, pause task”, “Mercury, resume task” or “Mercury, stop task”. No events are edited.").font(.caption)
@@ -281,9 +297,9 @@ struct ModelSettings: View {
                 }
                 Text("Send fictional Calendar controls to the selected model. No screen access, real clicks or invitations.").font(.caption)
                 Button("Simulate lunch with Sam…") {
-                    if model.voiceSimulation == nil && model.calendarNavigation == nil { model.simulationSheetPresented = true }
+                    if model.calendarDraft == nil && model.voiceSimulation == nil && model.calendarNavigation == nil { model.simulationSheetPresented = true }
                 }
-                    .disabled(model.voiceSimulation != nil || model.calendarNavigation != nil || operation != nil || (runtime.managedSelected && runtime.state != .ready))
+                    .disabled(model.calendarDraft != nil || model.voiceSimulation != nil || model.calendarNavigation != nil || operation != nil || (runtime.managedSelected && runtime.state != .ready))
             }
             Section("Synthetic comparison") {
                 Text("Send fictional targets to the selected server and compare with the matcher and local S1 if ready. No real screen data or clicks.").font(.caption)

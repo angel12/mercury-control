@@ -194,12 +194,13 @@ actor SpeechEngine {
         for text in [raw, candidate] {
             let words = CommandParser.normalizedWords(text)
             let taskControl = zip(words, words.dropFirst()).contains {
-                ($0 == "task" && ["simulate", "show", "open"].contains($1)) ||
+                ($0 == "task" && ["draft", "simulate", "show", "open"].contains($1)) ||
                     ($1 == "task" && ["stop", "cancel", "pause", "resume"].contains($0))
             }
             if containsApproval(words) || taskControl { return raw }
             let body = if case .command(let command) = WakeWord.match(text) { command } else { text }
-            if CalendarToolbar.ViewMode.correction(CommandParser.normalizedWords(body).joined(separator: " ")) != nil {
+            let phrase = CommandParser.normalizedWords(body).joined(separator: " ")
+            if CalendarToolbar.ViewMode.correction(phrase) != nil || CalendarDraft.Correction(phrase) != nil {
                 return raw
             }
             switch CommandParser.parse(body, plugins: []) {

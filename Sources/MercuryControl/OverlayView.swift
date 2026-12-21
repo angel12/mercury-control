@@ -54,6 +54,15 @@ struct OverlayView: View {
                     .clipped()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: above ? .top : .bottom)
                 }
+            } else if let review = model.calendarDraft {
+                VStack(spacing: 5) {
+                    Text(review.draft.summary).font(.headline)
+                    Text("Mercury menu → Review Calendar draft… to export within 90 seconds.")
+                    Text("Say “Mercury, change time to one PM”, “Mercury, make it 30 minutes” or “Mercury, stop task”.").font(.caption)
+                }
+                .padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .padding(.bottom, 40)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             } else if let navigation = model.calendarNavigation {
                 VStack {
                     Text("\(navigation.mode.rawValue) view · \(navigation.progress)").font(.headline)

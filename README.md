@@ -116,6 +116,17 @@ Mercury offers the smaller models from [Kelpie’s Mac tiers](https://github.com
 
 Mercury saves completed ranges under `~/Library/Application Support/MercuryControl/models/`. After cancellation, interruption or quitting, return to Models and approve the download again to resume. Mercury excludes this model folder from backups. All text shards must pass SHA-256 verification before installation. Resuming rechecks complete staged shards, which can take a while. If a checksum fails, Mercury discards that shard and downloads it in full on the next attempt. A failed projector download leaves the text weights intact. **Remove files** deletes the selected model’s download and partial files without affecting S1 or your server. Developers can check the first and last 32 bytes of each published file with `MERCURY_TEST_HF=1 swift test --filter ModelInstallerTests` against Hugging Face.
 
+### Local Calendar drafts
+
+Enable **Settings → Models → Allow local Calendar drafts by voice**. Say **“Mercury, task draft lunch with Sam tomorrow at noon”**. You can omit “with Sam” or use a name of up to three words. The name is title text only. Mercury does not look up contacts, add attendees, send invitations or access Calendar. No planning model is needed.
+
+- Choose noon or 1 PM in the Mac’s local time zone. Lunch lasts an hour unless you add “for 30 minutes”.
+- Say “Mercury, change time to one PM” or “Mercury, make it 30 minutes” to revise the draft. You can also change back to noon or an hour. Hold-to-talk users can omit “Mercury”.
+- Within 90 seconds, choose **Review Calendar draft…** from the Mercury menu, check the date, time and title, then select **Export .ics…** and choose a destination. The file includes the name in plain text. Open it in Calendar to import the event yourself.
+- A correction cancels any open export dialog. Saying “Mercury, stop task”, muting, locking the Mac or turning off drafts discards the in-memory draft. Mercury ignores other voice commands and blocks MCP observation and key requests during review.
+
+Run `swift test --filter CalendarDraftTests` to check the draft and export flow in memory.
+
 ### Calendar navigation (experimental)
 
 **Settings → Models → Allow voice navigation in Apple Calendar** is a separate, default-off option. Start a managed local model and grant Accessibility access. Use either command, omitting “Mercury” in hold-to-talk mode.
