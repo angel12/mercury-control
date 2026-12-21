@@ -412,6 +412,7 @@ final class AppModel {
     /// Started when speech begins, so reading the window overlaps with the user still talking.
     @ObservationIgnored let speculation = Speculator()
     private let earlyMatching: Bool
+    @ObservationIgnored private var pressureUpdate: Task<Void, Never>?
     @ObservationIgnored private var pressureSource: DispatchSourceMemoryPressure?
     private var highlightTask: Task<Void, Never>?
     /// Keeps App Nap from throttling timers while listening; otherwise a background menu-bar
@@ -586,7 +587,10 @@ final class AppModel {
                     guard let self, let event = self.pressureSource?.data else { return }
                     let limited = !event.intersection([.warning, .critical]).isEmpty
                     self.speculation.pressure(limited)
-                    Task { await self.speech.setSpeculation(!limited) }
+                    self.pressureUpdate = Task { [previous = self.pressureUpdate, speech = self.speech] in
+                        await previous?.value
+                        await speech.setSpeculation(!limited)
+                    }
                 }
             }
             pressure.resume()
@@ -720,9 +724,10 @@ final class AppModel {
         case .speechEnded:
             gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
             send(.speechEnded)
-        case .failed(let message):
-            speculation.discard()
+        case .failed(let message, let id):
             log.error(message)
+            if let active = speculation.utterance, active != id { return }
+            speculation.discard()
             send(.failed(message))
         case .simulated(let text):
             guard pendingConfirmation?.requiresVoice != true else { return }
@@ -1014,7 +1019,7 @@ final class AppModel {
         case .otherWindow(let app):
             await focusOtherWindow(app: app, heard: text)
         case .quitApp(let name):
-            await quitApp(name, heard: text)
+            await quitApp(name, heard: text, utterance: utterance)
         case .startDictation:
             wakeSession.close()
             dictating = true
@@ -1091,11 +1096,11 @@ final class AppModel {
 
     /// "Quit Discord" / "close Discord". Apps still get to ask about unsaved work (this is the
     /// normal ⌘Q quit, not a force quit). Not a running app → maybe an on-screen "close" control.
-    private func quitApp(_ name: String, heard text: String) async {
+    private func quitApp(_ name: String, heard text: String, utterance: UUID?) async {
         let running = NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }
         let matches = running.filter { CommandParser.matchesQuitTarget(name, appName: $0.localizedName ?? "") }
         guard matches.count == 1, let app = matches.first else {
-            await performOnScreen(text, utterance: nil)
+            await performOnScreen(text, utterance: utterance)
             return
         }
         let appName = app.localizedName ?? name
@@ -1976,7 +1981,7 @@ final class AppModel {
             return
         }
         let originalSession = desktopSession.generation
-        let prefetch = !earlyMatching && speculation.utterance == utterance ? speculation.snapshot : nil
+        let prefetch = speculation.utterance == utterance ? speculation.snapshot : nil
         var snapshot = await prefetch?.value
         guard desktopSession.matches(originalSession) else { return }
         if snapshot == nil { snapshot = await ElementCollector.snapshot() }

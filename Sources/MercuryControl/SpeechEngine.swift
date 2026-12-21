@@ -13,7 +13,7 @@ actor SpeechEngine {
         /// `seconds` is the time spent transcribing; `speechEndedAt` is when the detector
         /// decided the utterance was over (stamped here, not when the event is handled).
         case transcript(String, seconds: TimeInterval, speechEndedAt: Date, utterance: UUID, spokenAt: ContinuousClock.Instant, speaker: WakeSession.Speaker)
-        case failed(String)
+        case failed(String, utterance: UUID)
     }
 
     nonisolated let events: AsyncStream<Event>
@@ -291,7 +291,7 @@ actor SpeechEngine {
             result = try await vad.processStreamingChunk(chunk, state: state, config: segmentation, returnSeconds: true)
         } catch {
             guard captureCutoff.map({ capturedAt >= $0 }) ?? true else { return }
-            continuation.yield(.failed("Voice detection: \(error.localizedDescription)"))
+            continuation.yield(.failed("Voice detection: \(error.localizedDescription)", utterance: utteranceID))
             return
         }
         guard captureCutoff.map({ capturedAt >= $0 }) ?? true else { return }
@@ -380,7 +380,7 @@ actor SpeechEngine {
                 let speaker = await speakerCheck?(samples, utteranceID, text) ?? .unchecked
                 continuation.yield(.transcript(text, seconds: Date().timeIntervalSince(started), speechEndedAt: endedAt, utterance: utteranceID, spokenAt: spokenAt, speaker: speaker))
             } catch {
-                continuation.yield(.failed("Transcription: \(error.localizedDescription)"))
+                continuation.yield(.failed("Transcription: \(error.localizedDescription)", utterance: utteranceID))
             }
         }
         previousRecognition = task

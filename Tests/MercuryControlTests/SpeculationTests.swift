@@ -46,6 +46,7 @@ import Testing
         for await _ in started { break }
         await engine.cancelHold(id)
         gate.finish()
+        await engine.partialTask?.value
         await engine.enqueueSimulation("done")
         for await event in engine.events {
             if case .simulated = event { return }
@@ -76,7 +77,7 @@ import Testing
         case .handle:
             var handles = live.handles
             handles[1] = AXHandle(element: AXUIElementCreateApplication(9001))
-            live = ScreenSnapshot(elements: live.elements, handles: handles, navigationIDs: [],
+            live = ScreenSnapshot(elements: live.elements, handles: handles, navigationIDs: live.navigationIDs,
                                   appName: live.appName, windowFrame: live.windowFrame, takenAt: Date(),
                                   duration: 0, sourceWindow: live.sourceWindow)
         case .pressure: spec.pressure(true); spec.pressure(false)
@@ -143,9 +144,15 @@ import Testing
             app.speculation.begin(id, snapshot: Task { scene.snapshot() })
             await engine.beginHold(id)
             await engine.process(clip)
-            Task {
-                try? await Task.sleep(for: .milliseconds(256))
-                await engine.enqueueSimulation("release")
+            // Release independently of the ASR queue. Include any outstanding
+            // decoder wait and processing of the final chunk in the measurement.
+            let release = Task {
+                try await Task.sleep(for: .milliseconds(256))
+                let start = ContinuousClock.now
+                await engine.process(Array(repeating: 0, count: 4096))
+                await engine.endHold(id)
+                await engine.enqueueSimulation("done")
+                return start
             }
             if iteration == 1 { baseline = app.speculation.adoptions }
             while let event = await iterator.next() {
@@ -153,16 +160,10 @@ import Testing
                 if case .partial(let text, let owner) = event {
                     app.speculation.prepare(text, id: owner, mode: .decide)
                 }
-            }
-            await engine.process(Array(repeating: 0, count: 4096))
-            let start = ContinuousClock.now
-            await engine.endHold(id)
-            await engine.enqueueSimulation("done")
-            while let event = await iterator.next() {
-                if case .simulated = event { break }
                 if case .transcript(let text, _, _, let owner, _, _) = event {
                     await app.dispatchAcceptedTranscript(text, utterance: owner)
-                    let elapsed = start.duration(to: .now)
+                    let delivered = ContinuousClock.now
+                    let elapsed = try await release.value.duration(to: delivered)
                     if iteration > 0 {
                         times.append(Double(elapsed.components.seconds) * 1000 + Double(elapsed.components.attoseconds) / 1e15)
                     }
@@ -170,6 +171,7 @@ import Testing
             }
             try #require(scene.delivered.count == iteration + 1 && scene.delivered.last == 1)
         }
+        #expect(enabled ? app.speculation.adoptions > baseline : app.speculation.adoptions == 0)
         times.sort()
         try #require(times.count == 30)
         var info = rusage_info_v4()

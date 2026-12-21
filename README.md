@@ -369,16 +369,16 @@ MERCURY_TEST_SPECULATION=off swift test --filter benchmarkEarlyMatching
 MERCURY_TEST_SPECULATION=on swift test --filter benchmarkEarlyMatching
 ```
 
-On a 64 GiB M4 Max, each run used one warmup and 30 repetitions of a synthesized “Click Settings” against 65 simulated controls. Timing starts at the end of the audio buffer and ends after the simulated click. Peak memory is the test process’s lifetime physical footprint, including model setup.
+On a 64 GiB M4 Max, each run used one warmup and 30 repetitions of a synthesized “Click Settings” against 65 simulated controls. The final 256 ms of silence arrives on a timer independent of the recognition queue. Timing starts when that buffer arrives and includes processing it, any outstanding partial decode, final recognition and the simulated click. Peak memory is the test process’s lifetime physical footprint, including model setup.
 
 | Run order | Early matching | Median | p95 | Peak |
 | --- | --- | ---: | ---: | ---: |
-| 1 | Off | 61.0 ms | 75.6 ms | 86.0 MB |
-| 2 | On | 56.4 ms | 65.4 ms | 57.6 MB |
-| 3 | On | 55.0 ms | 64.6 ms | 57.2 MB |
-| 4 | Off | 56.9 ms | 72.8 ms | 58.1 MB |
+| 1 | Off | 68.2 ms | 78.0 ms | 61.6 MB |
+| 2 | On | 56.3 ms | 67.7 ms | 59.9 MB |
+| 3 | On | 58.8 ms | 66.7 ms | 57.2 MB |
+| 4 | Off | 64.5 ms | 76.3 ms | 58.1 MB |
 
-Both enabled runs reused all 30 preparations. This is a favorable case with a complete command in the first audio buffer. Real microphone timing, changing words, vocabulary boosting and live Accessibility reads can change the result. The first process had a higher startup footprint, so these runs do not establish a memory saving.
+Both enabled runs reused all 30 preparations. This is a favorable case with a complete command in the first audio buffer. Real microphone timing, changing words, vocabulary boosting and live Accessibility reads can change the result. The simulated controls omit the cost of a fresh Accessibility read. These runs do not establish a memory saving.
 
 ## Privacy
 
