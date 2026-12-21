@@ -45,7 +45,15 @@ The Calendar task has three distinct paths. The local model can navigate Day, We
 | Early matching (#75) | A repeat of the [synthetic benchmark](../README.md#experimental-early-matching) measured median/p95 of 64.1/73.4 ms off and 53.9/66.3 ms on, with peak process footprints of 55.3 and 59.4 MB respectively. All 30 enabled runs reused preparation. Early matching remains opt-in. |
 | Regression coverage (#76) | Run `swift test` for deterministic scenarios, including interrupted launches, wrong recipients, stale approvals, repeated proposals and unexpected input. The [Calendar checks](../README.md#local-calendar-drafts) describe the additional speech test. |
 
-Remaining live checks include a physical microphone, physical mouse takeover, and model-directed toolbar presses against a real Calendar window. The installed-control scan verifies action availability only. A checklist for the live run follows.
+### Live Calendar verification, 20 December 2026
+
+The following checks used temporary test harnesses on the same Mac. The default suite never opens the microphone or presses Calendar controls.
+
+- **Microphone and draft.** A signed build captured three prompted commands through the default microphone and ran cached Parakeet Ultra and the wake gate. The combined scheduling command activated Calendar and prepared lunch for noon. The correction to 1 PM matched on the third attempt. It invalidated the pending confirmation, and invoking that stale confirmation produced zero writes. “Stop task” discarded the draft. This used timed recording windows and an in-memory event writer. It did not test continuous listening or send an invitation.
+- **Real toolbar.** Managed Qwen3.5 9B selected Day, Week and Month in that order, each followed by Today. Calendar accepted all six Accessibility presses. Fresh reads confirmed the requested views. Calendar showed December 20 in Day view and December 2026 in Week and Month views. The original Month view was restored. Mercury itself checks view selection, not the displayed date.
+- **Physical takeover.** A signed build held a real model reply for Day before returning it to the navigation task. Moving the mouse over Calendar stopped the task. The provider then returned the delayed reply and Calendar remained in Month view. This exercised AppKit input monitoring in the running app. The command-line runner alone gave no reliable takeover result.
+
+### Repeat the live checks
 
 1. Use a disposable calendar and note the current view. Verify that the combined scheduling command reaches review and that a correction invalidates a pending confirmation. Discard the draft.
 2. With the managed model ready, request each view and Today. Check the displayed date and view in Calendar. Restore the original view.
