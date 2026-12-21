@@ -1075,8 +1075,12 @@ final class AppModel {
             return
         }
         interruptedVisual = false
-        if injectedDesktop != nil {
-            guard case .other = command else { return }
+        if let injectedDesktop {
+            switch command {
+            case .other: break
+            case .type(_, true) where injectedDesktop.keyboard != nil && !dictating: break
+            default: return
+            }
         }
         let hadDraft = pendingSend != nil
         if let pending = pendingSend {
@@ -1580,16 +1584,24 @@ final class AppModel {
 
     /// Keep the approval tied to the field and contents observed after typing.
     private func keyboardAction(_ command: Command, heard: String, typing: String? = nil,
-                                approved: KeyboardFocus? = nil) async {
+                                resuming: KeyboardFocus? = nil, approved: KeyboardFocus? = nil) async {
+        let expected = approved ?? resuming
+        let driver = desktop.keyboard ?? KeyboardDriver(read: { await KeyboardFocus.read() }, execute: { [executor] in
+            try await executor.execute($0, verifiedTarget: $1)
+        })
+        let voice = voiceContextID
+        var pendingReturn: KeyboardFocus?
+
         do {
             try ActionExecutor.checkInput()
-            guard var focus = await KeyboardFocus.read(), focus.decision(command) != .block else {
+            guard var focus = await driver.read(), focus.decision(command) != .block,
+                  expected?.matches(focus, for: command) != false else {
                 throw ActionExecutor.Failure.focusLost
             }
             if let typing {
-                _ = try await executor.execute(.type(typing, pressEnter: false), verifiedTarget: focus)
+                _ = try await driver.execute(.type(typing, pressEnter: false), focus)
                 try await Task.sleep(for: .milliseconds(100))
-                guard let updated = await KeyboardFocus.read(), focus.sameDestination(updated),
+                guard let updated = await driver.read(), focus.sameDestination(updated),
                       KeyboardFocus.verifiedEdit(before: focus.value, selection: focus.selection,
                                                  inserted: typing, after: updated.value) else {
                     show(Feedback(heard: heard, result: "Couldn’t verify the typed text. Return wasn’t sent. Check the field before retrying.", succeeded: false))
@@ -1598,21 +1610,29 @@ final class AppModel {
                 }
                 focus = updated
             }
+            // Only an entirely verified edit can be resumed. Never replay any typing.
+            if command == .pressKey(.enter), focus.value != nil, typing != nil || expected != nil {
+                pendingReturn = focus
+            }
             try ActionExecutor.checkInput()
-            if let approved {
-                guard approved.matches(focus, for: command) else { throw ActionExecutor.Failure.focusLost }
-            } else if case .confirm(let effect) = focus.decision(command) {
+            if approved == nil, case .confirm(let effect) = focus.decision(command) {
                 askToConfirm(nil, risk: effect, heard: heard) { [weak self, focus] in
                     await self?.keyboardAction(command, heard: heard, approved: focus)
                 }
                 return
             }
+            guard let final = await driver.read(), focus.matches(final, for: command) else { throw ActionExecutor.Failure.focusLost }
             try ActionExecutor.checkInput()
-            guard let final = await KeyboardFocus.read(), focus.matches(final, for: command) else { throw ActionExecutor.Failure.focusLost }
-            let result = try await executor.execute(command, verifiedTarget: final)
+            let result = try await driver.execute(command, final)
             if dictating { dictatedSinceStart = false }
             show(Feedback(heard: heard, result: result, succeeded: true))
             send(.actionFinished)
+        } catch ActionExecutor.Failure.interrupted where pendingReturn != nil {
+            guard let pendingReturn, voice == voiceContextID, !status.isMuted,
+                  !desktopSession.suspended, !Task.isCancelled else { return }
+            askToConfirm(nil, risk: "Return", heard: heard, paused: true) { [weak self] in
+                await self?.keyboardAction(command, heard: heard, resuming: pendingReturn)
+            }
         } catch {
             show(Feedback(heard: heard, result: error.localizedDescription, succeeded: false))
             send(.actionFinished)
@@ -1901,10 +1921,12 @@ final class AppModel {
         visualMarker = true
     }
 
-    private func act(on target: ScreenElement, handle: AXHandle?, heard text: String) async {
+    private func act(on target: ScreenElement, handle: AXHandle?, heard text: String,
+                     resuming original: ControlContext? = nil) async {
         let generation = desktopSession.generation
         let voice = voiceContextID
         guard let handle, let context = await desktop.context(target, handle),
+              original?.matches(context) != false,
               desktopSession.matches(generation), voice == voiceContextID, !Task.isCancelled else {
             show(Feedback(heard: text, result: "Couldn’t verify the focused control", succeeded: false))
             send(.actionFinished)
@@ -1930,6 +1952,7 @@ final class AppModel {
 
     private func press(_ target: ScreenElement, handle: AXHandle, heard text: String,
                        context: ControlContext, approvedUntil: ContinuousClock.Instant? = nil) async {
+        let voice = voiceContextID
         let confirmed = approvedUntil != nil
         let originalSession = desktopSession.generation
         send(.actionStarted)
@@ -1953,18 +1976,17 @@ final class AppModel {
             show(Feedback(heard: text, result: result, succeeded: true))
             send(.actionFinished)
         } catch ActionExecutor.Failure.interrupted {
-            guard !status.isMuted, desktopSession.matches(originalSession) else { return }
-            askToConfirm(target, risk: "", heard: text, paused: true) { [weak self] in
+            guard voice == voiceContextID, !status.isMuted, desktopSession.matches(originalSession) else { return }
+            askToConfirm(target, risk: "click", heard: text, paused: true) { [weak self] in
                 guard let self else { return }
-                guard await desktop.stillMatches(target, handle: handle),
-                      let live = await desktop.context(target, handle), context.matches(live) else {
+                guard await desktop.stillMatches(target, handle: handle), voice == voiceContextID else {
                     show(Feedback(heard: text, result: "Target changed — cancelled", succeeded: false))
                     send(.actionFinished)
                     return
                 }
                 // A resume is never an approval. Run the risk check again.
                 guard desktopSession.matches(originalSession) else { return }
-                await act(on: target, handle: handle, heard: text)
+                await act(on: target, handle: handle, heard: text, resuming: context)
             }
         } catch is CancellationError {
             send(.actionFinished)
@@ -1982,7 +2004,7 @@ final class AppModel {
         endConfirmation()
         highlightTask?.cancel()
         highlight = target?.frame
-        let label = paused ? "Resume click" : risk
+        let label = paused ? "Resume \(risk)" : risk
         let deadline = expires ?? desktop.now().advanced(by: .seconds(8))
         wakeSession.close()
         session.invalidateEarlierSpeech(at: Date())
@@ -1993,7 +2015,7 @@ final class AppModel {
             let prefix = listeningMode == .alwaysOn ? "Mercury, " : ""
             confirmationPrompt = "\(label)? Say “\(prefix)\(action.approval)” or “\(prefix)no”."
         }
-        if paused { confirmationPrompt = "Paused. Say “\(prefix)resume” or “\(prefix)cancel”." }
+        if paused { confirmationPrompt = "Paused before \(risk). Say “\(prefix)resume” or “\(prefix)cancel”." }
         confirmationTask = Task { [weak self, waitUntil = desktop.waitUntil] in
             do { try await waitUntil(deadline) } catch { return }
             guard !Task.isCancelled, let self, let pending = self.pendingConfirmation else { return }

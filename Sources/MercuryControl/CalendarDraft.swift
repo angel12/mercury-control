@@ -200,7 +200,7 @@ final class CalendarDraftReview {
         let token = InputInterlock(checkConsole: fixture == nil)
         if fixture == nil {
             do {
-                monitors = try token.installCalendarMonitors { [weak self] in
+                monitors = try token.installMonitors { [weak self] in
                     Task { @MainActor in
                         if self?.openingCalendar == true { self?.stop() }
                     }

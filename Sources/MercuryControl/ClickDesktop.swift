@@ -3,6 +3,12 @@ import Carbon.HIToolbox
 import Foundation
 import MercuryCore
 
+@MainActor
+struct KeyboardDriver {
+    var read: () async -> KeyboardFocus?
+    var execute: (Command, KeyboardFocus) async throws -> String
+}
+
 /// The on-screen command path uses the same routing and confirmation code in
 /// desktop scenarios. Only observations, model scores and OS effects vary.
 @MainActor
@@ -18,6 +24,7 @@ struct ClickDesktop {
     var waitUntil: (ContinuousClock.Instant) async throws -> Void = { try await Task.sleep(until: $0, clock: .continuous) }
     var calendar: (desktop: CalendarNavigation.Desktop, provider: any ModelProvider)?
     var invitee: InviteeField.Driver?
+    var keyboard: KeyboardDriver?
     var preview: Duration = .milliseconds(150)
 
     /// AX can reuse a button in place. A previous approval only applies to

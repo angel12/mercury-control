@@ -156,7 +156,9 @@ struct ActionExecutor {
                 try await Self.insertWithDriver(text, target: target)
             } else {
                 try await Self.typeText(text, target: target)
-                try Self.checkInput()
+                // A verified composer has a separate Return gate. After the last
+                // chunk, let it verify the completed edit and pause before Return.
+                if verifiedTarget == nil { try Self.checkInput() }
             }
             return "Typed “\(text)”"
         case .pressKey(let k):
@@ -176,7 +178,10 @@ struct ActionExecutor {
                       NSWorkspace.shared.frontmostApplication == app else { throw Failure.focusLost }
                 try key(code, [], pid: target.processIdentifier)
             } else if k == .enter, let verifiedTarget {
-                guard Self.postDraftReturn(pid: verifiedTarget.pid) else { throw Failure.focusLost }
+                guard Self.postDraftReturn(pid: verifiedTarget.pid) else {
+                    try Self.checkInput()
+                    throw Failure.focusLost
+                }
             } else {
                 try key(code, [], pid: verifiedTarget?.pid)
             }
@@ -202,7 +207,8 @@ struct ActionExecutor {
               let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_Return), keyDown: false) else { return false }
         down.flags = []
         up.flags = []
-        guard current(approvalDeadline) else { return false }
+        do { try InputInterlock.current?.check() } catch { return false }
+        guard !Task.isCancelled, current(approvalDeadline) else { return false }
         down.postToPid(pid)
         up.postToPid(pid)
         return true
@@ -434,7 +440,11 @@ struct ActionExecutor {
             }
         }
         let point = CGPoint(x: element.frame.midX, y: element.frame.midY)
-        guard let handle, await Self.click(at: point, handle: handle, target: element, context: context) else { throw Failure.targetChanged }
+        guard let handle, await Self.click(at: point, handle: handle, target: element, context: context) else {
+            // A false result guarantees that no mouse-down was posted.
+            try Self.checkInput()
+            throw Failure.targetChanged
+        }
         return "Clicked “\(element.label)”"
     }
 

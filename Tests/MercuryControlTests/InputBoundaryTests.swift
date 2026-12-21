@@ -3,6 +3,21 @@ import Testing
 @testable import MercuryControl
 
 @Suite struct InputBoundaryTests {
+    @Test @MainActor func deniedMonitoringBlocksDeliveryWithoutOfferingResume() {
+        let token = InputInterlock()
+        do {
+            _ = try token.installMonitors(trusted: false) {}
+            Issue.record("Installed monitors without permission")
+        } catch ActionExecutor.Failure.needsAccessibility {}
+        catch { Issue.record("Unexpected setup failure") }
+        #expect(token.stopped)
+        do {
+            try token.check()
+            Issue.record("Input allowed without monitoring")
+        } catch ActionExecutor.Failure.needsAccessibility {}
+        catch { Issue.record("Permission denial treated as takeover") }
+    }
+
     @Test(arguments: [true, false])
     func typingStopsBeforeNextChunk(_ takeover: Bool) {
         let token = InputInterlock()

@@ -16,7 +16,8 @@ private final class DeliveryFixture: Sendable {
     let events = Mutex<[String]>([])
 
     func worker(ids: [String?] = ["42", "42"], duplicate: Bool = false, frontID: UInt32? = 42,
-                reads: [DraftFocus], values: [String] = ["Hello", "Hello"]) -> DraftDelivery {
+                reads: [DraftFocus], values: [String] = ["Hello", "Hello"],
+                onNativeCheck: @escaping @Sendable () -> Void = {}) -> DraftDelivery {
         let focus = Mutex(ids)
         let snapshots = Mutex(reads)
         let drafts = Mutex(values)
@@ -32,6 +33,7 @@ private final class DeliveryFixture: Sendable {
             return focus.withLock { $0.isEmpty ? nil : $0.removeFirst() }
         }, frontWindowID: { [self] _ in
             events.withLock { $0.append("native") }
+            onNativeCheck()
             return frontID
         }, read: { [self] pid, provider, expected in
             events.withLock { $0.append("AX") }
@@ -251,20 +253,24 @@ private final class DeliveryFixture: Sendable {
     #expect(fixture.recorded == ["windows", "provider", "AX", "windows", "provider", "AX"])
 }
 
-@Test func takeoverBeforeReturnRequiresFreshDraftVerification() async {
+@Test(arguments: [true, false])
+func takeoverBeforeReturnRequiresFreshDraftVerification(edited: Bool) async {
     let fixture = DeliveryFixture()
+    let token = InputInterlock()
     let worker = fixture.worker(ids: Array(repeating: "42", count: 4),
                                 reads: Array(repeating: fixture.original, count: 4),
-                                values: ["Hello", "Hello", "Hello", "Edited"])
-    let token = InputInterlock()
-    token.interrupt()
+                                values: ["Hello", "Hello", "Hello", edited ? "Edited" : "Hello"],
+                                onNativeCheck: { token.interrupt() })
     let result = await InputInterlock.$current.withValue(token) {
         await worker.deliver(original: fixture.original, provider: fixture.target, message: "Hello")
     }
     #expect(result == .awaitingConfirmation)
+    #expect(fixture.recorded.last == "native")
     #expect(!fixture.recorded.contains("Return 201"))
-    let retry = await worker.deliver(original: fixture.original, provider: fixture.target, message: "Hello",
-                                     confirmedUntil: .distantFuture)
-    #expect(retry == .changed)
-    #expect(!fixture.recorded.contains("Return 201"))
+    let retry = await InputInterlock.$current.withValue(InputInterlock()) {
+        await worker.deliver(original: fixture.original, provider: fixture.target, message: "Hello",
+                             confirmedUntil: .distantFuture)
+    }
+    #expect(retry == (edited ? .changed : .sent))
+    #expect(fixture.recorded.filter { $0 == "Return 201" }.count == (edited ? 0 : 1))
 }
