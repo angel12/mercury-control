@@ -9,31 +9,33 @@ struct CalendarDraft {
     var deadline: ContinuousClock.Instant { startedAt + .seconds(90) }
     private(set) var revision = UUID()
     private(set) var changedAt: ContinuousClock.Instant
-    let title: String
+    private(set) var title: String
     private let day: Date
     private let calendar: Calendar
-    private(set) var start: Date
+    private(set) var start: Date?
     private(set) var minutes: Int
-    var end: Date { start.addingTimeInterval(Double(minutes * 60)) }
+
+    private static func namedLunch(_ names: ArraySlice<String>) -> String? {
+        // Keep SUMMARY within one line and exclude iCalendar delimiters.
+        guard (1...3).contains(names.count),
+              names.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isLetter) }) else { return nil }
+        let title = "Lunch with " + names.joined(separator: " ").capitalized
+        return title.utf8.count <= 65 ? title : nil
+    }
 
     init?(words: [String], now: Date = Date(), zone: TimeZone = .current,
           instant: ContinuousClock.Instant = .now) {
         guard words.starts(with: ["task", "draft", "lunch"]),
-              let tomorrow = words.firstIndex(of: "tomorrow"), tomorrow >= 3,
-              words.dropFirst(tomorrow + 1).first == "at" else { return nil }
+              let tomorrow = words.firstIndex(of: "tomorrow"), tomorrow >= 3 else { return nil }
         let details = words[3..<tomorrow]
         if details.isEmpty { title = "Lunch" }
         else {
-            let names = details.dropFirst()
-            // Bound the UTF-8 SUMMARY line and exclude iCalendar delimiters.
-            guard details.first == "with", (1...3).contains(names.count),
-                  names.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isLetter) }) else { return nil }
-            title = "Lunch with " + names.joined(separator: " ").capitalized
-            guard title.utf8.count <= 65 else { return nil }
+            guard details.first == "with", let named = Self.namedLunch(details.dropFirst()) else { return nil }
+            title = named
         }
-        let rest = words.dropFirst(tomorrow + 2)
-        let time = rest.prefix { $0 != "for" }
-        let duration = rest.dropFirst(time.count).joined(separator: " ")
+        let rest = words.dropFirst(tomorrow + 1)
+        let schedule = rest.prefix { $0 != "for" }
+        let duration = rest.dropFirst(schedule.count).joined(separator: " ")
         switch duration {
         case "", "for an hour", "for one hour", "for 1 hour", "for 60 minutes": minutes = 60
         case "for 30 minutes", "for thirty minutes", "for half an hour": minutes = 30
@@ -41,11 +43,14 @@ struct CalendarDraft {
         }
         var local = Calendar(identifier: .gregorian)
         local.timeZone = zone
-        guard let day = local.date(byAdding: .day, value: 1, to: local.startOfDay(for: now)),
-              let choice = CalendarSimulation.LunchTime(phrase: time.joined(separator: " ")),
-              let start = Self.resolve(choice, on: day, calendar: local) else { return nil }
+        guard let day = local.date(byAdding: .day, value: 1, to: local.startOfDay(for: now)) else { return nil }
         self.day = day
-        self.start = start
+        if !schedule.isEmpty {
+            guard schedule.first == "at",
+                  let choice = CalendarSimulation.LunchTime(phrase: schedule.dropFirst().joined(separator: " ")),
+                  let start = Self.resolve(choice, on: day, calendar: local) else { return nil }
+            self.start = start
+        }
         calendar = local
         startedAt = instant
         changedAt = instant
@@ -59,15 +64,19 @@ struct CalendarDraft {
     }
 
     enum Correction {
-        case duration(Int), time(CalendarSimulation.LunchTime)
+        case duration(Int), time(CalendarSimulation.LunchTime), title(String)
 
         init?(_ phrase: String) {
             switch phrase {
             case "make it 30 minutes", "make it thirty minutes": self = .duration(30)
             case "make it an hour", "make it one hour", "make it 1 hour": self = .duration(60)
+            case "remove name": self = .title("Lunch")
+            case _ where phrase.hasPrefix("change name to "):
+                let names = phrase.components(separatedBy: " ").dropFirst(3)
+                guard let title = CalendarDraft.namedLunch(names) else { return nil }
+                self = .title(title)
             default:
-                let prefix = "change time to "
-                guard phrase.hasPrefix(prefix),
+                guard let prefix = ["set time to ", "change time to "].first(where: { phrase.hasPrefix($0) }),
                       let time = CalendarSimulation.LunchTime(phrase: String(phrase.dropFirst(prefix.count))) else { return nil }
                 self = .time(time)
             }
@@ -78,6 +87,9 @@ struct CalendarDraft {
         guard spokenAt > changedAt, spokenAt < deadline, let correction = Correction(phrase) else { return }
         changedAt = spokenAt
         switch correction {
+        case .title(let value):
+            guard title != value else { return }
+            title = value
         case .duration(let value):
             guard value != minutes else { return }
             minutes = value
@@ -89,13 +101,16 @@ struct CalendarDraft {
     }
 
     var summary: String {
+        guard let start else { return "\(title) · Tomorrow · \(minutes) min · Choose a time" }
         let formatter = DateFormatter()
         formatter.timeZone = calendar.timeZone
         formatter.setLocalizedDateFormatFromTemplate("EEE MMM d y jmm z")
         return "\(title) · \(formatter.string(from: start)) · \(minutes) min"
     }
 
-    func iCalendar(stamp: Date = Date()) -> Data {
+    func iCalendar(stamp: Date = Date()) -> Data? {
+        guard let start else { return nil }
+        let end = start.addingTimeInterval(Double(minutes * 60))
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.timeZone = TimeZone(secondsFromGMT: 0)
@@ -140,7 +155,7 @@ final class CalendarDraftReview {
     }
 
     var canExport: Bool {
-        finish != nil && panel == nil && speech.isEmpty && ContinuousClock.now < draft.deadline
+        finish != nil && draft.start != nil && panel == nil && speech.isEmpty && ContinuousClock.now < draft.deadline
     }
 
     func stop() { complete(exported: false) }
@@ -191,7 +206,8 @@ final class CalendarDraftReview {
             error = "Speech was still being processed. Review the draft and export again."
             return
         }
-        try write(draft.iCalendar())
+        guard let data = draft.iCalendar() else { return }
+        try write(data)
         complete(exported: true)
     }
 }

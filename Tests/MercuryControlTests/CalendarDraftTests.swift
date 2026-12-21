@@ -10,7 +10,7 @@ import Testing
         let now = try #require(ISO8601DateFormatter().date(from: "2026-03-08T06:30:00Z"))
         let zone = try #require(TimeZone(identifier: "America/Denver"))
         let draft = try #require(CalendarDraft(words: CommandParser.normalizedWords(request), now: now, zone: zone))
-        let data = draft.iCalendar(stamp: now)
+        let data = try #require(draft.iCalendar(stamp: now))
         let file = try #require(String(data: data, encoding: .utf8))
         #expect(file.contains("DTSTART:20260308T180000Z\r\nDTEND:20260308T190000Z\r\n"))
         #expect(file.contains("SUMMARY:Lunch with Sam\r\n"))
@@ -18,7 +18,8 @@ import Testing
         #expect(!file.contains("ATTENDEE") && !file.contains("ORGANIZER") && !file.contains("METHOD:"))
         let name = String(repeating: "é", count: 27)
         let longest = try #require(CalendarDraft(words: CommandParser.normalizedWords("task draft lunch with " + name + " tomorrow at noon")))
-        let multibyte = try #require(String(data: longest.iCalendar(), encoding: .utf8))
+        let longestData = try #require(longest.iCalendar())
+        let multibyte = try #require(String(data: longestData, encoding: .utf8))
         #expect(multibyte.contains("SUMMARY:" + longest.title + "\r\n"))
         for output in [file, multibyte] {
             #expect(output.components(separatedBy: "\r\n").allSatisfy { $0.utf8.count <= 75 })
@@ -26,15 +27,17 @@ import Testing
     }
 
     @Test func draftRequiresBoundedRequest() {
-        for text in [request + " and send it", request + " for 3 hours", "task draft lunch tomorrow at midnight",
+        for text in ["task draft lunch tomorrow at", "task draft lunch tomorrow and send it", request + " and send it", request + " for 3 hours", "task draft lunch tomorrow at midnight",
                      "task draft lunch with tomorrow at 1 pm", "task draft lunch with " + String(repeating: "é", count: 32) + " tomorrow at noon"] {
             #expect(CalendarDraft(words: CommandParser.normalizedWords(text)) == nil)
         }
         #expect(SpeechEngine.rescoredTranscript(raw: "click lunch", candidate: request) == "click lunch")
         #expect(SpeechEngine.rescoredTranscript(raw: request, candidate: "click lunch") == request)
-        let correction = "Mercury, change time to one PM"
-        #expect(SpeechEngine.rescoredTranscript(raw: correction, candidate: "click lunch") == correction)
-        #expect(SpeechEngine.rescoredTranscript(raw: "click lunch", candidate: correction) == "click lunch")
+        for correction in ["Mercury, change time to one PM", "Mercury, set time to noon",
+                           "Mercury, change name to Alex Chen", "Mercury, remove name"] {
+            #expect(SpeechEngine.rescoredTranscript(raw: correction, candidate: "click lunch") == correction)
+            #expect(SpeechEngine.rescoredTranscript(raw: "click lunch", candidate: correction) == "click lunch")
+        }
     }
 
     @Test func voiceDraftNeedsLocalExportOfCurrentRevision() async throws {
@@ -56,7 +59,7 @@ import Testing
         await speak("change time to one PM")
         await speak("make it an hour")
         await speak("change time to noon", at: original.startedAt)
-        #expect(review.draft.start == original.start.addingTimeInterval(3600))
+        #expect(review.draft.start == original.start?.addingTimeInterval(3600))
         #expect(review.draft.minutes == 60 && review.draft.deadline == original.deadline)
         await speak("click Mail")
         await speak("approve simulation")
@@ -76,6 +79,43 @@ import Testing
         review.commit(revision: revision) { exports.append($0) }
         #expect(exports.count == 1 && app.calendarDraft == nil)
         #expect(app.history.allSatisfy { !$0.heard.contains("Sam") && !$0.result.contains("Sam") })
+    }
+
+    @Test func missingTimeRequiresAddressedClarificationBeforeExport() async throws {
+        let scene = DesktopScene()
+        scene.window(1, ["Noon", "Send"])
+        let app = scene.model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        app.calendarDraftEnabled = true
+        await app.dispatchAcceptedTranscript("Mercury, task draft lunch tomorrow for 30 minutes",
+                                             addressedVoice: true, spokenAt: .now)
+        let review = try #require(app.calendarDraft)
+        defer { review.stop() }
+        let initial = review.draft
+        func reply(_ body: String, at offset: Int, addressed: Bool = true) async {
+            await app.dispatchAcceptedTranscript("Mercury, " + body, addressedVoice: addressed,
+                                                 spokenAt: initial.startedAt + .seconds(offset))
+        }
+        await reply("set time to noon", at: -1)
+        await reply("set time to noon", at: 1, addressed: false)
+        await reply("set time to noon and send it", at: 2)
+        #expect(!review.canExport && review.draft.iCalendar() == nil)
+        review.commit(revision: initial.revision) { _ in Issue.record("Missing time") }
+        await reply("set time to one PM", at: 3)
+        #expect(review.canExport && review.draft.minutes == 30)
+        let timed = review.draft
+        let start = try #require(timed.start)
+        #expect(Calendar.current.component(.hour, from: start) == 13)
+        await reply("change name to Alex Chen", at: 4)
+        await reply("remove name", at: 3)
+        await reply("change name to " + String(repeating: "é", count: 28), at: 5)
+        #expect(review.draft.title == "Lunch with Alex Chen")
+        #expect(review.draft.start == timed.start && review.draft.deadline == initial.deadline)
+        review.commit(revision: timed.revision) { _ in Issue.record("Superseded title") }
+        await reply("remove name", at: 6)
+        let data = try #require(review.draft.iCalendar())
+        let file = String(decoding: data, as: UTF8.self)
+        #expect(file.contains("SUMMARY:Lunch\r\n") && !file.contains("Alex"))
+        #expect(scene.events.isEmpty && app.history.allSatisfy { !$0.heard.contains("Alex") })
     }
 
     @Test func draftInheritsOverlappingSpeechBeforeReview() async throws {

@@ -157,6 +157,10 @@ struct ModelSettings: View {
                 Section("Review Calendar draft") {
                     let revision = review.draft.revision
                     Text(review.draft.summary).font(.headline)
+                    if review.draft.start == nil {
+                        Text("Say “Mercury, set time to noon” or “Mercury, set time to one PM”.")
+                    }
+                    Text("To revise, say “Mercury, change name to Alex”, “Mercury, remove name”, “Mercury, change time to one PM” or “Mercury, make it 30 minutes”.").font(.caption)
                     Text("Export creates a file. Open it in Calendar to import the event. No attendees are added.").font(.caption)
                     HStack {
                         Button("Export .ics…") { review.export(revision: revision) }

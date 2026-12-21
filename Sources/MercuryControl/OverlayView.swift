@@ -54,11 +54,16 @@ struct OverlayView: View {
                     .clipped()
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: above ? .top : .bottom)
                 }
-            } else if model.calendarDraft != nil {
+            } else if let review = model.calendarDraft {
                 VStack(spacing: 5) {
-                    Text("Calendar draft ready").font(.headline)
-                    Text("Mercury menu → Review Calendar draft… to export within 90 seconds.")
-                    Text("Say “Mercury, change time to one PM”, “Mercury, make it 30 minutes” or “Mercury, stop task”.").font(.caption)
+                    if review.draft.start == nil {
+                        Text("What time is lunch?").font(.headline)
+                        Text("Say “Mercury, set time to noon” or “Mercury, set time to one PM”.")
+                    } else {
+                        Text("Calendar draft ready").font(.headline)
+                        Text("Mercury menu → Review Calendar draft… to export within 90 seconds.")
+                    }
+                    Text("Say “Mercury, stop task” to discard.").font(.caption)
                 }
                 .padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
                 .padding(.bottom, 40)
