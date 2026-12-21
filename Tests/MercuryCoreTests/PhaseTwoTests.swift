@@ -99,8 +99,12 @@ extension PhaseTwoTests {
         }
         let target = ScreenElement(id: 1, role: button == nil ? "AXMenuItem" : "AXButton",
                                    label: button ?? "Return", frame: .zero)
+        var activation = expected
+        if button == nil, case .confirm(let effect) = expected {
+            activation = .confirm("“Return” — \(effect)")
+        }
         #expect(KeyboardPolicy.activation(app: app, role: "AXTextArea", secure: false, defaultButton: button,
                                           target: target, isDefault: button != nil, shortcut: nil,
-                                          confirmRiskyClicks: false) == expected)
+                                          confirmRiskyClicks: false) == activation)
     }
 }

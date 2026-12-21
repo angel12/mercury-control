@@ -1099,7 +1099,7 @@ final class AppModel {
                 // Never route a vague reply to a visible Send control.
                 guard voiceContextID == contextID, !status.isMuted else { send(.actionFinished); return }
                 pendingSend = pending
-                show(Feedback(heard: text, result: "Say “send it” to send the draft to \(pending.to)", succeeded: false))
+                show(Feedback(heard: text, result: "Say “send it” to send the draft to \(pending.to), or “cancel” to leave it unsent", succeeded: false))
                 send(.actionFinished)
                 return
             case .other:
@@ -1114,7 +1114,7 @@ final class AppModel {
         switch command {
         case .type(let body, true):
             await keyboardAction(.pressKey(.enter), heard: text, typing: body)
-        case .pressKey, .closeTab, .closeWindow:
+        case .pressKey(.enter), .pressKey(.delete), .pressKey(.space), .closeTab, .closeWindow:
             await keyboardAction(command, heard: text)
         case .mute:
             show(Feedback(heard: text, result: "Muted", succeeded: true))
@@ -2036,7 +2036,10 @@ final class AppModel {
         case .accept:
             log.info("Confirmed: pressing “\(pending.label)”")
             endConfirmation(accepting: true)
-            await pending.run()
+            // Resume triggers a new risk decision and must not inherit an approval.
+            await ActionExecutor.$approvalDeadline.withValue(pending.paused ? nil : pending.deadline) {
+                await pending.run()
+            }
             return true
         case .decline:
             log.info("Declined: not pressing “\(pending.label)”")
@@ -2348,8 +2351,8 @@ enum DraftReply {
         // A pending draft must not fall through to global keyboard input.
         switch command {
         case .pressKey(.enter), .pressKey(.space), .clickGaze, .type(_, pressEnter: true): return .clarify
-        case .other where !WakeWord.draftSendReplies.contains(words):
-            if words.split(separator: " ").contains(where: { ["send", "submit", "return"].contains($0) }) { return .clarify }
+        // Any unmatched phrase can resolve to a localized submit control.
+        case .other where !WakeWord.draftSendReplies.contains(words): return .clarify
         default: break
         }
         if ["send", "send that", "send this", "send now", "yes send"].contains(words) { return .clarify }

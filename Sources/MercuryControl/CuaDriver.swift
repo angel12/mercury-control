@@ -288,6 +288,7 @@ enum CuaClient {
                 throw CuaDriver.Failure.cancelled
             }
         }
+        guard tool == .end || ActionExecutor.current(ActionExecutor.approvalDeadline) else { throw CuaDriver.Failure.expired }
         guard kill(pid, SIGCONT) == 0 else { throw CuaDriver.Failure.unavailable }
         return try await collect(pid: pid, handle: pipe.fileHandleForReading, reaped: &reaped,
                                  timeout: .seconds(tool == .end ? 1 : tool == .read ? 6 : 3))

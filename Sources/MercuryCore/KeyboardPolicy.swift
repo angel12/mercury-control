@@ -35,8 +35,11 @@ public enum KeyboardPolicy {
             default: equivalent = shortcut
             }
             if let equivalent {
-                let effect = decide(app: app, role: role, secure: secure, defaultButton: defaultButton, command: equivalent)
-                if effect != .allow { return effect }
+                // A menu item invokes its own action, not the window's default button.
+                let effect = decide(app: app, role: role, secure: secure, defaultButton: nil, command: equivalent)
+                if case .confirm(let consequence) = effect {
+                    return .confirm("“\(label.prefix(40))” — \(consequence)")
+                }
             }
         }
         if ["AXButton", "AXMenuItem"].contains(target.role) {
