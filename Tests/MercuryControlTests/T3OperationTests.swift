@@ -18,7 +18,7 @@ import Testing
         return session
     }
 
-    @Test(arguments: ["approve", "cancel", "disconnect", "mute", "interrupted"])
+    @Test(arguments: ["approve", "cancel", "disconnect", "mute", "interrupted", "preflight"])
     func voiceReview(_ action: String) async throws {
         T3Fixture.state.withLock { $0 = .init() }
         let store = TestGrantStore()
@@ -44,24 +44,35 @@ import Testing
         try await settle()
         try #require(connection.voice.reviewing)
         #expect(connection.voice.result.contains("Exact message."))
-        await model.dispatchAcceptedTranscript("T3 confirm", spokenAt: .now)
-        await say("yes")
+        let utterance = UUID()
+        if action == "approve" {
+            await model.dispatchAcceptedTranscript("T3 confirm", spokenAt: .now)
+            await say("yes")
+        }
         #expect(T3Fixture.state.withLock { $0.writes.isEmpty })
         switch action {
         case "interrupted":
-            T3Fixture.state.withLock { $0.interrupt = { model.send(.speechStarted) } }
+            T3Fixture.state.withLock { $0.interrupt = { await model.handle(.speechStarted(utterance)) } }
         case "cancel": await say("stop task")
         case "disconnect": connection.disconnect()
         case "mute": model.send(.toggleMute)
         default: break
         }
         await say("T3 confirm")
+        if action == "preflight" {
+            await model.handle(.speechStarted(utterance))
+            await model.dispatchAcceptedTranscript("Mercury, cancel", addressedVoice: true, spokenAt: .now, utterance: utterance)
+            #expect(connection.voice.result.contains("Nothing was sent"))
+        }
         try await settle()
         if action == "approve" {
             await say("T3 confirm")
             try await settle()
         }
-        if action == "interrupted" { #expect(connection.voice.result == T3Failure.uncertain.rawValue) }
+        if action == "interrupted" {
+            await model.dispatchAcceptedTranscript("Mercury, T3 confirm", addressedVoice: true, spokenAt: .now, utterance: utterance)
+            #expect(connection.voice.result == T3Failure.uncertain.rawValue)
+        }
         let sent = action == "approve" || action == "interrupted"
         #expect(T3Fixture.state.withLock { $0.writes } == (sent ? ["t3_thread_send"] : []))
         #expect(model.history.isEmpty)
@@ -174,7 +185,7 @@ private final class T3Fixture: URLProtocol, @unchecked Sendable {
         var writes = [String]()
         var change = ""
         var completed: String?
-        var interrupt: (@MainActor @Sendable () -> Void)?
+        var interrupt: (@MainActor @Sendable () async -> Void)?
         var question = false
         var duplicates = false
         var reconciled: String?
@@ -216,8 +227,8 @@ private final class T3Fixture: URLProtocol, @unchecked Sendable {
                 Self.state.withLock { $0.writes.append(tool) }
                 if let interrupt = state.interrupt {
                     let fail: @Sendable () -> Void = self.dropReply
-                    DispatchQueue.main.async {
-                        interrupt()
+                    Task { @MainActor in
+                        await interrupt()
                         fail()
                     }
                     return

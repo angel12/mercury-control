@@ -18,7 +18,7 @@ struct T3Grant: Codable, Sendable {
 
 struct T3Client: Sendable {
     let server: T3Discovery
-    private let session: URLSession
+    fileprivate let session: URLSession
 
     init(_ server: T3Discovery, configuration: URLSessionConfiguration = .ephemeral) {
         self.server = server
@@ -151,9 +151,6 @@ struct T3Client: Sendable {
         _ = try await send(form(url, ["token": token]), empty: true)
     }
 
-    @MainActor func tools(_ grant: T3Grant) async throws -> [String] {
-        try await T3Session(client: self, grant: grant).discover()
-    }
 }
 
 @MainActor
@@ -169,6 +166,18 @@ final class T3Session {
     init(client: T3Client, grant: T3Grant) {
         self.client = client
         self.grant = grant
+    }
+
+    func close() {
+        guard let sessionID else { client.close(); return }
+        // DELETE ends only this MCP session. Keep the grant for the next command.
+        var request = URLRequest(url: client.server.resource)
+        request.httpMethod = "DELETE"
+        request.setValue("Bearer " + grant.token, forHTTPHeaderField: "Authorization")
+        request.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id")
+        request.setValue(version, forHTTPHeaderField: "MCP-Protocol-Version")
+        client.session.dataTask(with: request).resume()
+        client.session.finishTasksAndInvalidate()
     }
 
     private func rpc(_ method: String, _ params: Object, notification: Bool = false) async throws -> Object {

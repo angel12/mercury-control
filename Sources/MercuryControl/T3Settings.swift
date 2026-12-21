@@ -33,7 +33,7 @@ final class T3Connection {
             try Task.checkCancellation()
             return session
         } catch {
-            client.close()
+            session.close()
             throw error
         }
     }
@@ -56,7 +56,7 @@ final class T3Connection {
             while !Task.isCancelled {
                 do {
                     guard let session = try await self?.connectSession() else { return }
-                    defer { session.client.close() }
+                    defer { session.close() }
                     let directory = try await session.directory()
                     try Task.checkCancellation()
                     if let message = progress.update(directory) {
@@ -120,7 +120,8 @@ final class T3Connection {
             do {
                 let server = try T3Discovery(address)
                 let client = T3Client(server, configuration: configuration())
-                defer { client.close() }
+                var discovered: T3Session?
+                defer { if let discovered { discovered.close() } else { client.close() } }
                 let endpoints = try await server.discover(configuration: configuration())
                 try Task.checkCancellation()
                 if checkOnly {
@@ -132,6 +133,7 @@ final class T3Connection {
                 else { active = try await T3Browser.signIn(client, endpoints: endpoints, operate: upgrade, open: open) }
                 do {
                     let session = T3Session(client: client, grant: active)
+                    discovered = session
                     let names = try await session.discover()
                     try Task.checkCancellation()
                     if grant == nil || upgrade {

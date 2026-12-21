@@ -98,12 +98,20 @@ final class TestGrantStore: SecretStore {
 private final class SignInServer: URLProtocol, @unchecked Sendable {
     static let paths = Mutex<[String]>([])
     static let challenge = Mutex("")
-    override class func canInit(with request: URLRequest) -> Bool { request.httpMethod == "POST" }
+    override class func canInit(with request: URLRequest) -> Bool { request.httpMethod == "POST" || request.httpMethod == "DELETE" }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func stopLoading() {}
 
     override func startLoading() {
         let url = request.url!
+        if request.httpMethod == "DELETE" {
+            #expect(request.value(forHTTPHeaderField: "Mcp-Session-Id") == "session")
+            #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer test-grant")
+            client?.urlProtocol(self, didReceive: HTTPURLResponse(url: url, statusCode: 204,
+                httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
         let body = request.fixtureBody
         typealias Object = [String: Any]
         var status = 200

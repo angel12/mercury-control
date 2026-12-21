@@ -15,6 +15,7 @@ final class T3Voice {
     var permitted: @MainActor () -> Bool = { false }
     var onPlayback: ((Bool) -> Void)?
     var active: Bool { request != nil || review != nil || playback != nil }
+    var reviewID: String? { review?.requestID }
     var reviewing: Bool { review != nil }
     private(set) var result = ""
     var presentPanel = true
@@ -39,7 +40,9 @@ final class T3Voice {
     }
 
     func interruptRequest() {
-        if request != nil { cancel() }
+        guard request != nil, !dispatching else { return }
+        cancel()
+        show("T3 request interrupted before dispatch. Nothing was sent.")
     }
 
     private func show(_ text: String, review: T3Review? = nil) {
@@ -101,7 +104,7 @@ final class T3Voice {
             guard let connection else { return }
             do {
                 let session = try await connection.connectSession()
-                defer { session.client.close() }
+                defer { session.close() }
                 guard permitted() else { return }
                 if command == .confirm, let pending {
                     let outcome = try await session.confirm(pending, options: connection.options,
