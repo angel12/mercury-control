@@ -36,6 +36,10 @@ Each row is an independently reviewable change or a series of small PRs. Work wi
 
 ## Wave 4 verification
 
+**Phase 4 is complete.** The delivered scope covers bounded Calendar tasks (#74), opt-in early matching and hardware-aware model selection (#75), and simulated desktop regression tests (#76). See [PR #84](https://github.com/angel12/mercury-control/pull/84), [PR #85](https://github.com/angel12/mercury-control/pull/85) and [PR #86](https://github.com/angel12/mercury-control/pull/86).
+
+Live .ics import verification, immediate hint refresh when an editor quits, and direct Outlook event creation without a file handoff remain outside the completed scope. If the editor quits, Mercury blocks guest insertion even while the old hint is visible.
+
 The Calendar task has three distinct paths. The local model can navigate Day, Week and Month with Accessibility. Scheduling uses a fixed grammar, an editable draft and a local Create Event button. The local event writer keeps the name in the title. During draft review, “fill invitee” can insert that name into a focused Calendar Invitees or Outlook Attendees field. The editor handles contact search, selection and sending. Mercury’s own recipient selection and invitation approval use fictional contacts in simulation.
 
 | Check | Evidence on the 64 GiB M4 Max |
