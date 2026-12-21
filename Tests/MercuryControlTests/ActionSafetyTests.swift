@@ -230,6 +230,8 @@ private func session(_ label: String, role: String = "AXButton", navigation: Boo
     token.interrupt()
     let interrupted = ActionExecutor.postClickIfFocused(handle, focused: window, token: token) { clicks += 1 }
     #expect(!interrupted)
+    let expired = ActionExecutor.postClickIfFocused(handle, focused: window, deadline: .now) { clicks += 1 }
+    #expect(!expired)
     #expect(clicks == 1)
 }
 

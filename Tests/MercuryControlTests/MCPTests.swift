@@ -225,7 +225,7 @@ import Testing
     @MainActor func approvalCannotOutliveDeadlineDuringFocusCheck(queryDuringRead: Bool) async {
         var now = ContinuousClock.now
         let desktop = ClickDesktop(trusted: { true }, snapshot: { nil }, navigate: { _, _ in },
-                                   press: { _, _, _ in throw CancellationError() }, scoring: { nil },
+                                   press: { _, _, _, _ in throw CancellationError() }, scoring: { nil },
                                    confirmRiskyClicks: { true }, now: { now },
                                    waitUntil: { _ in throw CancellationError() })
         let model = AppModel(desktop: desktop)
