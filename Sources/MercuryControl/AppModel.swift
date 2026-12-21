@@ -855,7 +855,7 @@ final class AppModel {
                 return true
             }
             if let calendarDraft {
-                calendarDraft.correct(phrase, spokenAt: spokenAt)
+                calendarDraft.handle(phrase, spokenAt: spokenAt)
                 return true
             }
             if let navigation = calendarNavigation {

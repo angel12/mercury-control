@@ -56,14 +56,18 @@ struct OverlayView: View {
                 }
             } else if let review = model.calendarDraft {
                 VStack(spacing: 5) {
-                    if review.draft.start == nil {
+                    if review.draft.paused {
+                        Text("Calendar draft paused").font(.headline)
+                        Text("Say “Mercury, resume task”. The 90-second timer is still running.")
+                    } else if review.draft.start == nil {
                         Text("What time is lunch?").font(.headline)
                         Text("Say “Mercury, set time to noon” or “Mercury, set time to one PM”.")
                     } else {
                         Text("Calendar draft ready").font(.headline)
                         Text("Mercury menu → Review Calendar draft… to export within 90 seconds.")
                     }
-                    Text("Say “Mercury, stop task” to discard.").font(.caption)
+                    Text(review.draft.paused ? "Say “Mercury, stop task” to discard." :
+                         "Say “Mercury, pause task” to pause or “Mercury, stop task” to discard.").font(.caption)
                 }
                 .padding(14).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
                 .padding(.bottom, 40)

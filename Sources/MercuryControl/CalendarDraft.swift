@@ -8,6 +8,7 @@ struct CalendarDraft {
     let startedAt: ContinuousClock.Instant
     var deadline: ContinuousClock.Instant { startedAt + .seconds(90) }
     private(set) var revision = UUID()
+    private(set) var paused = false
     private(set) var changedAt: ContinuousClock.Instant
     private(set) var title: String
     private let day: Date
@@ -83,8 +84,16 @@ struct CalendarDraft {
         }
     }
 
+    mutating func setPaused(_ value: Bool, at instant: ContinuousClock.Instant) {
+        guard paused != value, instant > changedAt, instant < deadline else { return }
+        paused = value
+        changedAt = instant
+        // A save requested before a pause must stay invalid after resume.
+        revision = UUID()
+    }
+
     mutating func correct(_ phrase: String, spokenAt: ContinuousClock.Instant) {
-        guard spokenAt > changedAt, spokenAt < deadline, let correction = Correction(phrase) else { return }
+        guard !paused, spokenAt > changedAt, spokenAt < deadline, let correction = Correction(phrase) else { return }
         changedAt = spokenAt
         switch correction {
         case .title(let value):
@@ -112,7 +121,7 @@ struct CalendarDraft {
     }
 
     func iCalendar(stamp: Date = Date()) -> Data? {
-        guard let start else { return nil }
+        guard !paused, let start else { return nil }
         let end = start.addingTimeInterval(Double(minutes * 60))
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -158,7 +167,7 @@ final class CalendarDraftReview {
     }
 
     var canExport: Bool {
-        finish != nil && draft.start != nil && panel == nil && speech.isEmpty && ContinuousClock.now < draft.deadline
+        finish != nil && !draft.paused && draft.start != nil && panel == nil && speech.isEmpty && ContinuousClock.now < draft.deadline
     }
 
     func stop() { complete(exported: false) }
@@ -172,14 +181,27 @@ final class CalendarDraftReview {
         finish(exported)
     }
 
-    func correct(_ phrase: String, spokenAt: ContinuousClock.Instant) {
+    func handle(_ phrase: String, spokenAt: ContinuousClock.Instant) {
+        switch phrase {
+        case "pause", "pause task": setPaused(true, at: spokenAt)
+        case "resume", "resume task": setPaused(false, at: spokenAt)
+        default: update { $0.correct(phrase, spokenAt: spokenAt) }
+        }
+    }
+
+    func setPaused(_ value: Bool, at instant: ContinuousClock.Instant = .now) {
+        update { $0.setPaused(value, at: instant) }
+    }
+
+    private func update(_ edit: (inout CalendarDraft) -> Void) {
         guard finish != nil, ContinuousClock.now < draft.deadline else { return }
         let old = draft.revision
-        draft.correct(phrase, spokenAt: spokenAt)
-        if old != draft.revision {
-            panel?.cancel(nil)
-            error = nil
-        }
+        edit(&draft)
+        guard old != draft.revision else { return }
+        let obsolete = panel
+        panel = nil
+        obsolete?.cancel(nil)
+        error = nil
     }
 
     func export(revision: UUID) {

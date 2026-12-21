@@ -157,14 +157,23 @@ struct ModelSettings: View {
                 Section("Review Calendar draft") {
                     let revision = review.draft.revision
                     Text(review.draft.summary).font(.headline)
-                    if review.draft.start == nil {
+                    let paused = review.draft.paused
+                    if paused {
+                        Text("Draft paused. The original 90-second deadline still applies.")
+                    } else if review.draft.start == nil {
                         Text("Say “Mercury, set time to noon” or “Mercury, set time to one PM”.")
                     }
-                    Text("To revise, say “Mercury, change name to Alex”, “Mercury, remove name”, “Mercury, change time to one PM” or “Mercury, make it 30 minutes”.").font(.caption)
+                    if !paused {
+                        Text("To revise, say “Mercury, change name to Alex”, “Mercury, remove name”, “Mercury, change time to one PM” or “Mercury, make it 30 minutes”.").font(.caption)
+                    }
                     Text("Export creates a file. Open it in Calendar to import the event. No attendees are added.").font(.caption)
                     HStack {
                         Button("Export .ics…") { review.export(revision: revision) }
                             .disabled(!review.canExport)
+                        Button(paused ? "Resume" : "Pause") {
+                            guard review.draft.revision == revision else { return }
+                            review.setPaused(!paused)
+                        }
                         Button("Discard") { review.stop() }
                     }
                     if let error = review.error { Text(error).foregroundStyle(.red) }

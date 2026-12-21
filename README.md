@@ -122,6 +122,7 @@ Enable **Settings → Models → Allow local Calendar drafts by voice**. Say **�
 
 - Choose noon or 1 PM in the Mac’s local time zone. Lunch lasts an hour unless you add “for 30 minutes”. If you leave out the time, Mercury asks you to choose. Say “Mercury, set time to noon” or “Mercury, set time to one PM”. Export stays disabled until you choose.
 - Say “Mercury, change time to one PM” or “Mercury, make it 30 minutes” to revise the draft. Say “Mercury, change name to Alex Chen” or “Mercury, remove name” to edit the title. Hold-to-talk users can omit “Mercury”.
+- Say “Mercury, pause task” or use **Pause** in the review window. Pausing closes the save dialog and blocks edits and export. Say “Mercury, resume task” or choose **Resume** to continue with the same draft and deadline. You’ll need to start export again.
 - Within 90 seconds, choose **Review Calendar draft…** from the Mercury menu, check the date, time and title, then select **Export .ics…** and choose a destination. The file includes the name in plain text. Open it in Calendar to import the event yourself.
 - Changing the name, time or duration cancels any open export dialog. Clarifications and edits share the original 90-second deadline. If you click Save while Mercury is processing speech, review the result and export again. The desktop overlay omits the draft details. Saying “Mercury, stop task”, muting, locking the Mac or turning off drafts discards the in-memory draft. Mercury ignores other voice commands and blocks MCP observation and key requests during review.
 

@@ -124,6 +124,42 @@ import Testing
         #expect(scene.events.isEmpty && app.history.allSatisfy { !$0.heard.contains("Alex") })
     }
 
+    @Test func pauseRequiresFreshEditsAndExportAfterResume() async throws {
+        let scene = DesktopScene()
+        scene.window(1, ["Mail"])
+        let app = scene.model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        app.calendarDraftEnabled = true
+        await app.dispatchAcceptedTranscript("Mercury, " + request, addressedVoice: true, spokenAt: .now)
+        let review = try #require(app.calendarDraft)
+        defer { review.stop() }
+        let original = review.draft
+        func say(_ phrase: String, _ offset: Int, addressed: Bool = true) async {
+            await app.dispatchAcceptedTranscript("Mercury, " + phrase, addressedVoice: addressed,
+                                                 spokenAt: original.startedAt + .seconds(offset))
+        }
+        await say("pause task", 1, addressed: false)
+        #expect(review.canExport)
+        await say("pause task", 2)
+        await say("resume task", 1)
+        await say("change name to Alex", 3)
+        await say("click Mail", 4)
+        #expect(review.draft.paused && !review.canExport && scene.events.isEmpty)
+        #expect(review.draft.title == original.title)
+        review.commit(revision: review.draft.revision) { _ in Issue.record("Exported while paused") }
+
+        await say("resume task", 6)
+        await say("make it 30 minutes", 5)
+        await say("pause task", 2)
+        #expect(review.canExport && review.draft.minutes == original.minutes)
+        #expect(review.draft.deadline == original.deadline)
+        review.commit(revision: original.revision) { _ in Issue.record("Reused pre-pause export") }
+        await say("make it 30 minutes", 7)
+        #expect(review.draft.minutes == 30)
+        var writes = 0
+        review.commit(revision: review.draft.revision) { _ in writes += 1 }
+        #expect(writes == 1 && app.calendarDraft == nil)
+    }
+
     @Test func draftInheritsOverlappingSpeechBeforeReview() async throws {
         let app = DesktopScene().model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
         app.calendarDraftEnabled = true
@@ -181,6 +217,10 @@ import Testing
         await app.dispatchAcceptedTranscript("Mercury, " + request, addressedVoice: true, spokenAt: .now)
         let review = try #require(app.calendarDraft)
         defer { review.stop() }
+        if action == "stop" || action == "timeout" {
+            review.setPaused(true, at: review.draft.startedAt + .seconds(1))
+            #expect(review.draft.paused)
+        }
         let revision = review.draft.revision
         switch action {
         case "lock": app.desktopChanged(.lock, active: true)
