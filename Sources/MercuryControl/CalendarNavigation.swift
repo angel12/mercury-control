@@ -124,8 +124,9 @@ final class CalendarNavigation {
             try await Task.sleep(for: .milliseconds(100))
             return .now
         }
-        var read: @Sendable () async throws -> CalendarToolbar = CalendarToolbar.read
-        var press: @Sendable (CalendarToolbar, Control, InputInterlock, ContinuousClock.Instant) async throws -> Void = ActionExecutor.pressCalendar
+        var open: (@MainActor (InputInterlock, ContinuousClock.Instant) async throws -> CuaDriver.Window)?
+        var read: @Sendable () async throws -> CalendarToolbar
+        var press: @Sendable (CalendarToolbar, Control, InputInterlock, ContinuousClock.Instant) async throws -> Void
     }
 
     private(set) var progress = "Checking Calendar controls…"
@@ -173,7 +174,8 @@ final class CalendarNavigation {
         completion?(message, success)
     }
 
-    func start(provider: any ModelProvider, initialToken: InputInterlock,
+    func start(provider: any ModelProvider, initialToken: InputInterlock, openCalendar: Bool,
+               fixture: Desktop?,
                completion: @escaping (String, Bool) -> Void) {
         guard worker == nil else { return }
         finish = completion
@@ -182,14 +184,18 @@ final class CalendarNavigation {
             do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
             self?.stop("Calendar navigation timed out.")
         }
-        monitor = token.install { [weak self] in
-            Task { @MainActor in self?.stop() }
+        if fixture == nil {
+            monitor = token.install { [weak self] in
+                Task { @MainActor in self?.stop() }
+            }
         }
+        let desktop = fixture ?? Desktop(open: ActionExecutor.openCalendar, read: CalendarToolbar.read,
+                                         press: ActionExecutor.pressCalendar)
         worker = Task { [weak self] in
             guard let self, !Task.isCancelled else { return }
             do {
                 try initialToken.check()
-                try await navigate(provider: provider, desktop: Desktop()) {
+                try await navigate(provider: provider, desktop: desktop, openCalendar: openCalendar) {
                     self.progress = $0
                 }
                 stop("Calendar accepted the navigation commands.", success: true)
@@ -199,14 +205,22 @@ final class CalendarNavigation {
         }
     }
 
-    func navigate(provider: any ModelProvider, desktop: Desktop,
+    func navigate(provider: any ModelProvider, desktop: Desktop, openCalendar: Bool = false,
                   progress: (String) -> Void) async throws {
         guard provider.locality == .managedLocal else { throw AgentSession.Stop.failed }
         var session = AgentSession(start: startedAt)
-        try Task.checkCancellation()
-        try token.check()
-        try session.check(at: .now)
+        try await waitUntilResumed(desktop, session: &session)
+        var launched: CuaDriver.Window?
+        if openCalendar {
+            guard let open = desktop.open else { throw AgentSession.Stop.failed }
+            progress("Opening Apple Calendar…")
+            // Activation may finish after a pause or stop. Do not scan the
+            // resulting toolbar until the same task is allowed to continue.
+            launched = try await open(token, session.deadline)
+            try await waitUntilResumed(desktop, session: &session)
+        }
         let initial = try await desktop.read()
+        if let launched, initial.window != launched { throw AgentSession.Stop.stale }
         var current = initial
         for action in Control.allCases {
             try Task.checkCancellation()
@@ -256,18 +270,22 @@ final class CalendarNavigation {
         try session.check(at: .now)
     }
 
+    private func waitUntilResumed(_ desktop: Desktop, session: inout AgentSession) async throws {
+        while paused {
+            try token.check()
+            let now = try await desktop.pauseTick()
+            try session.check(at: now)
+        }
+        try Task.checkCancellation()
+        try token.check()
+        try session.check(at: .now)
+    }
+
     private func confirmChoice(_ action: Control, current: CalendarToolbar, session: inout AgentSession,
                                provider: any ModelProvider, desktop: Desktop,
                                progress: (String) -> Void) async throws -> CalendarToolbar {
         while true {
-            while paused {
-                try token.check()
-                let now = try await desktop.pauseTick()
-                try session.check(at: now)
-            }
-            try Task.checkCancellation()
-            try token.check()
-            try session.check(at: .now)
+            try await waitUntilResumed(desktop, session: &session)
             let revision = transition
             if needsRefresh {
                 let resumed = try await desktop.read()

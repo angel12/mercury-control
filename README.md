@@ -118,13 +118,20 @@ Mercury saves completed ranges under `~/Library/Application Support/MercuryContr
 
 ### Calendar navigation (experimental)
 
-**Settings → Models → Allow voice navigation in Apple Calendar** is a separate, default-off option. Start a managed local model, grant Accessibility access, and bring Apple Calendar to the front. Say **“Mercury, task show today in month view”** or use hold-to-talk without the wake word.
+**Settings → Models → Allow voice navigation in Apple Calendar** is a separate, default-off option. Start a managed local model and grant Accessibility access. Use either command, omitting “Mercury” in hold-to-talk mode.
+
+- **“Mercury, task open Calendar and show today in month view”** opens or activates the system Apple Calendar app. Mercury checks that the window it observes matches the one it just brought forward.
+- **“Mercury, task show today in month view”** requires Calendar to be in front already and never launches an app.
+
+Once requested, activation can finish even if you pause or stop. While paused, Mercury waits before scanning the newly opened window’s toolbar. Stopping leaves Calendar open.
 
 This changes the real Calendar view. Mercury looks for a unique **Month** and **Today** in the English toolbar and navigation group. It skips Month if already selected, verifies selection before pressing Today, and stops if it cannot verify the window or either control. The model receives only fixed navigation goals and the two control labels. Mercury never asks it for a date, event text or coordinates. A successful press means Calendar accepted the Accessibility action. Mercury cannot verify the displayed date.
 
 Say **“Mercury, pause task”** and then **“Mercury, resume task”** to continue. Mercury discards the pending choice, checks the same window and controls again, and asks the model for a fresh choice. Pausing counts toward the original 90 seconds and preserves the 12-step limit. If pause prevents a press from reaching Calendar, Mercury asks for a fresh choice on resume. A press already sent can finish. If its outcome is uncertain, Mercury stops without retrying.
 
 Say **“Mercury, stop task”**, mute, or take over with the mouse or keyboard to end the task, even while paused. Completed view changes remain in place. No events are created, edited or sent. The opt-in Calendar test below runs the navigation planner against a fake toolbar and leaves your actual Calendar untouched.
+
+Run `swift test --filter CalendarNavigationTests` to exercise voice routing with simulated launches, pauses, window changes and takeover. The default suite needs no installed model, microphone or Accessibility access.
 
 With Calendar already running, `MERCURY_TEST_CALENDAR_AX=1 swift test --filter installedCalendarControls` checks the real controls twice and verifies that each exposes the press action. This read-only check works with a hidden window and skips foreground ownership and action delivery.
 

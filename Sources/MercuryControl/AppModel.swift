@@ -853,7 +853,9 @@ final class AppModel {
             return true
         }
         let start = "task simulate lunch with sam"
-        let navigate = words.starts(with: ["task", "show", "today"])
+        let openCalendar = words.starts(with: ["task", "open", "calendar"])
+        let navigate = openCalendar || words.starts(with: ["task", "show", "today"])
+        let navigationPhrase = openCalendar ? "task open calendar and show today in month view" : "task show today in month view"
         guard navigate || words.starts(with: ["task", "simulate"]) else {
             return false
         }
@@ -864,7 +866,7 @@ final class AppModel {
         else if !navigate && !voiceSimulationEnabled { refusal = "Enable voice simulation in Settings → Models." }
         else if simulationSheetPresented { refusal = "Close the Calendar simulation in Settings first." }
         else if pendingSend != nil || pendingConfirmation != nil { refusal = "Finish the pending request first." }
-        else if navigate && phrase != "task show today in month view" { refusal = "Say “Mercury, task show today in month view”." }
+        else if navigate && phrase != navigationPhrase { refusal = "Say “Mercury, \(navigationPhrase)”." }
         else if !navigate && phrase != start { refusal = "Say “Mercury, task simulate lunch with Sam”." }
         else { refusal = nil }
         if let refusal {
@@ -872,19 +874,21 @@ final class AppModel {
             return true
         }
         if navigate {
-            guard injectedDesktop == nil, desktopSession.available,
-                  let token = InputInterlock.current, (try? token.check()) != nil,
-                  NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.iCal" else {
+            let fixture = injectedDesktop?.calendar
+            guard let token = InputInterlock.current, (try? token.check()) != nil,
+                  fixture != nil || (injectedDesktop == nil && desktopSession.available &&
+                    (openCalendar || NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.iCal")) else {
                 show(Feedback(heard: "", result: "Focus Apple Calendar and check Accessibility access.", succeeded: false))
                 return true
             }
-            guard let provider = try? LlamaServerRuntime.shared.provider() else {
+            guard let provider = fixture?.provider ?? (try? LlamaServerRuntime.shared.provider()) else {
                 show(Feedback(heard: "", result: "Start a local model in Settings → Models first.", succeeded: false))
                 return true
             }
-            let task = CalendarNavigation()
+            let task = CalendarNavigation(token: InputInterlock(checkConsole: fixture == nil))
             calendarNavigation = task
-            task.start(provider: provider, initialToken: token) { [weak self, weak task] message, success in
+            task.start(provider: provider, initialToken: token, openCalendar: openCalendar,
+                       fixture: fixture?.desktop) { [weak self, weak task] message, success in
                 guard let self, let task, calendarNavigation === task else { return }
                 calendarNavigation = nil
                 session.invalidateEarlierSpeech(at: Date())

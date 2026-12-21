@@ -128,6 +128,114 @@ actor NavigationFixture {
         #expect(app.calendarNavigation == nil && scene.events.isEmpty)
     }
 
+    private let launchCommand = "Mercury, task open Calendar and show today in month view"
+
+    private func speak(_ text: String, to app: AppModel) async {
+        await InputInterlock.$current.withValue(InputInterlock()) {
+            await app.dispatchAcceptedTranscript(text, addressedVoice: true, spokenAt: .now)
+        }
+    }
+
+    private func waitFor(_ ready: () -> Bool) async throws {
+        let limit = ContinuousClock.now + .seconds(3)
+        while !ready() {
+            try #require(ContinuousClock.now < limit)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    enum Launch: CaseIterable { case resume, stop, mute, takeover, otherWindow, alreadyFocused }
+
+    @Test(arguments: Launch.allCases)
+    func voiceWorkflow(_ scenario: Launch) async throws {
+        let scene = DesktopScene()
+        scene.window(1, ["Mail", "Stop", "Calendar"])
+        let fixture = NavigationFixture()
+        var desktop = await fixture.desktop
+        let (release, gate) = AsyncStream<Void>.makeStream()
+        defer { gate.finish() }
+        var waitingForResume = false
+        desktop.pauseTick = {
+            waitingForResume = true
+            try await Task.sleep(for: .milliseconds(5))
+            return .now
+        }
+        var launchToken: InputInterlock?
+        desktop.open = { token, _ in
+            scene.events.append("launch Calendar")
+            launchToken = token
+            for await _ in release { break }
+            return .init(pid: 4001, id: scenario == .otherWindow ? 9 : 1,
+                         frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        }
+        let deliver = desktop.press
+        desktop.press = { snapshot, action, token, deadline in
+            await MainActor.run { scene.events.append(action.rawValue) }
+            try await deliver(snapshot, action, token, deadline)
+        }
+        let provider = NavigationProvider(["10", "21"])
+        scene.calendar = (desktop, provider)
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
+        let app = scene.model(listeningDefaults: defaults)
+        app.calendarNavigationEnabled = true
+        let focused = scenario == .alreadyFocused
+        await speak(focused ? "Mercury, task show today in month view" : launchCommand, to: app)
+        let run = try #require(app.calendarNavigation)
+        defer { run.stop() }
+        if !focused {
+            try await waitFor { launchToken != nil }
+            switch scenario {
+            case .resume:
+                await speak("Mercury, pause task", to: app)
+                gate.finish()
+                try await waitFor { waitingForResume }
+                #expect(await fixture.reads == 0)
+                await speak("Mercury, click Mail", to: app)
+                await speak("resume task", to: app)
+                #expect(run.paused && scene.events == ["launch Calendar"])
+                let reply = await app.observeForMCP { Issue.record("Observed while paused"); return .unavailable }
+                guard case .busy = reply else { Issue.record("Expected busy"); return }
+                await speak("Mercury, resume task", to: app)
+                #expect(!run.paused)
+            case .stop: await speak("Mercury, stop task", to: app)
+            case .mute: await speak("Mercury, mute", to: app)
+            case .takeover: launchToken?.interrupt()
+            case .otherWindow, .alreadyFocused: break
+            }
+            gate.finish()
+        }
+        try await waitFor { app.calendarNavigation == nil }
+        if focused || scenario == .resume {
+            #expect(scene.events == (focused ? ["Month", "Today"] : ["launch Calendar", "Month", "Today"]))
+            #expect(app.feedback?.succeeded == true)
+        } else {
+            #expect(scene.events == ["launch Calendar"])
+            #expect(await provider.remaining == 2)
+            #expect(await fixture.pressed.isEmpty)
+        }
+    }
+
+    @Test func launchRequiresExactAddressedOptIn() async throws {
+        let scene = DesktopScene()
+        let fixture = NavigationFixture()
+        var desktop = await fixture.desktop
+        desktop.open = { _, _ in
+            Issue.record("Unexpected activation")
+            throw AgentSession.Stop.failed
+        }
+        scene.calendar = (desktop, NavigationProvider([]))
+        let app = scene.model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        await speak(launchCommand, to: app)
+        #expect(app.calendarNavigation == nil)
+        app.calendarNavigationEnabled = true
+        await app.dispatchAcceptedTranscript(launchCommand)
+        await speak("task open calendar and show today in month view", to: app)
+        await speak(launchCommand + " and send an invitation", to: app)
+        #expect(app.calendarNavigation == nil && scene.events.isEmpty)
+        #expect(SpeechEngine.rescoredTranscript(raw: "click Calendar", candidate: launchCommand) == "click Calendar")
+        #expect(SpeechEngine.rescoredTranscript(raw: launchCommand, candidate: "click Calendar") == launchCommand)
+    }
+
     @Test(arguments: NavigationFixture.Scenario.allCases)
     func observeBeforeAndAfterEachPress(_ scenario: NavigationFixture.Scenario) async throws {
         let fixture = NavigationFixture(scenario)

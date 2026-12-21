@@ -194,7 +194,7 @@ actor SpeechEngine {
         for text in [raw, candidate] {
             let words = CommandParser.normalizedWords(text)
             let taskControl = zip(words, words.dropFirst()).contains {
-                ($0 == "task" && ($1 == "simulate" || $1 == "show")) ||
+                ($0 == "task" && ["simulate", "show", "open"].contains($1)) ||
                     ($1 == "task" && ["stop", "cancel", "pause", "resume"].contains($0))
             }
             if containsApproval(words) || taskControl { return raw }

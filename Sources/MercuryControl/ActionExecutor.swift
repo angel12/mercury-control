@@ -415,6 +415,41 @@ struct ActionExecutor {
         return "Clicked “\(element.label)”"
     }
 
+    /// The task can activate only the system Calendar. Never resolve a
+    /// model-provided name or reopen the app after a focus change.
+    static func openCalendar(token: InputInterlock, deadline: ContinuousClock.Instant) async throws -> CuaDriver.Window {
+        let url = URL(fileURLWithPath: "/System/Applications/Calendar.app")
+        guard AXIsProcessTrusted(), Bundle(url: url)?.bundleIdentifier == "com.apple.iCal" else {
+            throw Failure.notHandled
+        }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = true
+        try Task.checkCancellation()
+        try token.check()
+        guard ContinuousClock.now < deadline else { throw AgentSession.Stop.expired }
+        let app = try await NSWorkspace.shared.openApplication(at: url, configuration: configuration)
+        guard app.bundleIdentifier == "com.apple.iCal", app.bundleURL?.path == url.path else {
+            throw Failure.targetChanged
+        }
+        let until = min(deadline, ContinuousClock.now + .seconds(5))
+        var sawCalendar = false
+        while ContinuousClock.now < until {
+            try Task.checkCancellation()
+            try token.check()
+            guard !app.isTerminated else { throw Failure.targetChanged }
+            if NSWorkspace.shared.frontmostApplication?.processIdentifier == app.processIdentifier {
+                sawCalendar = true
+                if let window = await driverWindow(at: nil), window.pid == app.processIdentifier {
+                    return window
+                }
+            } else if sawCalendar {
+                throw Failure.targetChanged
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw Failure.targetChanged
+    }
+
     /// Only thrown before AXPress. An AX error cannot prove non-delivery.
     struct CalendarPressSkipped: Error {}
 
