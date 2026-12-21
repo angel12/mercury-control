@@ -122,12 +122,15 @@ private actor Script: ModelProvider {
         defer { run.stop() }
         let deadline = run.session.deadline
         try await wait { run.stage == .recipient }
-        await speak("Sam Patel")
+        run.choose("Sam Patel")
+        let review = run.stageSince
         try await wait { run.stage == .approval("Sam Patel") }
         #expect(run.voicePrompt.contains("1 PM with Sam Patel"))
         let oldID = run.generation
         let earlier = run.stageSince
-        await speak("change time")
+        await speak("approve simulation", at: review)
+        #expect(run.active)
+        await speak("change time", at: review)
         await speak("noon", at: earlier)
         await speak("two PM")
         #expect(run.stage == .changeTime("Sam Patel"))
@@ -135,11 +138,13 @@ private actor Script: ModelProvider {
         try await wait { run.stage == .approval("Sam Patel") }
         #expect(run.voicePrompt.contains("noon with Sam Patel"))
         #expect(run.session.deadline == deadline && run.session.steps == 6)
+        await speak("change recipient", at: earlier)
+        #expect(run.stage == .approval("Sam Patel"))
         run.answer(true, id: oldID)
         await speak("approve simulation", at: earlier)
         #expect(run.active)
         await speak("approve simulation")
-        #expect(run.session.stopped == .completed && scene.events.isEmpty)
+        #expect(run.session.stopped == .completed && app.voiceSimulation == nil)
     }
 
     @Test func timeCorrectionRetiresPendingReview() async throws {

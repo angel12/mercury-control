@@ -833,7 +833,9 @@ final class AppModel {
                 }
                 return true
             }
-            guard let run = voiceSimulation, spokenAt >= run.stageSince else { return true }
+            guard let run = voiceSimulation else { return true }
+            let correction = phrase == "change time" || phrase == "change recipient"
+            guard spokenAt >= (correction ? run.correctionSince : run.stageSince) else { return true }
             switch phrase {
             case "pause", "pause task": run.pause()
             case "resume", "resume task": run.resume()

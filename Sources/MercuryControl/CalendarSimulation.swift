@@ -34,8 +34,19 @@ final class CalendarSimulation {
     }
     nonisolated static let names = ["Sam Lee", "Sam Patel"]
     private(set) var stage = Stage.desktop {
-        didSet { stageSince = now() }
+        didSet {
+            // A correction can span review and approval of the same draft.
+            // Approval itself always requires speech after the new prompt.
+            if case .review = oldValue, case .approval = stage {
+                reviewStart = stageSince
+            } else {
+                reviewStart = nil
+            }
+            stageSince = now()
+        }
     }
+    private var reviewStart: ContinuousClock.Instant?
+    var correctionSince: ContinuousClock.Instant { reviewStart ?? stageSince }
     let startedAt: ContinuousClock.Instant
     private(set) var stageSince: ContinuousClock.Instant
     private(set) var paused = false
