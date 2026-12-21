@@ -47,11 +47,15 @@ final class AppModel {
     }
 
     let mcp = MCPAccess()
+    let t3: T3Connection
     let desktopSession = DesktopSession()
     @ObservationIgnored private var voiceGeneration: UInt64 = 0
 
+    // Speech recognition can finish after a T3 request or its review has ended.
+    private var t3Utterances: [UUID: String] = [:]
+
     private var canObserve: Bool {
-        calendarDraft == nil && calendarNavigation == nil && voiceSimulation == nil && !desktopSession.suspended && !enrolling && activeInput == nil && pendingConfirmation == nil && visualTask == nil && !dictating &&
+        !t3.voice.active && calendarDraft == nil && calendarNavigation == nil && voiceSimulation == nil && !desktopSession.suspended && !enrolling && activeInput == nil && pendingConfirmation == nil && visualTask == nil && !dictating &&
         (pendingSend?.until ?? .distantPast) <= Date() &&
         status != .hearing && status != .thinking && status != .acting
     }
@@ -384,7 +388,8 @@ final class AppModel {
     private let executor = ActionExecutor()
     private let injectedDesktop: ClickDesktop?
     init(desktop: ClickDesktop? = nil, listeningDefaults: UserDefaults = .standard, speaker: SpeakerMatching = SpeakerMatching(),
-         earlyMatching: Bool = CommandLine.arguments.contains("--speculate")) {
+         earlyMatching: Bool = CommandLine.arguments.contains("--speculate"), t3: T3Connection = T3Connection()) {
+        self.t3 = t3
         self.earlyMatching = earlyMatching
         speech = SpeechEngine(speculation: earlyMatching)
         self.speaker = speaker
@@ -472,10 +477,12 @@ final class AppModel {
     @ObservationIgnored private var voiceContextID = UUID()
 
     private func resetVoiceContext() {
+        t3.voice.cancel()
         speculation.discard()
         voiceContextID = UUID()
         calendarDraft?.stop()
         pendingSpeech.reset()
+        t3Utterances.removeAll()
         voiceSimulation?.stop()
         calendarNavigation?.stop()
         cancelEnrollment()
@@ -504,6 +511,10 @@ final class AppModel {
     func send(_ event: AssistantEvent) {
         voiceGeneration &+= 1
         if event == .speechStarted {
+            if let id = pendingSpeech.latest, t3.voice.active {
+                t3Utterances[id] = t3.voice.reviewID ?? ""
+            }
+            t3.voice.interruptRequest()
             interruptedVisual = visualTask != nil
             cancelVisualWork()
         }
@@ -555,6 +566,7 @@ final class AppModel {
             Task { [speechReset] in
                 await speechReset?.value
                 guard holdActive, holdID == id, desktopSession.available else {
+                    t3Utterances[id] = nil
                     pendingSpeech.resolve(id)
                     return
                 }
@@ -575,6 +587,7 @@ final class AppModel {
             }
         case .cancelled:
             let id = holdID
+            t3Utterances[id] = nil
             pendingSpeech.resolve(id)
             releaseTask = Task {
                 await speech.cancelHold(id)
@@ -669,10 +682,12 @@ final class AppModel {
         }
     }
 
+    private var readingT3 = false
+
     /// The mic runs only while unmuted and models are ready, so the orange privacy dot means
     /// Mercury is actually listening.
     private func updateMicrophone() {
-        let shouldRun = !enrolling && !status.isMuted && engineState == .ready &&
+        let shouldRun = !readingT3 && !enrolling && !status.isMuted && engineState == .ready &&
             (listeningMode == .alwaysOn || holdActive) && desktopSession.available
         if shouldRun && !microphone.isRunning {
             switch AVCaptureDevice.authorizationStatus(for: .audio) {
@@ -723,11 +738,12 @@ final class AppModel {
             switch event {
             case .transcript(_, _, _, let id, _, _), .failed(_, let id), .discarded(let id):
                 calendarDraft?.retireInvitee(id)
+                t3Utterances[id] = nil
                 pendingSpeech.resolve(id)
             default: break
             }
         }
-        guard !enrolling, desktopSession.available else { return }
+        guard !readingT3, !enrolling, desktopSession.available else { return }
         switch event {
         case .discarded(let id):
             if speculation.utterance == id { speculation.discard() }
@@ -1038,6 +1054,56 @@ final class AppModel {
         voiceGeneration &+= 1
         activeInput = InputInterlock.current
         defer { activeInput = nil }
+        if let utterance, let owner = t3Utterances[utterance], owner != t3.voice.reviewID {
+            // Never route a late cancellation to the desktop or replace a write receipt.
+            let body: String
+            if case .command(let stripped) = WakeWord.match(text) { body = stripped } else { body = text }
+            if CommandParser.parse(body, plugins: []) == .mute, !status.isMuted { send(.toggleMute) }
+            send(.actionFinished)
+            return
+        }
+        if !dictating, calendarDraft == nil, calendarNavigation == nil, voiceSimulation == nil {
+            let body: String
+            let addressed: Bool
+            if case .command(let stripped) = WakeWord.match(text) {
+                body = stripped
+                addressed = addressedVoice
+            } else {
+                body = text
+                addressed = addressedVoice && (requireWakeWord || listeningMode == .holdToTalk)
+            }
+            let command = T3Command.parse(body)
+            if command != nil || t3.voice.active {
+                let phrase = CommandParser.normalizedWords(body).joined(separator: " ")
+                if CommandParser.parse(body, plugins: []) == .mute {
+                    if !status.isMuted { send(.toggleMute) }
+                } else if ["cancel", "no", "stop", "stop task", "cancel task"].contains(phrase) {
+                    t3.voice.cancel()
+                } else if let command, addressed, let spokenAt, !status.isMuted,
+                          pendingConfirmation == nil, pendingSend == nil, desktopSession.available {
+                    wakeSession.close()
+                    t3.voice.onPlayback = { [weak self] playing in
+                        guard let self else { return }
+                        readingT3 = playing
+                        session.invalidateEarlierSpeech(at: Date())
+                        updateMicrophone()
+                    }
+                    let generation = desktopSession.generation
+                    t3.voice.permitted = { [weak self] in
+                        guard let self else { return false }
+                        return !status.isMuted && desktopSession.permits(generation)
+                    }
+                    // An overlapping utterance may be a cancellation still awaiting transcription.
+                    if command == .confirm, t3.voice.reviewing, pendingSpeech.hasOtherSpeech(than: utterance) {
+                        t3.voice.interruptBeforeDispatch()
+                    } else {
+                        t3.voice.handle(command, connection: t3, spokenAt: spokenAt)
+                    }
+                }
+                send(.actionFinished)
+                return
+            }
+        }
         if !dictating, await routeVoiceTask(text, addressedVoice: addressedVoice, spokenAt: spokenAt, utterance: utterance) {
             send(.actionFinished)
             return

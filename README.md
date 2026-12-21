@@ -51,6 +51,12 @@ This builds with SwiftPM, wraps the binary in `build/MercuryControl.app`, signs 
 
 > **Tip:** if you have an Apple Development or Developer ID certificate, the build script signs with it automatically. Ad-hoc signatures change on every build, so macOS forgets the Accessibility grant each time you rebuild.
 
+### Control T3 Code by voice
+
+Copy **MCP URL** from T3 Code’s **Settings → Sharing & access**. Paste it into Mercury’s **Settings → MCP → T3 Code** and choose **Connect read-only**. Select **Read only** in the browser. Loopback URLs stay local. HTTPS T3 Connect URLs send requests through the relay.
+
+Say **“Mercury, which agents need my attention?”** or **“Mercury, T3 threads in Mercury Control.”** To send messages, answer questions, launch threads or stop a run, upgrade to supervised operations and confirm each preview with **“Mercury, T3 confirm.”** See the [T3 voice guide](docs/t3-code.md) for setup, commands, permissions, notifications and limitations. The desktop bridge below is independent.
+
 ### Local MCP access
 
 Mercury includes a local [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) bridge. It exposes `observe`, `execute`, `stop` and `status`. Observation-only pairing leaves command requests disabled. The bridge has no Accessibility code. The running Mercury app reads the focused window after you approve that client session.
