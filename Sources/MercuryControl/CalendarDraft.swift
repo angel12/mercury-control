@@ -154,7 +154,10 @@ final class CalendarDraftReview {
     private(set) var error: String?
     private var panel: NSSavePanel?
     private var timer: Task<Void, Never>?
-    enum Outcome { case discarded, exported, added, uncertain }
+    enum Outcome { case discarded, exported, added, uncertain, activationFailed }
+    private var launch: Task<Void, Never>?
+    private var monitor: Any?
+    var openingCalendar: Bool { launch != nil }
     enum CalendarStep: Equatable { case idle, requesting(UUID), confirming(UUID), saving }
     private(set) var calendarStep: CalendarStep = .idle
     private var writer: CalendarEventWriter?
@@ -170,10 +173,50 @@ final class CalendarDraftReview {
         }
     }
 
+    // Only the explicit combined task activates Calendar. Once activation finishes,
+    // release the takeover monitor so the user can interact with the review window.
+    func openCalendar(initialToken: InputInterlock,
+                      fixture: (@MainActor (InputInterlock, ContinuousClock.Instant) async throws -> CuaDriver.Window)?) {
+        guard finish != nil, launch == nil else { return }
+        let token = InputInterlock(checkConsole: fixture == nil)
+        if fixture == nil {
+            monitor = token.install { [weak self] in
+                Task { @MainActor in
+                    if self?.openingCalendar == true { self?.stop() }
+                }
+            }
+        }
+        let open = fixture ?? ActionExecutor.openCalendar
+        launch = Task { [weak self] in
+            guard let self, !Task.isCancelled else { return }
+            do {
+                while draft.paused {
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+                try initialToken.check()
+                try token.check()
+                try Task.checkCancellation()
+                guard ContinuousClock.now < draft.deadline else { stop(); return }
+                _ = try await open(token, draft.deadline)
+                try Task.checkCancellation()
+                try token.check()
+                guard ContinuousClock.now < draft.deadline else { stop(); return }
+                endLaunch()
+            } catch {
+                complete(Task.isCancelled || token.stopped || initialToken.stopped ? .discarded : .activationFailed)
+            }
+        }
+    }
+
+    private func endLaunch() {
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        launch = nil
+    }
+
     var canExport: Bool { calendarStep == .idle && ready }
 
     private var ready: Bool {
-        finish != nil && !draft.paused && draft.start != nil && panel == nil && speech.isEmpty && ContinuousClock.now < draft.deadline
+        finish != nil && !openingCalendar && !draft.paused && draft.start != nil && panel == nil && speech.isEmpty && ContinuousClock.now < draft.deadline
     }
 
     func stop() { complete(.discarded) }
@@ -182,6 +225,8 @@ final class CalendarDraftReview {
         guard let finish else { return }
         self.finish = nil
         timer?.cancel()
+        launch?.cancel()
+        endLaunch()
         panel?.cancel(nil)
         panel = nil
         cancelCalendar()
@@ -280,7 +325,7 @@ final class CalendarDraftReview {
     }
 
     func commit(revision: UUID, now: ContinuousClock.Instant = .now, write: (Data) throws -> Void) rethrows {
-        guard finish != nil, calendarStep == .idle, draft.revision == revision else { return }
+        guard finish != nil, !openingCalendar, calendarStep == .idle, draft.revision == revision else { return }
         guard now < draft.deadline else { stop(); return }
         guard speech.isEmpty else {
             error = "Speech was still being processed. Review the draft and export again."

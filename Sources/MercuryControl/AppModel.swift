@@ -812,7 +812,10 @@ final class AppModel {
         didSet {
             listeningDefaults.set(calendarNavigationEnabled, forKey: "calendarNavigationEnabled")
             session.invalidateEarlierSpeech(at: Date())
-            if !calendarNavigationEnabled { calendarNavigation?.stop() }
+            if !calendarNavigationEnabled {
+                calendarNavigation?.stop()
+                if calendarDraft?.openingCalendar == true { calendarDraft?.stop() }
+            }
         }
     }
     private(set) var calendarNavigation: CalendarNavigation?
@@ -897,10 +900,12 @@ final class AppModel {
         }
         let requestedTime = CalendarSimulation.LunchTime.requested(in: phrase)
         let openCalendar = words.starts(with: ["task", "open", "calendar"])
-        let navigate = openCalendar || words.starts(with: ["task", "show", "today"])
+        let schedule = ["task", "open", "calendar", "and", "schedule"]
+        let launchDraft = words.starts(with: schedule)
+        let navigate = (openCalendar && !launchDraft) || words.starts(with: ["task", "show", "today"])
         let prefix = openCalendar ? "task open calendar and show today in " : "task show today in "
         let mode = CalendarToolbar.ViewMode.allCases.first { phrase == prefix + $0.rawValue.lowercased() + " view" }
-        let drafting = words.starts(with: ["task", "draft"])
+        let drafting = launchDraft || words.starts(with: ["task", "draft"])
         let simulating = words.starts(with: ["task", "simulate"])
         guard drafting || navigate || simulating else {
             return false
@@ -909,7 +914,7 @@ final class AppModel {
         guard eligible, spokenAt != nil, !status.isMuted, !desktopSession.suspended else { return true }
         let refusal: String?
         if drafting && !calendarDraftEnabled { refusal = "Enable Calendar drafts in Settings → Models." }
-        else if navigate && !calendarNavigationEnabled { refusal = "Enable Calendar navigation in Settings → Models." }
+        else if (navigate || launchDraft) && !calendarNavigationEnabled { refusal = "Enable Calendar navigation in Settings → Models." }
         else if simulating && !voiceSimulationEnabled { refusal = "Enable voice simulation in Settings → Models." }
         else if simulationSheetPresented { refusal = "Close the Calendar simulation in Settings first." }
         else if pendingSend != nil || pendingConfirmation != nil { refusal = "Finish the pending request first." }
@@ -921,22 +926,33 @@ final class AppModel {
             return true
         }
         if drafting {
-            guard let draft = CalendarDraft(words: words) else {
+            let request = launchDraft ? ["task", "draft"] + words.dropFirst(schedule.count) : words
+            guard let draft = CalendarDraft(words: request) else {
                 show(Feedback(heard: "", result: "Say “Mercury, task draft lunch with Sam tomorrow”. You can add “at noon” or “at one PM”.", succeeded: false))
                 return true
             }
-            calendarDraft = CalendarDraftReview(draft, speech: pendingSpeech) { [weak self] outcome in
+            let review = CalendarDraftReview(draft, speech: pendingSpeech) { [weak self] outcome in
                 guard let self else { return }
                 calendarDraft = nil
                 session.invalidateEarlierSpeech(at: Date())
                 wakeSession.close()
                 let message = switch outcome {
+                case .activationFailed: "Couldn’t bring Apple Calendar forward. Check Accessibility access."
                 case .discarded: "Calendar draft discarded."
                 case .exported: "Calendar file exported. No invitations sent."
                 case .added: "Event added to Calendar. No invitations sent."
                 case .uncertain: "Couldn’t confirm the save. Check Calendar before trying again."
                 }
                 show(Feedback(heard: "", result: message, succeeded: outcome == .exported || outcome == .added))
+            }
+            calendarDraft = review
+            if launchDraft {
+                guard let token = InputInterlock.current,
+                      injectedDesktop == nil || injectedDesktop?.calendar?.desktop.open != nil else {
+                    review.stop()
+                    return true
+                }
+                review.openCalendar(initialToken: token, fixture: injectedDesktop?.calendar?.desktop.open)
             }
             return true
         }

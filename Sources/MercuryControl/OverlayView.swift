@@ -59,6 +59,8 @@ struct OverlayView: View {
                     if review.draft.paused {
                         Text("Calendar draft paused").font(.headline)
                         Text("Say “Mercury, resume task”. The 90-second timer is still running.")
+                    } else if review.openingCalendar {
+                        Text("Opening Apple Calendar…").font(.headline)
                     } else if review.draft.start == nil {
                         Text("What time is lunch?").font(.headline)
                         Text("Say “Mercury, set time to noon” or “Mercury, set time to one PM”.")

@@ -160,6 +160,8 @@ struct ModelSettings: View {
                     let paused = review.draft.paused
                     if paused {
                         Text("Draft paused. The original 90-second deadline still applies.")
+                    } else if review.openingCalendar {
+                        Text("Opening Apple Calendar…")
                     } else if review.draft.start == nil {
                         Text("Say “Mercury, set time to noon” or “Mercury, set time to one PM”.")
                     }
@@ -319,6 +321,7 @@ struct ModelSettings: View {
                 Text("Say “Mercury, task draft lunch with Sam tomorrow at noon”. Use noon or 1 PM, optionally followed by “for 30 minutes”. Review within 90 seconds from the Mercury menu. Only adding an event requests write-only Calendar access.").font(.caption)
             }
             Section("Calendar navigation · Experimental") {
+                Text("With drafts and navigation enabled, say “Mercury, task open Calendar and schedule lunch with Sam tomorrow at noon”. Review the draft before creating the event. This command needs Accessibility but no model.").font(.caption)
                 Toggle("Allow voice navigation in Apple Calendar", isOn: $model.calendarNavigationEnabled)
                 Text("With a local model running, say “Mercury, task open Calendar and show today in month view”. To use only the frontmost Calendar window, say “Mercury, task show today in month view”. Both commands support day, week or month view and press Today in Calendar (English only). To switch before Today, say “Mercury, change to week view”. Say “Mercury, pause task”, “Mercury, resume task” or “Mercury, stop task”. No events are edited.").font(.caption)
                 if let navigation = model.calendarNavigation {

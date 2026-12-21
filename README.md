@@ -118,7 +118,11 @@ Mercury saves completed ranges under `~/Library/Application Support/MercuryContr
 
 ### Local Calendar drafts
 
-Enable **Settings → Models → Allow local Calendar drafts by voice**. Say **“Mercury, task draft lunch with Sam tomorrow at noon”**. You can omit “with Sam” or use a name of up to three words. The name is title text only. Mercury does not look up contacts, add attendees, send invitations or read existing events. No planning model is needed.
+To open Calendar and prepare a draft together, enable **Allow local Calendar drafts by voice** and **Allow voice navigation in Apple Calendar** under **Settings → Models**, then say **“Mercury, task open Calendar and schedule lunch with Sam tomorrow at noon”**. Mercury checks the request before opening the system Calendar app. This needs Accessibility access but no planning model. It does not navigate the toolbar or check for conflicts.
+
+Wait for **Calendar draft ready**, then choose **Review Calendar draft…** from the Mercury menu. Opening Calendar does not create an event. If you take over the mouse or keyboard during activation, Mercury discards the draft. A launch already requested can finish even after you pause or stop. The 90-second deadline includes launch time.
+
+To draft without opening Calendar, enable just **Settings → Models → Allow local Calendar drafts by voice** and say **“Mercury, task draft lunch with Sam tomorrow at noon”**. You can omit “with Sam” or use a name of up to three words. The name is title text only. Mercury does not look up contacts, add attendees, send invitations or read existing events. No planning model is needed.
 
 - Choose noon or 1 PM in the Mac’s local time zone. Lunch lasts an hour unless you add “for 30 minutes”. If you leave out the time, Mercury asks you to choose. Say “Mercury, set time to noon” or “Mercury, set time to one PM”. Export stays disabled until you choose.
 - Say “Mercury, change time to one PM” or “Mercury, make it 30 minutes” to revise the draft. Say “Mercury, change name to Alex Chen” or “Mercury, remove name” to edit the title. Hold-to-talk users can omit “Mercury”.

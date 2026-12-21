@@ -163,6 +163,88 @@ actor NavigationFixture {
         }
     }
 
+    private let scheduleLunch = "Mercury, task open Calendar and schedule lunch with Sam tomorrow at noon"
+
+    @Test func scheduleRequiresBothPermissionsAndAValidDraft() async throws {
+        let scene = DesktopScene()
+        var desktop = await NavigationFixture().desktop
+        desktop.open = { _, _ in
+            Issue.record("Unauthorized Calendar activation")
+            throw ActionExecutor.Failure.interrupted
+        }
+        scene.calendar = (desktop, NavigationProvider([]))
+        let app = scene.model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        app.calendarNavigationEnabled = true
+        await speak(scheduleLunch, to: app)
+        #expect(app.calendarDraft == nil)
+        app.calendarNavigationEnabled = false
+        app.calendarDraftEnabled = true
+        await speak(scheduleLunch, to: app)
+        #expect(app.calendarDraft == nil)
+        app.calendarNavigationEnabled = true
+        await speak(scheduleLunch + " and send it", to: app)
+        #expect(app.calendarDraft == nil)
+        await InputInterlock.$current.withValue(InputInterlock()) {
+            await app.dispatchAcceptedTranscript(scheduleLunch, addressedVoice: false, spokenAt: .now)
+        }
+        #expect(app.calendarDraft == nil && app.calendarNavigation == nil && scene.events.isEmpty)
+    }
+
+    enum Scheduling: CaseIterable { case review, stop, takeover, disable, failed }
+
+    @Test(arguments: Scheduling.allCases)
+    func launchAndSchedule(_ scenario: Scheduling) async throws {
+        let scene = DesktopScene()
+        let fixture = NavigationFixture()
+        var desktop = await fixture.desktop
+        let (release, gate) = AsyncStream<Void>.makeStream()
+        defer { gate.finish() }
+        desktop.open = { token, _ in
+            scene.events.append("launch Calendar")
+            for await _ in release { break }
+            if scenario == .takeover { token.interrupt() }
+            if scenario == .failed { throw ActionExecutor.Failure.targetChanged }
+            return .init(pid: 4001, id: 1, frame: CGRect(x: 0, y: 0, width: 800, height: 600))
+        }
+        scene.calendar = (desktop, NavigationProvider([]))
+        let app = scene.model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        app.calendarDraftEnabled = true
+        app.calendarNavigationEnabled = true
+        await speak(scheduleLunch, to: app)
+        let review = try #require(app.calendarDraft)
+        defer { review.stop() }
+        try await waitFor { !scene.events.isEmpty }
+        #expect(review.openingCalendar && !review.canExport)
+        review.commit(revision: review.draft.revision) { _ in Issue.record("Export during activation") }
+        switch scenario {
+        case .stop: await speak("Mercury, stop task", to: app)
+        case .disable: app.calendarNavigationEnabled = false
+        case .review:
+            await speak("Mercury, change name to Alex", to: app)
+            await speak("Mercury, pause task", to: app)
+        default: break
+        }
+        gate.finish()
+        try await waitFor { !review.openingCalendar }
+        #expect(scene.events == ["launch Calendar"])
+        #expect(await fixture.reads == 0)
+        if scenario == .review {
+            #expect(review.draft.paused && !review.canExport)
+            await speak("Mercury, resume task", to: app)
+            #expect(review.canExport && review.draft.title == "Lunch with Alex")
+            var saved: [String] = []
+            let writer = CalendarEventWriter(requestAccess: { true }, save: { saved.append($0.title); return .saved })
+            await review.prepareCalendar(revision: review.draft.revision, using: writer)?.value
+            guard case .confirming(let id) = review.calendarStep else { Issue.record("Missing approval"); return }
+            #expect(saved.isEmpty)
+            review.confirmCalendar(id)
+            #expect(saved == ["Lunch with Alex"] && app.calendarDraft == nil)
+        } else {
+            #expect(app.calendarDraft == nil && !review.canExport)
+            if scenario == .failed { #expect(app.feedback?.result.contains("bring Apple Calendar") == true) }
+        }
+    }
+
     enum Launch: CaseIterable { case resume, stop, mute, takeover, otherWindow, activationFailed, alreadyFocused }
 
     @Test(arguments: Launch.allCases)
