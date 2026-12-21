@@ -30,11 +30,11 @@ final class InputInterlock: Sendable {
     }
 
     /// Install synchronously when handing off to a longer-lived task.
-    @MainActor func install(onInterrupt: @escaping @Sendable () -> Void) -> Any? {
+    @MainActor func install(local: Bool = false, onInterrupt: @escaping @Sendable () -> Void) -> Any? {
         let token = self
         let mask: NSEvent.EventTypeMask = [.keyDown, .leftMouseDown, .rightMouseDown, .otherMouseDown,
                                           .scrollWheel, .mouseMoved, .leftMouseDragged, .rightMouseDragged]
-        let monitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { event in
+        let observe: (NSEvent) -> Void = { event in
             let own = event.cgEvent?.getIntegerValueField(.eventSourceUnixProcessID) == Int64(getpid())
             let hotkey = event.type == .keyDown && event.keyCode == kVK_ANSI_M &&
                 event.modifierFlags.contains([.control, .option])
@@ -43,6 +43,16 @@ final class InputInterlock: Sendable {
                 token.interrupt()
                 onInterrupt()
             }
+        }
+        let monitor: Any?
+        if local {
+            // Global monitors exclude Mercury windows. Observe without consuming input.
+            monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { event in
+                observe(event)
+                return event
+            }
+        } else {
+            monitor = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: observe)
         }
         if monitor == nil || !AXIsProcessTrusted() { token.interrupt() }
         return monitor

@@ -937,7 +937,8 @@ final class AppModel {
                 session.invalidateEarlierSpeech(at: Date())
                 wakeSession.close()
                 let message = switch outcome {
-                case .activationFailed: "Couldn’t bring Apple Calendar forward. Check Accessibility access."
+                case .needsAccessibility: "Allow Mercury Control in System Settings → Privacy & Security → Accessibility."
+                case .activationFailed: "Couldn’t bring Apple Calendar forward. Open it and try again."
                 case .discarded: "Calendar draft discarded."
                 case .exported: "Calendar file exported. No invitations sent."
                 case .added: "Event added to Calendar. No invitations sent."

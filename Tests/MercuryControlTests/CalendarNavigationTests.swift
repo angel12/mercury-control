@@ -190,7 +190,7 @@ actor NavigationFixture {
         #expect(app.calendarDraft == nil && app.calendarNavigation == nil && scene.events.isEmpty)
     }
 
-    enum Scheduling: CaseIterable { case review, stop, takeover, disable, failed }
+    enum Scheduling: CaseIterable { case review, stop, takeover, disable, failed, denied, interrupted }
 
     @Test(arguments: Scheduling.allCases)
     func launchAndSchedule(_ scenario: Scheduling) async throws {
@@ -203,6 +203,8 @@ actor NavigationFixture {
             scene.events.append("launch Calendar")
             for await _ in release { break }
             if scenario == .takeover { token.interrupt() }
+            if scenario == .denied { throw ActionExecutor.Failure.needsAccessibility }
+            if scenario == .interrupted { throw ActionExecutor.Failure.interrupted }
             if scenario == .failed { throw ActionExecutor.Failure.targetChanged }
             return .init(pid: 4001, id: 1, frame: CGRect(x: 0, y: 0, width: 800, height: 600))
         }
@@ -241,7 +243,11 @@ actor NavigationFixture {
             #expect(saved == ["Lunch with Alex"] && app.calendarDraft == nil)
         } else {
             #expect(app.calendarDraft == nil && !review.canExport)
-            if scenario == .failed { #expect(app.feedback?.result.contains("bring Apple Calendar") == true) }
+            switch scenario {
+            case .failed: #expect(app.feedback?.result.contains("bring Apple Calendar") == true)
+            case .denied: #expect(app.feedback?.result.contains("Accessibility") == true)
+            default: #expect(app.feedback?.result == "Calendar draft discarded.")
+            }
         }
     }
 

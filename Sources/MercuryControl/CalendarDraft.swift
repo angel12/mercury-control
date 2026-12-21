@@ -154,9 +154,9 @@ final class CalendarDraftReview {
     private(set) var error: String?
     private var panel: NSSavePanel?
     private var timer: Task<Void, Never>?
-    enum Outcome { case discarded, exported, added, uncertain, activationFailed }
+    enum Outcome { case discarded, exported, added, uncertain, activationFailed, needsAccessibility }
     private var launch: Task<Void, Never>?
-    private var monitor: Any?
+    private var monitors: [Any] = []
     var openingCalendar: Bool { launch != nil }
     enum CalendarStep: Equatable { case idle, requesting(UUID), confirming(UUID), saving }
     private(set) var calendarStep: CalendarStep = .idle
@@ -174,16 +174,22 @@ final class CalendarDraftReview {
     }
 
     // Only the explicit combined task activates Calendar. Once activation finishes,
-    // release the takeover monitor so the user can interact with the review window.
+    // release the takeover monitors so the user can interact with the review window.
     func openCalendar(initialToken: InputInterlock,
                       fixture: (@MainActor (InputInterlock, ContinuousClock.Instant) async throws -> CuaDriver.Window)?) {
         guard finish != nil, launch == nil else { return }
         let token = InputInterlock(checkConsole: fixture == nil)
         if fixture == nil {
-            monitor = token.install { [weak self] in
+            guard AXIsProcessTrusted() else { complete(.needsAccessibility); return }
+            let interrupt: @Sendable () -> Void = { [weak self] in
                 Task { @MainActor in
                     if self?.openingCalendar == true { self?.stop() }
                 }
+            }
+            monitors = [token.install(onInterrupt: interrupt), token.install(local: true, onInterrupt: interrupt)].compactMap { $0 }
+            guard !token.stopped else {
+                complete(AXIsProcessTrusted() ? .activationFailed : .needsAccessibility)
+                return
             }
         }
         let open = fixture ?? ActionExecutor.openCalendar
@@ -202,6 +208,10 @@ final class CalendarDraftReview {
                 try token.check()
                 guard ContinuousClock.now < draft.deadline else { stop(); return }
                 endLaunch()
+            } catch ActionExecutor.Failure.interrupted {
+                stop()
+            } catch ActionExecutor.Failure.needsAccessibility {
+                complete(.needsAccessibility)
             } catch {
                 complete(Task.isCancelled || token.stopped || initialToken.stopped ? .discarded : .activationFailed)
             }
@@ -209,7 +219,8 @@ final class CalendarDraftReview {
     }
 
     private func endLaunch() {
-        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        for monitor in monitors { NSEvent.removeMonitor(monitor) }
+        monitors.removeAll()
         launch = nil
     }
 

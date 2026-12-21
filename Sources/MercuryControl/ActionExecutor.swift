@@ -419,7 +419,8 @@ struct ActionExecutor {
     /// model-provided name or reopen the app after a focus change.
     static func openCalendar(token: InputInterlock, deadline: ContinuousClock.Instant) async throws -> CuaDriver.Window {
         let url = URL(fileURLWithPath: "/System/Applications/Calendar.app")
-        guard AXIsProcessTrusted(), Bundle(url: url)?.bundleIdentifier == "com.apple.iCal" else {
+        guard AXIsProcessTrusted() else { throw Failure.needsAccessibility }
+        guard Bundle(url: url)?.bundleIdentifier == "com.apple.iCal" else {
             throw Failure.notHandled
         }
         let configuration = NSWorkspace.OpenConfiguration()
