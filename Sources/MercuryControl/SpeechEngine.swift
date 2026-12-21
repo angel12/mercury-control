@@ -151,7 +151,7 @@ actor SpeechEngine {
     }
 
     // A visible label may be a vocabulary suggestion. It must never supply an
-    // approval phrase or add a wake word to one that was not addressed to us.
+    // approval phrase, invent an interruption or replace a spoken stop command.
     nonisolated static func rescoredTranscript(raw: String, candidate: String) -> String {
         for text in [raw, candidate] {
             let words = CommandParser.normalizedWords(text)
@@ -159,8 +159,11 @@ actor SpeechEngine {
                 ($0 == "task" && $1 == "simulate") ||
                     ($1 == "task" && ["stop", "cancel", "pause", "resume"].contains($0))
             }
-            if containsApproval(words) || taskControl {
-                return raw
+            if containsApproval(words) || taskControl { return raw }
+            let body = if case .command(let command) = WakeWord.match(text) { command } else { text }
+            switch CommandParser.parse(body, plugins: []) {
+            case .cancel, .mute: return raw
+            default: break
             }
         }
         return candidate

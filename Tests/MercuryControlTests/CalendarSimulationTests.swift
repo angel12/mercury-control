@@ -39,6 +39,15 @@ private actor Script: ModelProvider {
         }
     }
 
+    @Test func vocabularyCannotReplaceOrInventInterruptions() {
+        let label = "Mercury, Task Manager"
+        for command in ["Mercury, stop", "cancel", "Mercury, stop listening", "mute"] {
+            #expect(SpeechEngine.rescoredTranscript(raw: command, candidate: label) == command)
+            #expect(SpeechEngine.rescoredTranscript(raw: label, candidate: command) == label)
+        }
+        #expect(SpeechEngine.rescoredTranscript(raw: "Mercury, task manger", candidate: label) == label)
+    }
+
     @Test func voiceSimulationRequiresAddressedSpeechAndFreshApproval() async throws {
         let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let scene = DesktopScene()
