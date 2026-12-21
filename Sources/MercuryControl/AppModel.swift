@@ -716,7 +716,15 @@ final class AppModel {
 
     // MARK: - Speech → action
 
-    private func handle(_ event: SpeechEngine.Event) async {
+    func handle(_ event: SpeechEngine.Event) async {
+        // A console check can fail before a desktop notification resets voice state.
+        // Retire even dropped results, but keep accepted speech pending through routing.
+        defer {
+            switch event {
+            case .transcript(_, _, _, let id, _, _), .failed(_, let id): pendingSpeech.resolve(id)
+            default: break
+            }
+        }
         guard !enrolling, desktopSession.available else { return }
         switch event {
         case .speechStarted(let id):
@@ -736,7 +744,6 @@ final class AppModel {
             gazeAtSpeechEnd = gaze.current(maxAge: 0.5)
             send(.speechEnded)
         case .failed(let message, let id):
-            pendingSpeech.resolve(id)
             log.error(message)
             if let active = speculation.utterance, active != id { return }
             speculation.discard()
@@ -751,7 +758,6 @@ final class AppModel {
             speechEndedAt = Date()
             await perform(text, utterance: id)
         case .transcript(let text, let seconds, let endedAt, let utterance, let spokenAt, let speaker):
-            defer { pendingSpeech.resolve(utterance) }
             guard session.accepts(endedAt: endedAt, capturedAt: spokenAt) else {
                 if speculation.utterance == utterance { speculation.discard() }
                 send(.actionFinished)

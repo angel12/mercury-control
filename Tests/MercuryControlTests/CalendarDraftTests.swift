@@ -87,10 +87,12 @@ import Testing
         await app.dispatchAcceptedTranscript("Mercury, " + request, addressedVoice: true, spokenAt: .now, utterance: first)
         let review = try #require(app.calendarDraft)
         defer { review.stop() }
+        // Direct dispatch above bypasses the engine's terminal event.
         app.pendingSpeech.resolve(first)
         let revision = review.draft.revision
         #expect(!review.canExport)
-        app.pendingSpeech.resolve(second)
+        await app.handle(.transcript("", seconds: 0, speechEndedAt: Date(), utterance: second,
+                                     spokenAt: .now, speaker: .unchecked))
         #expect(review.canExport)
         // Speech starts after the panel opened but before the write.
         let third = UUID()
@@ -101,6 +103,20 @@ import Testing
         #expect(writes == 0 && review.canExport)
         review.commit(revision: revision) { _ in writes += 1 }
         #expect(writes == 1 && !review.canExport)
+    }
+
+    @Test func droppedResultsRetireOnlyTheirOwnSpeech() async throws {
+        let app = DesktopScene().model(listeningDefaults: try #require(UserDefaults(suiteName: UUID().uuidString)))
+        let first = UUID(), second = UUID()
+        app.pendingSpeech.begin(first)
+        app.pendingSpeech.begin(second)
+        // Simulate loss of console access before desktopChanged resets the voice context.
+        _ = app.desktopSession.update(.lock, active: true)
+        await app.handle(.transcript("", seconds: 0, speechEndedAt: Date(), utterance: first,
+                                     spokenAt: .now, speaker: .unchecked))
+        #expect(!app.pendingSpeech.isEmpty)
+        await app.handle(.failed("Recognition failed", utterance: second))
+        #expect(app.pendingSpeech.isEmpty)
     }
 
     @Test func unchangedCorrectionsKeepRevisionAndRetireEarlierSpeech() throws {
