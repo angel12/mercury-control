@@ -10,6 +10,9 @@ final class DesktopScene: TargetScorer {
     var windows: [Int: [ScreenElement]] = [:]
     var keyboard: KeyboardDriver?
     var invitee: InviteeField.Driver?
+    var apps: WindowDriver?
+    var focused: [String] = []
+    var onLookup: (() -> Void)?
     var calendar: (desktop: CalendarNavigation.Desktop, provider: any ModelProvider)?
     var focus = 1
     var field = 7000
@@ -59,7 +62,8 @@ final class DesktopScene: TargetScorer {
                               takenAt: Date(), duration: 0, sourceWindow: AXHandle(element: owner))
     }
 
-    func model(listeningDefaults: UserDefaults = .standard, earlyMatching: Bool = false) -> AppModel {
+    func model(listeningDefaults: UserDefaults = .standard, earlyMatching: Bool = false,
+               t3: T3Connection = T3Connection()) -> AppModel {
         AppModel(desktop: ClickDesktop(trusted: { true }, snapshot: { [self] in
             onObservation?()
             events.append("observe \(focus)")
@@ -88,12 +92,22 @@ final class DesktopScene: TargetScorer {
            waitUntil: { [self] deadline in
                guard fireTimeout else { throw CancellationError() }
                time = deadline
-           }, calendar: calendar, invitee: invitee, keyboard: keyboard,
+           }, calendar: calendar, invitee: invitee, windows: apps, keyboard: keyboard,
            managedTargetAccess: { self.targetAccess }, managedTargetProvider: { [self] in
                guard let targetProvider else { throw ModelError.unavailable }
                return targetProvider
-           }, preview: .zero), listeningDefaults: listeningDefaults, earlyMatching: earlyMatching)
+           }, preview: .zero), listeningDefaults: listeningDefaults, earlyMatching: earlyMatching, t3: t3)
     }
+
+    /// App windows Mercury can find and focus, without touching the real desktop.
+    func open(_ names: String...) {
+        apps = WindowDriver(running: { names }, windows: { [self] in
+            onLookup?()
+            return names.map { .init(app: $0, pid: 201, bundleURL: nil, title: "Project", frame: .zero,
+                                     minimized: false, element: nil, providerID: $0) }
+        }, installed: { [] }, focus: { [self] window, _ in focused.append(window.app) })
+    }
+
     func say(_ text: String, to app: AppModel) async {
         let replying = app.confirmationPrompt != nil
         await app.dispatchAcceptedTranscript(text)
@@ -103,6 +117,37 @@ final class DesktopScene: TargetScorer {
 }
 
 @Suite @MainActor struct DesktopScenarioTests {
+    @Test(arguments: [true, false])
+    func selectingAnAppYieldsToAVisibleControl(earlyMatching: Bool) async {
+        let scene = DesktopScene()
+        scene.window(1, ["Settings"])
+        scene.open("T3 Code (Beta)")
+        let app = scene.model(earlyMatching: earlyMatching)
+        await scene.say("Select T three code", to: app)
+        #expect(scene.focused == ["T3 Code (Beta)"])
+        #expect(scene.delivered.isEmpty)
+        scene.window(1, ["T3 Code"])
+        await scene.say("Select T3 Code", to: app)
+        #expect(scene.focused.count == 1)
+        #expect(scene.delivered == [1])
+    }
+
+    @Test func ambiguousOrInterruptedSelectionFocusesNothing() async {
+        let scene = DesktopScene()
+        scene.window(1, ["Settings"])
+        scene.open("Safari", "Safari")
+        let app = scene.model()
+        await scene.say("Select Safari", to: app)
+        #expect(app.feedback?.result.contains("Multiple windows") == true)
+        scene.open("Safari")
+        let interrupted = scene.model()
+        scene.onLookup = { interrupted.send(.toggleMute) }
+        await scene.say("Select Safari", to: interrupted)
+        #expect(interrupted.status.isMuted)
+        #expect(scene.focused.isEmpty)
+        #expect(scene.delivered.isEmpty)
+    }
+
     @Test func clearTargetChangesWindowWithoutInference() async {
         let scene = DesktopScene()
         scene.window(1, ["Profile", "Settings"])

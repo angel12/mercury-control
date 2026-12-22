@@ -88,6 +88,59 @@ import Testing
         connection.voice.cancel()
     }
 
+    /// “T3 …” controls threads, “select T3 Code” brings the app forward, and
+    /// neither can disturb the other's pending work.
+    @Test func windowSelectionStaysSeparateFromThreadCommands() async throws {
+        T3Fixture.state.withLock { $0 = .init() }
+        let store = TestGrantStore()
+        let grant = T3Grant(address: "http://localhost:9292/mcp", token: "test", expiration: .now.addingTimeInterval(600), operate: true)
+        store.store(String(decoding: try JSONEncoder().encode(grant), as: UTF8.self), for: "")
+        let connection = T3Connection(store: store, configuration: {
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [T3Fixture.self]
+            return config
+        })
+        connection.voice.presentPanel = false
+        let scene = DesktopScene()
+        scene.window(1, ["Settings"])
+        scene.open("T3 Code (Beta)", "Hermes")
+        let model = scene.model(t3: connection)
+        func say(_ text: String) async throws {
+            await model.dispatchAcceptedTranscript("Mercury, " + text, addressedVoice: true, spokenAt: .now)
+            let deadline = ContinuousClock.now + .seconds(3)
+            while (connection.busy || (connection.voice.active && !connection.voice.reviewing)), .now < deadline {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        for phrase in ["Select T3 Code", "select T three code", "Move focus to T3 Code", "Focus on T3 Code"] {
+            scene.focused = []
+            try await say(phrase)
+            #expect(scene.focused == ["T3 Code (Beta)"], "\(phrase)")
+            #expect(connection.voice.result.isEmpty)
+        }
+        scene.focused = []
+        try await say("Select Hermes")
+        #expect(scene.focused == ["Hermes"])
+
+        scene.focused = []
+        try await say("T3 status Build")
+        #expect(connection.voice.result.contains("Build"))
+        try await say("Hermes open Build")
+        #expect(scene.focused.isEmpty)
+
+        // A pending review holds other commands until it's confirmed or cancelled.
+        try await say("T3 send Build saying Exact message.")
+        try #require(connection.voice.reviewing)
+        try await say("Select T3 Code")
+        #expect(connection.voice.reviewing)
+        #expect(scene.focused.isEmpty)
+        try await say("cancel")
+        try await say("Select T3 Code")
+        #expect(scene.focused == ["T3 Code (Beta)"])
+        #expect(scene.delivered.isEmpty)
+        #expect(T3Fixture.state.withLock { $0.writes.isEmpty })
+    }
+
     @Test func grammar() {
         #expect(T3Command.parse("Which agents need my attention?") == .attention)
         #expect(T3Command.parse("T three send Build in Fixture Project saying Keep CAPS, please.") ==

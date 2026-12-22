@@ -411,7 +411,7 @@ final class AppModel {
         navigate: { [weak self] name, text in await self?.openAgentOrApp(name, heard: text) },
         press: { [executor] in try await executor.targetedPress($0, handle: $1, confirmed: $2, context: $3) },
         scoring: { [s1] in s1.state == .ready ? (s1, s1.mode) : nil },
-        confirmRiskyClicks: { [weak self] in self?.confirmRiskyClicks ?? true }, invitee: .live)
+        confirmRiskyClicks: { [weak self] in self?.confirmRiskyClicks ?? true }, invitee: .live, windows: .live)
 
     private let log = Log("app")
 
@@ -1211,7 +1211,7 @@ final class AppModel {
             return
         }
         if let query = CommandParser.windowAppQuery(command),
-           await routeWindow(command, query: query, heard: text) { return }
+           await routeWindow(command, query: query, heard: text, utterance: utterance) { return }
         switch command {
         case .type(let body, true):
             await keyboardAction(.pressKey(.enter), heard: text, typing: body)
@@ -1312,42 +1312,41 @@ final class AppModel {
         }
     }
 
-    private func routeWindow(_ command: Command, query: String, heard text: String) async -> Bool {
+    private func routeWindow(_ command: Command, query: String, heard text: String, utterance: UUID?) async -> Bool {
+        guard let driver = desktop.windows else { return false }
         let originalSession = desktopSession.generation
         let contextID = voiceContextID
         let key = WindowDirectory.appKey(query)
         if case .other = command {
             // Ordinary screen selections should not wait for a provider inventory.
-            guard NSWorkspace.shared.runningApplications.contains(where: {
-                guard let name = $0.localizedName else { return false }
-                let candidate = WindowDirectory.appKey(name)
+            guard driver.running().contains(where: {
+                let candidate = WindowDirectory.appKey($0)
                 return candidate == key || candidate == key + "beta"
             }) else { return false }
         }
-        let windows = await WindowDirectory.all()
+        let windows = await driver.windows()
         var installed: [String] = []
         if windows.contains(where: { WindowDirectory.appKey($0.app) == key + "beta" }) {
-            installed = await ActionExecutor.installedApps().map(\.name)
+            installed = await driver.installed()
         }
-        guard desktopSession.matches(originalSession), voiceContextID == contextID else { return true }
+        guard desktopSession.matches(originalSession), voiceContextID == contextID else {
+            send(.actionFinished)
+            return true
+        }
         var visible: [ScreenElement] = []
         if case .other = command, desktop.trusted() {
-            if let snapshot = await snapshotTask?.value, Date().timeIntervalSince(snapshot.takenAt) <= 5 {
-                visible = snapshot.elements
-            } else {
-                snapshotTask = Task { [desktop] in await desktop.snapshot() }
-                visible = await snapshotTask?.value?.elements ?? []
-            }
+            visible = await currentSnapshot(for: utterance)?.elements ?? []
         }
-        guard desktopSession.matches(originalSession), voiceContextID == contextID else { return true }
+        guard desktopSession.matches(originalSession), voiceContextID == contextID else {
+            send(.actionFinished)
+            return true
+        }
         switch WindowDirectory.route(command, query: query, windows: windows, installed: installed, visible: visible) {
         case .standard: return false
         case .ambiguous:
-            snapshotTask = nil
             show(Feedback(heard: text, result: "Multiple windows match “\(query)”. Say the title or “next window”.", succeeded: false))
             send(.actionFinished)
         case .focus(let window, let allowActivation):
-            snapshotTask = nil
             await openTarget(.window(window, score: 1), heard: text, focusInput: false, message: nil, contextID: contextID,
                              allowActivation: allowActivation)
         }
@@ -1617,7 +1616,8 @@ final class AppModel {
             switch target {
             case .window(let window, _):
                 if window.providerID != nil { provider = window }
-                try await WindowDirectory.focusSelected(window, allowActivation: allowActivation)
+                guard let driver = desktop.windows else { throw ActionExecutor.Failure.focusLost }
+                try await driver.focus(window, allowActivation)
             case .session(let pid, _, let element, let handle, _):
                 // With a window provider the app may sit on another workspace: focus its window there.
                 if WindowDirectory.provider != nil {
@@ -1906,6 +1906,17 @@ final class AppModel {
             (useManagedTargets || desktop.scoring()?.1 == .decide)
     }
 
+    /// This utterance's prefetched window if it's still fresh, otherwise a new read.
+    /// Early matching always checks its prediction against a new read.
+    private func currentSnapshot(for utterance: UUID?) async -> ScreenSnapshot? {
+        let originalSession = desktopSession.generation
+        let prefetch = !earlyMatching && speculation.utterance == utterance ? speculation.snapshot : nil
+        let snapshot = await prefetch?.value
+        guard desktopSession.matches(originalSession) else { return nil }
+        if let snapshot, Date().timeIntervalSince(snapshot.takenAt) <= 5 { return snapshot }
+        return await desktop.snapshot()
+    }
+
     private func performOnScreen(_ text: String, visualRequest: ContinuousClock.Instant? = nil, utterance: UUID?) async {
         if CommandParser.normalizedWords(text).count > Self.maxTargetWords {
             log.info("Ignored: too long to be a command (\(CommandParser.normalizedWords(text).count) words)")
@@ -1920,12 +1931,8 @@ final class AppModel {
         let originalSession = desktopSession.generation
         let route = targetRoute
         let voice = voiceContextID
-        let prefetch = !earlyMatching && speculation.utterance == utterance ? speculation.snapshot : nil
-        var snapshot = await prefetch?.value
+        let snapshot = await currentSnapshot(for: utterance)
         guard desktopSession.matches(originalSession) else { return }
-        if snapshot == nil || Date().timeIntervalSince(snapshot!.takenAt) > 5 {
-            snapshot = await desktop.snapshot()
-        }
         guard let snapshot else {
             show(Feedback(heard: text, result: "Can't read this window", succeeded: false))
             send(.actionFinished)

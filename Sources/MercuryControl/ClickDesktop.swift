@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
 import Foundation
@@ -7,6 +8,21 @@ import MercuryCore
 struct KeyboardDriver {
     var read: () async -> KeyboardFocus?
     var execute: (Command, KeyboardFocus) async throws -> String
+}
+
+/// Finding and focusing app windows. Scenarios without one never touch the real desktop.
+@MainActor
+struct WindowDriver {
+    var running: () -> [String]
+    var windows: () async -> [WindowDirectory.Window]
+    var installed: () async -> [String]
+    var focus: (WindowDirectory.Window, _ allowActivation: Bool) async throws -> Void
+
+    static let live = Self(
+        running: { NSWorkspace.shared.runningApplications.compactMap(\.localizedName) },
+        windows: { await WindowDirectory.all() },
+        installed: { await ActionExecutor.installedApps().map(\.name) },
+        focus: { try await WindowDirectory.focusSelected($0, allowActivation: $1) })
 }
 
 /// The on-screen command path uses the same routing and confirmation code in
@@ -24,6 +40,7 @@ struct ClickDesktop {
     var waitUntil: (ContinuousClock.Instant) async throws -> Void = { try await Task.sleep(until: $0, clock: .continuous) }
     var calendar: (desktop: CalendarNavigation.Desktop, provider: any ModelProvider)?
     var invitee: InviteeField.Driver?
+    var windows: WindowDriver?
     var keyboard: KeyboardDriver?
     var managedTargetAccess: () -> InputInterlock? = { LlamaServerRuntime.shared.targetAccess }
     var managedTargetProvider: () throws -> any ModelProvider = { try LlamaServerRuntime.shared.provider() }
