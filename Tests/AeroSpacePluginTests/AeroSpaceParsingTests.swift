@@ -171,7 +171,7 @@ private func aero(_ command: AeroCommand) -> Command { .plugin(id: "aerospace", 
     #expect(parse("Select the other Safari window") == .otherWindow(app: "safari"))
     #expect(parse("Focus to another window") == .otherWindow(app: nil))
     for phrase in ["Select the window menu", "Choose the window layout", "Switch to the window menu",
-                   "Move focus to the next field", "Move focus to the next screen", "Move focus to the address bar", "Focus on the address bar"] {
+                   "Move focus to the next field", "Move focus to the next screen", "Focus on Move to Workspace 2", "Move focus to the address bar", "Focus on the address bar"] {
         #expect(parse(phrase) == .other(phrase))
     }
 }

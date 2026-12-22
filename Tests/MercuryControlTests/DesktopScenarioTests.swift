@@ -141,16 +141,17 @@ final class DesktopScene: TargetScorer {
         let scene = DesktopScene()
         scene.windows[1] = [ScreenElement(id: 1, role: "AXStaticText", label: "Download Chrome today", frame: .zero)]
         scene.open()
-        scene.installed = ["Google Chrome", "TextEdit", "Terminal", "Window Tidy"]
+        scene.installed = ["Google Chrome", "TextEdit", "Terminal", "Window Tidy", "Passwords"]
         let app = scene.model()
-        for phrase in ["Can you focus on Chrome", "Switch to Window Tidy"] { await scene.say(phrase, to: app) }
-        for phrase in ["Move focus to the text field", "Move focus to the terminal tab", "Switch to the window menu"] {
+        for phrase in ["Can you focus on Chrome", "Switch to Window Tidy", "Focus on the TextEdit app"] { await scene.say(phrase, to: app) }
+        for phrase in ["Move focus to the text field", "Move focus to the terminal tab", "Switch to the window menu",
+                       "Move focus to the text", "Move focus to the password"] {
             await scene.say(phrase, to: app)
         }
-        #expect(scene.navigated == ["Google Chrome", "Window Tidy"])
+        #expect(scene.navigated == ["Google Chrome", "Window Tidy", "TextEdit"])
         scene.window(1, ["Chrome"])
         await scene.say("Focus on Chrome", to: app)
-        #expect(scene.navigated.count == 2)
+        #expect(scene.navigated.count == 3)
         #expect(scene.delivered == [1])
     }
 

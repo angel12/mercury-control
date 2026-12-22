@@ -56,6 +56,7 @@ enum AeroSpaceParser {
         // "move focus to workspace 3" / "focus on workspace 3" go there without taking the window along.
         for lead in [["move", "focus"], ["focus", "on"], ["focus", "to"]] where words.starts(with: lead) {
             words.removeFirst(2)
+            if let verb = words.first, ["move", "send", "put", "throw"].contains(verb) { return nil }
             break
         }
         // "move (this) window to the next screen/monitor/display"

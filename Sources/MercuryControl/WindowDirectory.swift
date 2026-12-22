@@ -59,15 +59,19 @@ enum WindowDirectory {
 
     static func isBeta(_ name: String) -> Bool { CommandParser.normalizedWords(name).last == "beta" }
 
-    /// An app the whole phrase names, without guessing from part of it: “text field”
-    /// isn't TextEdit. Stable apps win unless the request says beta.
+    /// An app the whole phrase names, without guessing from part of it: “text field” isn't
+    /// TextEdit and “password” isn't Passwords. Stable apps win unless the request says beta.
     static func namedApp(_ name: String, in apps: [String]) -> String? {
         let key = appKey(name)
         guard !key.isEmpty else { return nil }
         if let exact = apps.first(where: { appKey($0) == key }) { return exact }
+        let words = CommandParser.normalizedWords(name)
+        if words.count > 1, ["app", "application"].contains(words.last) {
+            return namedApp(words.dropLast().joined(separator: " "), in: apps)
+        }
         let editions = isBeta(name) ? [apps.filter(isBeta)] : [apps.filter { !isBeta($0) }, apps.filter(isBeta)]
         for apps in editions {
-            if let match = FuzzyMatcher.bestMatch(for: name, in: apps, label: { $0 }, threshold: 0.88) { return match.item }
+            if let match = FuzzyMatcher.bestMatch(for: name, in: apps, label: { $0 }, threshold: 0.9) { return match.item }
         }
         return nil
     }

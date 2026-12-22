@@ -19,7 +19,8 @@ struct WindowDriver {
     var focus: (WindowDirectory.Window, _ allowActivation: Bool) async throws -> Void
 
     static let live = Self(
-        running: { NSWorkspace.shared.runningApplications.compactMap(\.localizedName) },
+        // Only apps the launcher can open: a background “Dock” must not become a near match like Clock.
+        running: { NSWorkspace.shared.runningApplications.filter { $0.activationPolicy == .regular }.compactMap(\.localizedName) },
         windows: { await WindowDirectory.all() },
         installed: { await ActionExecutor.installedApps().map(\.name) },
         focus: { try await WindowDirectory.focusSelected($0, allowActivation: $1) })
