@@ -57,6 +57,15 @@ Copy **MCP URL** from T3 Code’s **Settings → Sharing & access**. Paste it in
 
 Say **“Mercury, which agents need my attention?”** or **“Mercury, T3 threads in Mercury Control.”** To send messages, answer questions, launch threads or stop a run, upgrade to supervised operations and confirm each preview with **“Mercury, T3 confirm.”** See the [T3 voice guide](docs/t3-code.md) for setup, commands, permissions, notifications and limitations. The desktop bridge below is independent.
 
+### Control shared Hermes Desktop chats
+
+In **Settings → MCP → Hermes Desktop**, install the Desktop plugin and pair it.
+Select a local or already connected remote agent in Hermes Desktop. Share a saved
+chat as **Research**, then say **“Mercury, Hermes status Research.”** You can
+check live status, request reply playback and opt into reviewed follow-ups
+and new tasks. Approve each send in Desktop. Mercury never connects to a gateway.
+See the [Hermes Desktop guide](docs/hermes-desktop.md) for setup and limits.
+
 ### Local MCP access
 
 Mercury includes a local [MCP stdio](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports) bridge. It exposes `observe`, `execute`, `stop` and `status`. Observation-only pairing leaves command requests disabled. The bridge has no Accessibility code. The running Mercury app reads the focused window after you approve that client session.

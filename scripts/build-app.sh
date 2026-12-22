@@ -20,6 +20,9 @@ done
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns Resources/MercuryMenuBar.svg "$APP/Contents/Resources/"
 
+# Installed into Hermes Desktop only when the user chooses Install in Settings.
+cp -R helpers/hermes-desktop "$APP/Contents/Resources/HermesDesktop"
+
 # The plugin SDK is one shared library: the app and every plugin link this copy.
 mkdir -p "$APP/Contents/Frameworks"
 cp "$BIN_DIR/libMercuryPluginKit.dylib" "$APP/Contents/Frameworks/"
