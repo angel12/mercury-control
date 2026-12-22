@@ -756,7 +756,10 @@ struct ActionExecutor {
         let key = WindowDirectory.appKey(name)
         if !key.isEmpty, let exact = candidates.first(where: { WindowDirectory.appKey($0.name) == key }) { return exact }
         var words = CommandParser.normalizedWords(name)
-        if words.last == "beta" { return nil }
+        if words.last == "beta" {
+            let match = WindowDirectory.namedApp(name, in: candidates.map(\.name))
+            return candidates.first { $0.name == match }
+        }
         while !words.isEmpty {
             let query = words.joined(separator: " ")
             if let match = FuzzyMatcher.bestMatch(for: query, in: candidates, label: \.name) { return match.item }

@@ -249,7 +249,7 @@ public enum ElementResolver {
 
     // MARK: - Helpers
 
-    static func words(_ text: String) -> [String] {
+    public static func words(_ text: String) -> [String] {
         let words = NumberNormalizer.normalize(CommandParser.normalizedWords(text))
         // "m five" → "m 5" → "m5", to match model names like "M5 Ultra".
         var merged: [String] = []

@@ -53,6 +53,11 @@ enum AeroSpaceParser {
         while let last = words.last, ["please", "now", "thanks"].contains(last) { words.removeLast() }
         for tail in [["in", "aerospace"], ["using", "aerospace"], ["with", "aerospace"], ["on", "aerospace"]]
             where words.count > tail.count && Array(words.suffix(tail.count)) == tail { words.removeLast(tail.count) }
+        // "move focus to workspace 3" / "focus on workspace 3" go there without taking the window along.
+        for lead in [["move", "focus"], ["focus", "on"], ["focus", "to"]] where words.starts(with: lead) {
+            words.removeFirst(2)
+            break
+        }
         // "move (this) window to the next screen/monitor/display"
         if let verb = words.first, ["move", "send", "put", "throw"].contains(verb),
            let last = words.last, ["screen", "monitor", "display"].contains(last), words.count >= 3 {
@@ -60,8 +65,6 @@ enum AeroSpaceParser {
             if ["next", "other", "second"].contains(direction) { return .moveToMonitor(next: true) }
             if ["previous", "prior", "first", "last"].contains(direction) { return .moveToMonitor(next: false) }
         }
-        // "move focus to workspace 3" goes there; it doesn't take the window along.
-        if words.starts(with: ["move", "focus"]) { words.removeFirst(2) }
         guard let index = words.firstIndex(where: { $0 == "workspace" || $0 == "desktop" }) else { return nil }
         let before = Array(words[..<index]).filter { !["the", "to", "my"].contains($0) }
         var after = Array(words[(index + 1)...])

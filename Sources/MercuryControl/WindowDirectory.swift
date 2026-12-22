@@ -57,6 +57,31 @@ enum WindowDirectory {
         return words.joined()
     }
 
+    static func isBeta(_ name: String) -> Bool { CommandParser.normalizedWords(name).last == "beta" }
+
+    /// An app the whole phrase names, without guessing from part of it: “text field”
+    /// isn't TextEdit. Stable apps win unless the request says beta.
+    static func namedApp(_ name: String, in apps: [String]) -> String? {
+        let key = appKey(name)
+        guard !key.isEmpty else { return nil }
+        if let exact = apps.first(where: { appKey($0) == key }) { return exact }
+        let editions = isBeta(name) ? [apps.filter(isBeta)] : [apps.filter { !isBeta($0) }, apps.filter(isBeta)]
+        for apps in editions {
+            if let match = FuzzyMatcher.bestMatch(for: name, in: apps, label: { $0 }, threshold: 0.88) { return match.item }
+        }
+        return nil
+    }
+
+    /// Compared the way on-screen matching reads labels (“T three” is “T3”), so that
+    /// yielding to a control means it can be clicked. Page text doesn't count.
+    static func shows(_ label: String, in visible: [ScreenElement]) -> Bool {
+        func words(_ text: String) -> [String] {
+            ElementResolver.words(CommandParser.appNameWords(text).joined(separator: " "))
+        }
+        let wanted = words(label)
+        return visible.contains { $0.isActionable && words($0.label) == wanted }
+    }
+
     enum Route {
         case standard
         case ambiguous
@@ -67,11 +92,7 @@ enum WindowDirectory {
                       visible: [ScreenElement] = [], controlLabel: String? = nil) -> Route {
         let spoken = appKey(query)
         guard !spoken.isEmpty else { return .standard }
-        func shows(_ label: String) -> Bool {
-            let words = CommandParser.appNameWords(label)
-            return visible.contains { $0.isActionable && CommandParser.appNameWords($0.label) == words }
-        }
-        if let controlLabel, shows(controlLabel) { return .standard }
+        if let controlLabel, shows(controlLabel, in: visible) { return .standard }
         if case .focusWindow = command {
             let titles = windows.filter { CommandParser.appNameWords($0.title) == CommandParser.appNameWords(query) }
             if titles.count > 1 { return .ambiguous }
@@ -79,10 +100,10 @@ enum WindowDirectory {
         }
         var matches = windows.filter { appKey($0.app) == spoken }
         // A stable installation takes precedence even if only the beta is open.
-        if matches.isEmpty, CommandParser.normalizedWords(query).last != "beta",
+        if matches.isEmpty, !isBeta(query),
            !installed.contains(where: { appKey($0) == spoken }) {
             matches = windows.filter {
-                CommandParser.normalizedWords($0.app).last == "beta" && appKey($0.app) == spoken + "beta"
+                isBeta($0.app) && appKey($0.app) == spoken + "beta"
             }
         }
         if matches.count > 1 { return .ambiguous }
@@ -90,18 +111,18 @@ enum WindowDirectory {
             // Reuse this inventory for titles and partial app names (“Word”).
             // Equal scores must not be decided by the provider's enumeration order.
             guard case .focusWindow = command else { return .standard }
-            let beta = CommandParser.normalizedWords(query).last == "beta"
+            let stable = (installed + windows.map(\.app)).contains { !isBeta($0) && FuzzyMatcher.score(query, $0) * 0.9 >= 0.75 }
             let scored = windows.map { window in
-                let sameEdition = (CommandParser.normalizedWords(window.app).last == "beta") == beta
+                let eligible = isBeta(window.app) == isBeta(query) || (isBeta(window.app) && !stable)
                 return (window, max(FuzzyMatcher.score(query, window.title),
-                                    sameEdition ? FuzzyMatcher.score(query, window.app) * 0.9 : 0))
+                                    eligible ? FuzzyMatcher.score(query, window.app) * 0.9 : 0))
             }
             guard let best = scored.map(\.1).max(), best >= 0.75 else { return .standard }
             let winners = scored.filter { $0.1 == best }
             guard winners.count == 1, let winner = winners.first else { return .ambiguous }
             return .focus(winner.0, allowActivation: false)
         }
-        if case .other = command, shows(query) { return .standard }
+        if case .other = command, shows(query, in: visible) { return .standard }
         return .focus(match, allowActivation: true)
     }
 

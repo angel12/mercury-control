@@ -1319,16 +1319,18 @@ final class AppModel {
         let originalSession = desktopSession.generation
         let contextID = voiceContextID
         let key = WindowDirectory.appKey(query)
+        var opensApp = false
         if case .other = command {
+            opensApp = CommandParser.asksForApp(text)
             // Ordinary screen selections should not wait for a provider inventory.
-            guard driver.running().contains(where: {
+            guard opensApp || driver.running().contains(where: {
                 let candidate = WindowDirectory.appKey($0)
                 return candidate == key || candidate == key + "beta"
             }) else { return false }
         }
         let windows = await driver.windows()
         var installed: [String] = []
-        if windows.contains(where: { WindowDirectory.appKey($0.app) == key + "beta" }) {
+        if opensApp || windows.contains(where: { WindowDirectory.isBeta($0.app) }) {
             installed = await driver.installed()
         }
         guard desktopSession.matches(originalSession), voiceContextID == contextID else {
@@ -1348,7 +1350,10 @@ final class AppModel {
         }
         switch WindowDirectory.route(command, query: query, windows: windows, installed: installed,
                                      visible: visible, controlLabel: controlLabel) {
-        case .standard: return false
+        case .standard:
+            guard opensApp, !WindowDirectory.shows(query, in: visible),
+                  let app = WindowDirectory.namedApp(query, in: driver.running() + installed) else { return false }
+            await desktop.navigate(app, text)
         case .ambiguous:
             show(Feedback(heard: text, result: "Multiple windows match “\(query)”. Say the title or “next window”.", succeeded: false))
             send(.actionFinished)
@@ -1554,10 +1559,9 @@ final class AppModel {
     }
 
     /// The name after "go to" / "open" / "show" / "switch to", if the utterance is navigation.
-    static func navigationTarget(_ text: String) -> String? {
+    private static func navigationTarget(_ text: String) -> String? {
         let words = CommandParser.normalizedWords(text).filter { !["the", "a", "an", "my", "please"].contains($0) }
-        for lead in [["go", "to"], ["switch", "to"], ["open", "up"], ["open"], ["show"], ["bring", "up"], ["launch"],
-                     ["move", "focus", "to"], ["focus", "on"], ["focus", "to"]] where words.starts(with: lead) {
+        for lead in [["go", "to"], ["switch", "to"], ["open", "up"], ["open"], ["show"], ["bring", "up"], ["launch"]] where words.starts(with: lead) {
             let rest = words.dropFirst(lead.count)
             if rest.first == "window" { return nil }
             if !rest.isEmpty { return rest.joined(separator: " ") }

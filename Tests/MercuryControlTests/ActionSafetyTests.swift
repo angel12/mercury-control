@@ -304,6 +304,9 @@ private func destination(_ phrase: String, _ windows: [WindowDirectory.Window],
     let apps = [beta, stable].map { (name: $0.app, url: $0.bundleURL!) }
     #expect(ActionExecutor.bestApp(for: "t three code", in: apps)?.name == stable.app)
     #expect(ActionExecutor.bestApp(for: "t3 code beta", in: [apps[1]]) == nil)
+    #expect(ActionExecutor.bestApp(for: "t3 beta", in: apps)?.name == beta.app)
+    #expect(destination("Switch to the T3 window", [beta]) == beta.app)
+    #expect(destination("Switch to the T3 window", [beta], installed: [stable.app]) == "standard")
 }
 
 @Test @MainActor func selectionHonorsVisibleControlsAndAmbiguity() {
@@ -314,7 +317,8 @@ private func destination(_ phrase: String, _ windows: [WindowDirectory.Window],
     #expect(destination("Select Code", [code, code], visible: ["Code"]) == "ambiguous")
     #expect(destination("Select Code", [code], visible: ["Code"], role: "AXStaticText") == "Code")
     #expect(destination("Select New Window", [testWindow("Chrome", title: "New Tab")], visible: ["New Window"]) == "standard")
-    #expect(AppModel.navigationTarget("Focus on Chrome") == "chrome")
+    #expect(destination("Select New Window", [testWindow("Chrome", title: "New Tab")]) == "standard")
+    #expect(destination("Select T three code", [testWindow("T3 Code")], visible: ["T3 Code"]) == "standard")
     #expect(destination("Select Profile", [code]) == "standard")
     #expect(destination("Select The Unarchiver", [testWindow("The Unarchiver")]) == "The Unarchiver")
     #expect(destination("Switch to Safari", []) == "standard")

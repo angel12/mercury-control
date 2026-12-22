@@ -13,6 +13,8 @@ final class DesktopScene: TargetScorer {
     var apps: WindowDriver?
     var focused: [String] = []
     var onLookup: (() -> Void)?
+    var navigated: [String] = []
+    var installed: [String] = []
     var calendar: (desktop: CalendarNavigation.Desktop, provider: any ModelProvider)?
     var focus = 1
     var field = 7000
@@ -68,7 +70,10 @@ final class DesktopScene: TargetScorer {
             onObservation?()
             events.append("observe \(focus)")
             return snapshot()
-        }, navigate: { _, _ in Issue.record("Unexpected navigation") }, press: { [self] target, handle, confirmed, _ in
+        }, navigate: { [self] name, _ in
+            if apps == nil { Issue.record("Unexpected navigation") }
+            navigated.append(name)
+        }, press: { [self] target, handle, confirmed, _ in
             events.append("attempt \(target.id) confirmed=\(confirmed)")
             let focused = AXUIElementCreateApplication(pid_t(5000 + focus))
             let owner = handle.window
@@ -105,7 +110,7 @@ final class DesktopScene: TargetScorer {
             onLookup?()
             return names.map { .init(app: $0, pid: 201, bundleURL: nil, title: "Project", frame: .zero,
                                      minimized: false, element: nil, providerID: $0) }
-        }, installed: { [] }, focus: { [self] window, _ in focused.append(window.app) })
+        }, installed: { [self] in installed }, focus: { [self] window, _ in focused.append(window.app) })
     }
 
     func say(_ text: String, to app: AppModel) async {
@@ -129,6 +134,23 @@ final class DesktopScene: TargetScorer {
         scene.window(1, ["T3 Code"])
         await scene.say("Select T3 Code", to: app)
         #expect(scene.focused.count == 1)
+        #expect(scene.delivered == [1])
+    }
+
+    @Test func focusOpensOnlyAnAppNamedInFull() async {
+        let scene = DesktopScene()
+        scene.windows[1] = [ScreenElement(id: 1, role: "AXStaticText", label: "Download Chrome today", frame: .zero)]
+        scene.open()
+        scene.installed = ["Google Chrome", "TextEdit", "Terminal", "Window Tidy"]
+        let app = scene.model()
+        for phrase in ["Can you focus on Chrome", "Switch to Window Tidy"] { await scene.say(phrase, to: app) }
+        for phrase in ["Move focus to the text field", "Move focus to the terminal tab", "Switch to the window menu"] {
+            await scene.say(phrase, to: app)
+        }
+        #expect(scene.navigated == ["Google Chrome", "Window Tidy"])
+        scene.window(1, ["Chrome"])
+        await scene.say("Focus on Chrome", to: app)
+        #expect(scene.navigated.count == 2)
         #expect(scene.delivered == [1])
     }
 

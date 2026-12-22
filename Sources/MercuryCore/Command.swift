@@ -370,13 +370,22 @@ public enum CommandParser {
         case .focusWindow(let name), .switchToApp(let name): return name
         case .other(let text):
             let words = coreWords(text)
-            for lead in focusLeads + [["select"], ["choose"]] where words.starts(with: lead) && words.count > lead.count {
+            for lead in navigationLeads + [["select"], ["choose"]] where words.starts(with: lead) && words.count > lead.count {
                 return words.dropFirst(lead.count).joined(separator: " ")
             }
             return nil
         default: return nil
         }
     }
+
+    /// Phrases that may open an app that has no window, unlike “select”.
+    public static func asksForApp(_ text: String) -> Bool {
+        let words = coreWords(text)
+        return navigationLeads.contains { words.starts(with: $0) }
+    }
+
+    /// `.other` only carries the last two for names like “Window Tidy”; the rest are app switches.
+    private static let navigationLeads = focusLeads + [["switch", "to"], ["focus"]]
 
     /// “Select New Window” can name a control as well as a window.
     public static func windowControlLabel(_ text: String) -> String? {
@@ -403,6 +412,8 @@ public enum CommandParser {
             target = target.dropFirst(2)
         } else if target.last == "window" {
             target = target.dropLast()
+            // “Select New Window” names a command, never a window called “new”.
+            if target == ["new"], ["select", "choose"].contains(first) { return nil }
         } else {
             return nil
         }
