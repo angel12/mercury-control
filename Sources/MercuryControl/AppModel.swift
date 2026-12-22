@@ -48,6 +48,7 @@ final class AppModel {
 
     let mcp = MCPAccess()
     let t3: T3Connection
+    let hermes = HermesDesktop()
     let desktopSession = DesktopSession()
     @ObservationIgnored private var voiceGeneration: UInt64 = 0
 
@@ -476,7 +477,8 @@ final class AppModel {
     // mute followed by unmute) must permanently retire the old approval.
     @ObservationIgnored private var voiceContextID = UUID()
 
-    private func resetVoiceContext() {
+    private func resetVoiceContext(disconnectHermes: Bool = true) {
+        if disconnectHermes { hermes.disconnect() }
         t3.voice.cancel()
         speculation.discard()
         voiceContextID = UUID()
@@ -687,13 +689,14 @@ final class AppModel {
     /// The mic runs only while unmuted and models are ready, so the orange privacy dot means
     /// Mercury is actually listening.
     private func updateMicrophone() {
-        let shouldRun = !readingT3 && !enrolling && !status.isMuted && engineState == .ready &&
+        let shouldRun = !readingT3 && !hermes.playing && !enrolling && !status.isMuted && engineState == .ready &&
             (listeningMode == .alwaysOn || holdActive) && desktopSession.available
         if shouldRun && !microphone.isRunning {
             switch AVCaptureDevice.authorizationStatus(for: .audio) {
             case .authorized:
                 do {
-                    if listeningMode == .alwaysOn { resetVoiceContext() }
+                    // Resuming recognition after T3 playback preserves the paired Desktop.
+                    if listeningMode == .alwaysOn { resetVoiceContext(disconnectHermes: false) }
                     try microphone.start()
                     if microphoneFailure != nil { microphoneFailure = nil; send(.recovered) }
                     listeningActivity = ProcessInfo.processInfo.beginActivity(
@@ -743,7 +746,7 @@ final class AppModel {
             default: break
             }
         }
-        guard !readingT3, !enrolling, desktopSession.available else { return }
+        guard !readingT3, !hermes.playing, !enrolling, desktopSession.available else { return }
         switch event {
         case .discarded(let id):
             if speculation.utterance == id { speculation.discard() }
@@ -1071,6 +1074,32 @@ final class AppModel {
             } else {
                 body = text
                 addressed = addressedVoice && (requireWakeWord || listeningMode == .holdToTalk)
+            }
+            if let request = HermesCommand.parse(body) {
+                if addressed, let spokenAt, !status.isMuted, desktopSession.available,
+                   !t3.voice.active, pendingConfirmation == nil, pendingSend == nil {
+                    wakeSession.close()
+                    let generation = desktopSession.generation
+                    hermes.permitted = { [weak self] in
+                        guard let self else { return false }
+                        return !status.isMuted && !t3.voice.active && desktopSession.permits(generation)
+                    }
+                    hermes.onOutcome = { [weak self] message, succeeded in
+                        self?.show(Feedback(heard: "", result: message, succeeded: succeeded), record: false)
+                    }
+                    hermes.onPlayback = { [weak self] _ in
+                        guard let self else { return }
+                        session.invalidateEarlierSpeech(at: Date())
+                        updateMicrophone()
+                    }
+                    let result = request.perform(on: hermes, spokenAt: spokenAt)
+                    show(result, for: .seconds(5), record: false)
+                } else if addressed, spokenAt != nil, !status.isMuted, desktopSession.available {
+                    show(Feedback(heard: "", result: "Finish the pending action before using Hermes.", succeeded: false),
+                         record: false)
+                }
+                send(.actionFinished)
+                return
             }
             let command = T3Command.parse(body)
             if command != nil || t3.voice.active {
@@ -2396,10 +2425,12 @@ final class AppModel {
         show(Feedback(heard: "", result: message, succeeded: true), for: .seconds(8))
     }
 
-    private func show(_ feedback: Feedback, for duration: Duration = .seconds(2.5)) {
+    private func show(_ feedback: Feedback, for duration: Duration = .seconds(2.5), record: Bool = true) {
         if !feedback.succeeded { wakeSession.close() }
         self.feedback = feedback
-        history.insert(HistoryEntry(date: Date(), heard: feedback.heard, result: feedback.result, succeeded: feedback.succeeded), at: 0)
+        if record {
+            history.insert(HistoryEntry(date: Date(), heard: feedback.heard, result: feedback.result, succeeded: feedback.succeeded), at: 0)
+        }
         if history.count > 200 { history.removeLast(history.count - 200) }
         feedbackTask?.cancel()
         feedbackTask = Task { [weak self] in

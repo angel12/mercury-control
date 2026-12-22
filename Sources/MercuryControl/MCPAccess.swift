@@ -210,6 +210,7 @@ struct MCPSettings: View {
     var body: some View {
         Form {
             T3Settings(connection: model.t3)
+            HermesSettings(connection: model.hermes)
             Section("MCP access") {
                 Text("A paired client can repeatedly read control roles and labels in the front window, including after you switch apps. Labels can reveal private information and the client may forward them. Only pair a client you trust.")
                 Text("Mercury excludes text fields, secure subtrees and known password managers. It sends no field values, screenshots, audio or transcripts. Each key requires spoken approval. Clients with command access can check the outcomes of their last 16 requests, including declines. Always-on approvals must include “Mercury”. Nearby voices or audio played through speakers can approve a request. Tab can move focus or insert text.").font(.callout)
