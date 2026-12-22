@@ -53,6 +53,12 @@ enum AeroSpaceParser {
         while let last = words.last, ["please", "now", "thanks"].contains(last) { words.removeLast() }
         for tail in [["in", "aerospace"], ["using", "aerospace"], ["with", "aerospace"], ["on", "aerospace"]]
             where words.count > tail.count && Array(words.suffix(tail.count)) == tail { words.removeLast(tail.count) }
+        // "move focus to workspace 3" / "focus on workspace 3" go there without taking the window along.
+        for lead in [["move", "focus"], ["focus", "on"], ["focus", "to"]] where words.starts(with: lead) {
+            words.removeFirst(2)
+            if let verb = words.first, ["move", "send", "put", "throw"].contains(verb) { return nil }
+            break
+        }
         // "move (this) window to the next screen/monitor/display"
         if let verb = words.first, ["move", "send", "put", "throw"].contains(verb),
            let last = words.last, ["screen", "monitor", "display"].contains(last), words.count >= 3 {

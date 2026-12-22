@@ -161,3 +161,26 @@ private func aero(_ command: AeroCommand) -> Command { .plugin(id: "aerospace", 
         #expect(AeroCommand(PluginCommand(action: "workspace")) == nil)
     }
 }
+
+@Test func windowRequestsPreserveWorkspaceAndScreenCommands() {
+    #expect(parse("Focus to workspace 2") == aero(.workspace("2")))
+    #expect(parse("Move focus to workspace 2") == aero(.workspace("2")))
+    #expect(parse("Focus on workspace 2") == aero(.workspace("2")))
+    #expect(parse("Move focus to the next window") == .otherWindow(app: nil))
+    #expect(parse("Focus on the other Safari window") == .otherWindow(app: "safari"))
+    #expect(parse("Select the other Safari window") == .otherWindow(app: "safari"))
+    #expect(parse("Focus to another window") == .otherWindow(app: nil))
+    for phrase in ["Select the window menu", "Choose the window layout", "Switch to the window menu",
+                   "Move focus to the next field", "Move focus to the next screen", "Focus on Move to Workspace 2", "Move focus to the address bar", "Focus on the address bar"] {
+        #expect(parse(phrase) == .other(phrase))
+    }
+}
+
+@Test func allWindowLeadsRecognizeExplicitTitleMarkers() {
+    for lead in ["show", "open", "go to", "bring up", "focus", "select", "choose", "switch to",
+                 "move focus to", "focus on", "focus to"] {
+        for marker in ["called", "named", "titled"] {
+            #expect(parse("\(lead) window \(marker) Project Notes") == .focusWindow("project notes"))
+        }
+    }
+}

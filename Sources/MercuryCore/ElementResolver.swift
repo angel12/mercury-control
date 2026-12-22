@@ -249,7 +249,7 @@ public enum ElementResolver {
 
     // MARK: - Helpers
 
-    static func words(_ text: String) -> [String] {
+    public static func words(_ text: String) -> [String] {
         let words = NumberNormalizer.normalize(CommandParser.normalizedWords(text))
         // "m five" → "m 5" → "m5", to match model names like "M5 Ultra".
         var merged: [String] = []
@@ -264,6 +264,7 @@ public enum ElementResolver {
     }
 
     private static let leadingVerbs: [[String]] = [
+        ["move", "focus", "to"], ["focus", "on"], ["focus", "to"],
         ["click", "on"], ["tap", "on"], ["go", "to"], ["navigate", "to"], ["check", "out"], ["show", "me"],
         ["open", "up"], ["click"], ["tap"], ["press"], ["hit"], ["select"], ["open"], ["show"], ["view"],
         ["play"], ["watch"], ["choose"], ["pick"], ["visit"],

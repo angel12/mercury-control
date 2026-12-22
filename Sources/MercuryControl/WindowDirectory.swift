@@ -44,6 +44,108 @@ enum WindowDirectory {
         return await axWindows()
     }
 
+    /// Speech recognition can split letter-number names, e.g. “T three Code”.
+    /// Keep this separate from fuzzy app launching and message destinations.
+    static func appKey(_ name: String) -> String {
+        var words = CommandParser.appNameWords(name)
+        let digits = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine"]
+        if words.count >= 2, ["tea", "tee"].contains(words[0]),
+           digits.contains(words[1]) || Int(words[1]) != nil { words[0] = "t" }
+        for i in words.indices where i > 0 && words[i - 1].count == 1 {
+            if let digit = digits.firstIndex(of: words[i]) { words[i] = String(digit) }
+        }
+        return words.joined()
+    }
+
+    static func isBeta(_ name: String) -> Bool { CommandParser.normalizedWords(name).last == "beta" }
+
+    /// An app the whole phrase names, without guessing from part of it: “text field” isn't
+    /// TextEdit and “password” isn't Passwords. Stable apps win unless the request says beta.
+    static func namedApp(_ name: String, in apps: [String]) -> String? {
+        let key = appKey(name)
+        guard !key.isEmpty else { return nil }
+        if let exact = apps.first(where: { appKey($0) == key }) { return exact }
+        let words = CommandParser.normalizedWords(name)
+        if words.count > 1, ["app", "application"].contains(words.last) {
+            return namedApp(words.dropLast().joined(separator: " "), in: apps)
+        }
+        let editions = isBeta(name) ? [apps.filter(isBeta)] : [apps.filter { !isBeta($0) }, apps.filter(isBeta)]
+        for apps in editions {
+            if let match = FuzzyMatcher.bestMatch(for: name, in: apps, label: { $0 }, threshold: 0.9) { return match.item }
+        }
+        return nil
+    }
+
+    /// Compared the way on-screen matching reads labels (“T three” is “T3”), so that
+    /// yielding to a control means it can be clicked. Page text doesn't count.
+    static func shows(_ label: String, in visible: [ScreenElement]) -> Bool {
+        func words(_ text: String) -> [String] {
+            ElementResolver.words(CommandParser.appNameWords(text).joined(separator: " "))
+        }
+        let wanted = words(label)
+        return visible.contains { $0.isActionable && words($0.label) == wanted }
+    }
+
+    enum Route {
+        case standard
+        case ambiguous
+        case focus(Window, allowActivation: Bool)
+    }
+
+    static func route(_ command: Command, query: String, windows: [Window], installed: [String],
+                      visible: [ScreenElement] = [], controlLabel: String? = nil) -> Route {
+        let spoken = appKey(query)
+        guard !spoken.isEmpty else { return .standard }
+        if let controlLabel, shows(controlLabel, in: visible) { return .standard }
+        if case .focusWindow = command {
+            let titles = windows.filter { CommandParser.appNameWords($0.title) == CommandParser.appNameWords(query) }
+            if titles.count > 1 { return .ambiguous }
+            if let title = titles.first { return .focus(title, allowActivation: false) }
+        }
+        var matches = windows.filter { appKey($0.app) == spoken }
+        // A stable installation takes precedence even if only the beta is open.
+        if matches.isEmpty, !isBeta(query),
+           !installed.contains(where: { appKey($0) == spoken }) {
+            matches = windows.filter {
+                isBeta($0.app) && appKey($0.app) == spoken + "beta"
+            }
+        }
+        if matches.count > 1 { return .ambiguous }
+        guard let match = matches.first else {
+            // Reuse this inventory for titles and partial app names (“Word”).
+            // Equal scores must not be decided by the provider's enumeration order.
+            guard case .focusWindow = command else { return .standard }
+            let stable = (installed + windows.map(\.app)).contains { !isBeta($0) && FuzzyMatcher.score(query, $0) * 0.9 >= 0.75 }
+            let scored = windows.map { window in
+                let eligible = isBeta(window.app) == isBeta(query) || (isBeta(window.app) && !stable)
+                return (window, max(FuzzyMatcher.score(query, window.title),
+                                    eligible ? FuzzyMatcher.score(query, window.app) * 0.9 : 0))
+            }
+            guard let best = scored.map(\.1).max(), best >= 0.75 else { return .standard }
+            let winners = scored.filter { $0.1 == best }
+            guard winners.count == 1, let winner = winners.first else { return .ambiguous }
+            return .focus(winner.0, allowActivation: false)
+        }
+        if case .other = command, shows(query, in: visible) { return .standard }
+        return .focus(match, allowActivation: true)
+    }
+
+    /// App activation is safe only for an unambiguous app request. Never
+    /// substitute a different window for a specific title or a message target.
+    @MainActor
+    static func focusSelected(_ window: Window, allowActivation: Bool,
+                              focusWindow: (Window) async throws -> Void = focus,
+                              activate: (URL) async throws -> Void = { url in
+                                  _ = try await NSWorkspace.shared.openApplication(at: url, configuration: .init())
+                              }) async throws {
+        do { try await focusWindow(window) }
+        catch ActionExecutor.Failure.focusLost {
+            guard allowActivation, !Task.isCancelled, window.providerID != nil, let url = window.bundleURL else { throw ActionExecutor.Failure.focusLost }
+            try ActionExecutor.checkInput()
+            try await activate(url)
+        }
+    }
+
     /// Resolve the sidebar's owning window, even if another window of the
     /// same process appears first in the provider's list.
     static func sessionWindow(pid: pid_t, handle: AXHandle) async -> Window? {
