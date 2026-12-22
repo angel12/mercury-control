@@ -295,7 +295,8 @@ public enum CommandParser {
         var words = Array(raw.drop { leadingFillers.contains($0) })
         while let last = words.last, trailingFillers.contains(last) { words.removeLast() }
         var explicitSwitch = false
-        let selecting = words.first == "select" || words.first == "choose"
+        // “Select/move focus to the next field” is about the screen unless it says “window”.
+        let onScreen = words.first == "select" || words.first == "choose" || focusLeads.contains { words.starts(with: $0) }
         for lead in focusLeads + [["switch", "to"], ["go", "to"], ["focus"], ["show"], ["switch"], ["jump", "to"], ["select"], ["choose"]] where words.starts(with: lead) {
             explicitSwitch = true
             words.removeFirst(lead.count)
@@ -305,7 +306,7 @@ public enum CommandParser {
         guard let first = words.first, ["other", "another", "next"].contains(first) else { return nil }
         var rest = Array(words.dropFirst())
         let namesWindow = rest.last == "window" || rest.last == "windows"
-        guard namesWindow || (explicitSwitch && !selecting) else { return nil }
+        guard namesWindow || (explicitSwitch && !onScreen) else { return nil }
         if namesWindow { rest.removeLast() }
         if rest.isEmpty {
             // "other window" / "next window"; bare "next" / "another" mean something else.
@@ -375,6 +376,13 @@ public enum CommandParser {
             return nil
         default: return nil
         }
+    }
+
+    /// “Select New Window” can name a control as well as a window.
+    public static func windowControlLabel(_ text: String) -> String? {
+        let words = coreWords(text)
+        guard let verb = words.first, ["select", "choose"].contains(verb), words.count > 2, words.last == "window" else { return nil }
+        return words.dropFirst().joined(separator: " ")
     }
 
     private static func parseAgent(_ transcript: String, words: [String]) -> Command? {

@@ -1249,6 +1249,8 @@ final class AppModel {
         case .stopDictation:
             show(Feedback(heard: text, result: "Not typing", succeeded: false))
             send(.actionFinished)
+        case .focusWindow where CommandParser.windowControlLabel(text) != nil:
+            await performOnScreen(text, visualRequest: addressedVoice ? spokenAt : nil, utterance: utterance)
         case .focusWindow(let name):
             show(Feedback(heard: text, result: "Couldn’t find window “\(name)”", succeeded: false))
             send(.actionFinished)
@@ -1333,15 +1335,19 @@ final class AppModel {
             send(.actionFinished)
             return true
         }
+        let controlLabel = CommandParser.windowControlLabel(text)
+        var readsScreen = controlLabel != nil
+        if case .other = command { readsScreen = true }
         var visible: [ScreenElement] = []
-        if case .other = command, desktop.trusted() {
+        if readsScreen, desktop.trusted() {
             visible = await currentSnapshot(for: utterance)?.elements ?? []
         }
         guard desktopSession.matches(originalSession), voiceContextID == contextID else {
             send(.actionFinished)
             return true
         }
-        switch WindowDirectory.route(command, query: query, windows: windows, installed: installed, visible: visible) {
+        switch WindowDirectory.route(command, query: query, windows: windows, installed: installed,
+                                     visible: visible, controlLabel: controlLabel) {
         case .standard: return false
         case .ambiguous:
             show(Feedback(heard: text, result: "Multiple windows match “\(query)”. Say the title or “next window”.", succeeded: false))
@@ -1548,9 +1554,10 @@ final class AppModel {
     }
 
     /// The name after "go to" / "open" / "show" / "switch to", if the utterance is navigation.
-    private static func navigationTarget(_ text: String) -> String? {
+    static func navigationTarget(_ text: String) -> String? {
         let words = CommandParser.normalizedWords(text).filter { !["the", "a", "an", "my", "please"].contains($0) }
-        for lead in [["go", "to"], ["switch", "to"], ["open", "up"], ["open"], ["show"], ["bring", "up"], ["launch"]] where words.starts(with: lead) {
+        for lead in [["go", "to"], ["switch", "to"], ["open", "up"], ["open"], ["show"], ["bring", "up"], ["launch"],
+                     ["move", "focus", "to"], ["focus", "on"], ["focus", "to"]] where words.starts(with: lead) {
             let rest = words.dropFirst(lead.count)
             if rest.first == "window" { return nil }
             if !rest.isEmpty { return rest.joined(separator: " ") }

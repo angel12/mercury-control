@@ -64,9 +64,14 @@ enum WindowDirectory {
     }
 
     static func route(_ command: Command, query: String, windows: [Window], installed: [String],
-                      visible: [ScreenElement] = []) -> Route {
+                      visible: [ScreenElement] = [], controlLabel: String? = nil) -> Route {
         let spoken = appKey(query)
         guard !spoken.isEmpty else { return .standard }
+        func shows(_ label: String) -> Bool {
+            let words = CommandParser.appNameWords(label)
+            return visible.contains { $0.isActionable && CommandParser.appNameWords($0.label) == words }
+        }
+        if let controlLabel, shows(controlLabel) { return .standard }
         if case .focusWindow = command {
             let titles = windows.filter { CommandParser.appNameWords($0.title) == CommandParser.appNameWords(query) }
             if titles.count > 1 { return .ambiguous }
@@ -82,19 +87,21 @@ enum WindowDirectory {
         }
         if matches.count > 1 { return .ambiguous }
         guard let match = matches.first else {
-            // Reuse this inventory for title search. Equal scores must not be
-            // decided by the provider's enumeration order.
+            // Reuse this inventory for titles and partial app names (“Word”).
+            // Equal scores must not be decided by the provider's enumeration order.
             guard case .focusWindow = command else { return .standard }
-            let scored = windows.map { ($0, FuzzyMatcher.score(query, $0.title)) }
+            let beta = CommandParser.normalizedWords(query).last == "beta"
+            let scored = windows.map { window in
+                let sameEdition = (CommandParser.normalizedWords(window.app).last == "beta") == beta
+                return (window, max(FuzzyMatcher.score(query, window.title),
+                                    sameEdition ? FuzzyMatcher.score(query, window.app) * 0.9 : 0))
+            }
             guard let best = scored.map(\.1).max(), best >= 0.75 else { return .standard }
             let winners = scored.filter { $0.1 == best }
             guard winners.count == 1, let winner = winners.first else { return .ambiguous }
             return .focus(winner.0, allowActivation: false)
         }
-        if case .other = command,
-           visible.contains(where: { CommandParser.appNameWords($0.label) == CommandParser.appNameWords(query) }) {
-            return .standard
-        }
+        if case .other = command, shows(query) { return .standard }
         return .focus(match, allowActivation: true)
     }
 

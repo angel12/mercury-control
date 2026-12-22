@@ -60,6 +60,8 @@ enum AeroSpaceParser {
             if ["next", "other", "second"].contains(direction) { return .moveToMonitor(next: true) }
             if ["previous", "prior", "first", "last"].contains(direction) { return .moveToMonitor(next: false) }
         }
+        // "move focus to workspace 3" goes there; it doesn't take the window along.
+        if words.starts(with: ["move", "focus"]) { words.removeFirst(2) }
         guard let index = words.firstIndex(where: { $0 == "workspace" || $0 == "desktop" }) else { return nil }
         let before = Array(words[..<index]).filter { !["the", "to", "my"].contains($0) }
         var after = Array(words[(index + 1)...])

@@ -283,11 +283,12 @@ private func testWindow(_ app: String, title: String = "Project") -> WindowDirec
 }
 
 private func destination(_ phrase: String, _ windows: [WindowDirectory.Window],
-                         installed: [String] = [], visible: [String] = []) -> String {
+                         installed: [String] = [], visible: [String] = [], role: String = "AXButton") -> String {
     let command = CommandParser.parse(phrase, plugins: [])
     guard let query = CommandParser.windowAppQuery(command) else { return "no query" }
-    let controls = visible.map { ScreenElement(id: 1, role: "AXButton", label: $0, frame: .zero) }
-    switch WindowDirectory.route(command, query: query, windows: windows, installed: installed, visible: controls) {
+    let controls = visible.map { ScreenElement(id: 1, role: role, label: $0, frame: .zero) }
+    switch WindowDirectory.route(command, query: query, windows: windows, installed: installed, visible: controls,
+                                 controlLabel: CommandParser.windowControlLabel(phrase)) {
     case .ambiguous: return "ambiguous"
     case .standard: return "standard"
     case .focus(let window, _): return window.app
@@ -305,12 +306,15 @@ private func destination(_ phrase: String, _ windows: [WindowDirectory.Window],
     #expect(ActionExecutor.bestApp(for: "t3 code beta", in: [apps[1]]) == nil)
 }
 
-@Test func selectionHonorsVisibleControlsAndAmbiguity() {
+@Test @MainActor func selectionHonorsVisibleControlsAndAmbiguity() {
     let code = testWindow("Code")
     #expect(destination("Select Code", [code], visible: ["Code"]) == "standard")
     #expect(destination("Choose Code", [code], visible: ["Code"]) == "standard")
     #expect(destination("Select Code", [code], visible: ["Profile"]) == "Code")
     #expect(destination("Select Code", [code, code], visible: ["Code"]) == "ambiguous")
+    #expect(destination("Select Code", [code], visible: ["Code"], role: "AXStaticText") == "Code")
+    #expect(destination("Select New Window", [testWindow("Chrome", title: "New Tab")], visible: ["New Window"]) == "standard")
+    #expect(AppModel.navigationTarget("Focus on Chrome") == "chrome")
     #expect(destination("Select Profile", [code]) == "standard")
     #expect(destination("Select The Unarchiver", [testWindow("The Unarchiver")]) == "The Unarchiver")
     #expect(destination("Switch to Safari", []) == "standard")
@@ -322,6 +326,10 @@ private func destination(_ phrase: String, _ windows: [WindowDirectory.Window],
     let second = testWindow("Browser", title: "Frontend — Browser")
     #expect(destination("Focus the Frontend window", [first]) == "Editor")
     #expect(destination("Focus the Frontend window", [first, second]) == "ambiguous")
+    let word = testWindow("Microsoft Word", title: "Document1")
+    #expect(destination("Switch to the Word window", [word, editor]) == word.app)
+    #expect(destination("Switch to the Word window", [word, word]) == "ambiguous")
+    #expect(destination("Switch to the Firefox window", [testWindow("Firefox Beta")], installed: ["Firefox"]) == "standard")
     #expect(destination("Focus window called Notes", [testWindow("Notes"), editor]) == "Editor")
     #expect(destination("Show window named Notes", [editor, testWindow("Safari", title: "Notes")]) == "ambiguous")
 }
